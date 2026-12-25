@@ -27,6 +27,8 @@ import struct
 import subprocess as sp
 import tempfile
 
+import metal_source
+
 ROOT = Path(__file__).resolve().parents[1]
 METAL = ROOT/'malum-metal'
 NAME = 'MalumRock3aMetal'
@@ -420,10 +422,22 @@ def add_mali_cache(bundle, cache):
     print(f'MALI_CACHE={len(files)} programs')
 
 
+def rebuild_archives():
+    """libmfcpu.a and libmfmali.a from the checked-out sources (about 30 s): an archive left from an older
+    state would otherwise go into a bundle whose SOURCE.txt names the current one."""
+    if not ((DARWIN/'llvm/lib').is_dir() and (SDK/'usr/lib/libSystem.tbd').is_file()):
+        return
+    for script in (['build-rock3a-mfcpu.py', '--target', 'darwin'], ['build-rock3a-mali-darwin.py']):
+        sp.run(['python3', ROOT/'scripts'/script[0], *script[1:], '--sdk', SDK], check=True, timeout=3600,
+               stdout=sp.DEVNULL)
+
+
 def build(out, mali_cache=None):
     if out.exists() or out.is_symlink():
         raise FileExistsError(out)
     out.parent.mkdir(parents=True, exist_ok=True)
+    inputs = metal_source.fingerprint(ROOT)
+    rebuild_archives()
     with tempfile.TemporaryDirectory(dir=out.parent) as td:
         work = Path(td)
         search = headers(work)
@@ -476,12 +490,16 @@ def build(out, mali_cache=None):
         for body in fat_slices(exe.read_bytes()).values():
             require(verify_signature(body), 'slice signature does not match its pages')
         (bundle.parent/'CDHASHES.txt').write_text(''.join(f'{a:<7}{d.hex()}\n' for a, (_, d) in slices.items()))
+        require(metal_source.fingerprint(ROOT) == inputs, 'sources changed during the build')
+        (work/metal_source.RECORD).write_text(inputs + '\n')
         bundle.rename(out)
         (work/'CDHASHES.txt').rename(out.parent/'CDHASHES.txt')
+        (work/metal_source.RECORD).rename(out.parent/metal_source.RECORD)
     print('BUNDLE=' + str(out))
     print('EXECUTABLE=' + str(exe := out/'Contents/MacOS'/NAME))
     print('SHA256=' + hashlib.sha256(exe.read_bytes()).hexdigest())
     print((out.parent/'CDHASHES.txt').read_text(), end='')
+    print('SOURCE=' + inputs)
     if archives:
         print(f'AIR_BACKEND=mfcpu (CPU shader back end, {DARWIN.relative_to(ROOT)})')
     else:

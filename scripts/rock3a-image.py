@@ -46,14 +46,11 @@ def boot_token(cfg: dict) -> bytes:
     """Contents of R3ID.TXT: 32 bytes arm the RAM log and watchdog, anything else boots normally."""
     build = SUPPORTED[cfg["os"]]
     return LOG_TOKENS[build] if cfg["log"] else OFF_TOKENS[build]
-# Metal bundles to install and trust, first match wins: the current build (CPU back end and Mali-G52 path,
-# `python3 scripts/build-rock3a-metal-bundle.py --out build/rock3a-metal/MalumRock3aMetal.bundle`), then
-# earlier ones.
-# prebuilt/ is the committed build of the state that runs on the board (see prebuilt/README.md), so a
-# fresh clone needs no Darwin LLVM/Mesa build.
+# Metal bundle to install and trust: the local build (CPU back end and Mali-G52 path,
+# `python3 scripts/build-rock3a-metal-bundle.py --out build/rock3a-metal/MalumRock3aMetal.bundle`), else
+# prebuilt/, the committed build (see prebuilt/README.md), so a fresh clone needs no Darwin LLVM/Mesa build.
+# Either must have been built from the checked-out sources (metal_source.py).
 BUNDLES = ("build/rock3a-metal/MalumRock3aMetal.bundle",
-           "build/rock3a-metal-mfcpu/MalumRock3aMetal.bundle",
-           "build/rock3a-metal-bundle/MalumRock3aMetal.bundle",
            "prebuilt/rock3a-metal/MalumRock3aMetal.bundle")
 
 sys.path.insert(0, str(XLATE))
@@ -62,6 +59,7 @@ import kernel_builds as kb  # noqa: E402
 import macos_account  # noqa: E402
 sys.path.insert(0, str(ROOT / "scripts"))
 import rock3a_config as profiles  # noqa: E402
+import metal_source  # noqa: E402
 from rock3a_config import CONFIG, ConfigError, SUPPORTED, defaults, load_config, path_of  # noqa: E402,F401
 
 
@@ -89,10 +87,22 @@ def boot_args(cfg: dict) -> str:
 
 
 def metal_bundle() -> Path | None:
+    """The first bundle of BUNDLES that exists. One built from other sources stops the build instead of
+    being installed or skipped for the next one."""
+    want = None
     for value in BUNDLES:
         bundle = ROOT / value
-        if (bundle / "Contents/MacOS/MalumRock3aMetal").is_file():
-            return bundle
+        if not (bundle / "Contents/MacOS/MalumRock3aMetal").is_file():
+            continue
+        want = want or metal_source.fingerprint(ROOT)
+        have = metal_source.recorded(bundle)
+        if have != want:
+            raise SystemExit(
+                f"{value} was built from {'other sources' if have else 'an unrecorded source state'} "
+                f"({(have or 'no SOURCE.txt')[:12]}, checkout {want[:12]}). Rebuild it with "
+                f"`python3 scripts/build-rock3a-metal-bundle.py --out <new>/MalumRock3aMetal.bundle "
+                f"--mali-cache <dir>` and move it to {Path(value).parent}, or remove {Path(value).parent}.")
+        return bundle
     return None
 
 

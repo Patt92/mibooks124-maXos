@@ -311,6 +311,39 @@ class TestMacBuild(unittest.TestCase):
             self.assertRegex(Path(name).name, r"^[0-9a-f]{64}\.bin$")
             self.assertEqual((bundle / name).read_bytes()[:8], b"MFMC0001")
 
+    def test_prebuilt_bundle_is_built_from_these_sources(self) -> None:
+        # Fails after any change to the Metal sources until prebuilt/ is rebuilt; a stale prebuilt
+        # (mali45 under mali77 sources) went into a fresh image on 2026-12-25.
+        bundle = ROOT / "prebuilt/rock3a-metal/MalumRock3aMetal.bundle"
+        self.assertEqual(image.metal_source.recorded(bundle), image.metal_source.fingerprint(ROOT))
+
+    def test_stale_bundle_stops_the_build(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for name in image.metal_source.INPUTS:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).mkdir() if "." not in Path(name).name else (root / name).write_text(name)
+            (root / "malum-metal/a.c").write_text("int a;")
+            local, prebuilt = (root / b for b in image.BUNDLES)
+            for b in (local, prebuilt):
+                (b / "Contents/MacOS").mkdir(parents=True)
+                (b / "Contents/MacOS/MalumRock3aMetal").write_bytes(b"x")
+            current = image.metal_source.fingerprint(root)
+            (prebuilt.parent / "SOURCE.txt").write_text(current + "\n")
+            with patch.object(image, "ROOT", root):
+                with self.assertRaisesRegex(SystemExit, "unrecorded source state"):
+                    image.metal_bundle()  # an old local build without SOURCE.txt is not skipped
+                (local.parent / "SOURCE.txt").write_text(current + "\n")
+                self.assertEqual(image.metal_bundle(), local)
+                (root / "malum-metal/a.c").write_text("int b;")
+                with self.assertRaisesRegex(SystemExit, "other sources"):
+                    image.metal_bundle()
+                for f in local.rglob("*"):
+                    if f.is_file():
+                        f.unlink()
+                (prebuilt.parent / "SOURCE.txt").write_text(image.metal_source.fingerprint(root) + "\n")
+                self.assertEqual(image.metal_bundle(), prebuilt)
+
     def test_split_homebrew_lld_is_found(self) -> None:
         spec = importlib.util.spec_from_file_location("tc", ROOT / "scripts/rock3a-toolchain.py")
         tc = importlib.util.module_from_spec(spec)
