@@ -1,4 +1,4 @@
-/* QuartzCore's tile functions as tests/mfcs/tile_capture.m runs them on Apple's GPU and test_mfcs
+/* QuartzCore's tile functions as tests/graphics/mfcs/tile_capture.m runs them on Apple's GPU and test_mfcs
  * test_tile_kernels on V3D: a W x H RGBA16Float colour attachment in 32x32 tiles, loaded with
  * tile_pattern(), and per kind:
  *   TILE_DOWNSAMPLE (factor n): output texture (W/n+3)x(H/n+5) RGBA16Float, cleared, at slot 0;

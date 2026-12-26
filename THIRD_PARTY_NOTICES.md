@@ -6,58 +6,27 @@ Derived patches and companion source forks preserve their respective upstream li
 ## Pectin graphics
 
 The [pectin](https://github.com/Cosmo/pectin/tree/b428f5c76b7e488dc79ac4d1be0ee3519b90302e)
-graphics sources, tests, GPU and HDMI drivers are copyright 2026 pectin contributors
+graphics sources, tests and display code are copyright 2026 pectin contributors
 under the [MIT license](licenses/pectin.txt). They include work derived from
 [Cam396's original Project Malum](LICENSE).
 The shared request definitions live in `malum-kext/v3d_jobs.h`.
 The port adapts kernel interfaces, display mailbox handling, boot device tree and packaging
 to Malum. It omits the HEVC provider and its kernel calls.
 
-The V3D renderer, NIR options and compiler patches derive from Mesa 26.3.2.
+The renderer headers and compiler patches derive from Mesa 26.3.2.
 See the [Mesa](licenses/mesa.txt), [Mesa runtime](licenses/mesa-runtime.txt)
 and [LLVM and compiler-rt](licenses/llvm.txt) notices. These notices ship
-inside the signed bundle. The fixed shader recipes and manifest come from the same
-pectin revision. The bundled AIR headers were generated from pectin's Metal kernels
+inside the plug-in bundle. The bundled AIR headers were generated from pectin's Metal kernels
 by [mip_air_gen.m](tests/graphics/mfcs/mip_air_gen.m).
 
 ## Pectin installer
 
-The guided installer (`malum-install`, `malum-xlate/malum_install.py`, `install_drive.py`,
-`install_media.py`, `apfs_xart.py`, `macos_account.py`, `config/cmdline.txt` and parts of
-`build_nvme_image.py`) follows Pectin's drive preparation tools at
+`malum-xlate/install_media.py`, `install_events.py`, `apfs_xart.py`, `macos_account.py` and parts of
+`build_nvme_image.py` follow Pectin's drive preparation tools at
 [Pectin 093ac1c](https://github.com/Cosmo/pectin/tree/093ac1ca17d12e8eb33db763c7900bfa6a80cdea)
 through efaf062, copyright 2026 pectin
 contributors under the [MIT license](licenses/pectin.txt), used with permission. The pinned
-26B131 release digests and device tree hashes come from the same tools.
-
-## Pi 5 system counter
-
-The EL3 armstub uses [Trusted Firmware-A v2.16.0](https://github.com/ARM-software/arm-trusted-firmware/tree/87cc230066271910096e025cf07376dba6c361d8)
-with a Pi 5 counter calibration adapted from
-[Pectin 0e524ef](https://github.com/Cosmo/pectin/tree/0e524ef320dfef59f156afc9498116176a9d281d/third_party/tf-a)
-under the [MIT license](licenses/pectin.txt). The builder patches a temporary
-source tree. Distribute `malum-24mhz-notices.txt` alongside `malum-24mhz.bin`.
-It includes the [TF-A BSD-3-Clause license](old/malum-xlate/rpi5/tf-a.txt),
-[runtime notices](old/malum-xlate/rpi5/tf-a-runtime.txt), [LLVM license](licenses/llvm.txt)
-and both projects' MIT notices.
-
-## ROCK 3A device tree
-
-`downloads/rk3568-rock-3a.dtb` (125,536 bytes, SHA-256 `48d9ece89949fd609a6992c5264ca72b422a862643b68893cd627de5f09a2bf6`)
-is the compiled Radxa ROCK 3A device tree as shipped with Armbian 26.11.3's Linux 6.18.65 kernel, unmodified;
-`config/rock3a-boot.cmd` loads it. Its source is `arch/arm64/boot/dts/rockchip/rk3568-rock-3a.dts` with
-the included RK3568 files of the Linux kernel, which are dual-licensed `GPL-2.0+ OR MIT`; it is
-redistributed here under the MIT option. Corresponding source: the Linux 6.18.65 tree and Armbian's
-kernel patches for that release.
-
-## ROCK 3A precompiled Mali programs
-
-`prebuilt/rock3a-metal/MalumRock3aMetal.bundle/Contents/Resources/mali-cache/*.bin` (three files) are
-Mali-G52 (Bifrost) programs that this project's `mali_pipe_survey` compiled with Mesa's Panfrost compiler
-(MIT) from two shader functions of macOS 27.3's (26C62) QuartzCore Metal library. The shader functions are
-Apple's and remain under Apple's macOS Software License Agreement; the files are kept in Git by the
-maintainer's decision (2026-12-22) and can be deleted without any effect other than that shader running on
-the CPU. Details: [prebuilt/README.md](prebuilt/README.md).
+26B131 release digests come from the same tools.
 
 ## Companion Source Forks
 
@@ -79,7 +48,7 @@ the working tree on 2026-12-23. They exist only in the Git history; these notice
 
 ## Upstream Patches Exported in This Repository
 
-3. **QEMU (`arm64/docs/qemu-*.patch`, including `arm64/docs/qemu-pi5-core-recovery-disk.patch`)**
+3. **QEMU (`arm64/docs/qemu-*.patch`)**
    - Upstream repository: `https://github.com/qemu/qemu.git`
    - Pinned base commit: `4fc49f46dc95d4a27de2509e7fceb2931e91faeb` (`Update version for 11.1.2 release`)
    - License: GNU General Public License, version 2 or later (`GPL-2.0-or-later`) / QEMU `COPYING` (`GPL-2.0`). Specifically:
@@ -99,7 +68,13 @@ the working tree on 2026-12-23. They exist only in the Git history; these notice
    - The full source/vendor checkouts under `arm64/src/` (`corecrypto-apple`, `hfsprogs`, `libdmg-hfsplus`, `libtomcrypt`, `lzfse-apple`) and `tools/vendor/` (`ipsw`, `neoaa`), as well as `arm64/tools/qemu-source/`, are kept locally outside Git history under their own upstream licenses (`arm64/docs/libdmg-hfsplus-host-source.patch` and `arm64/docs/libtomcrypt-host-source.patch` are 0-byte placeholders).
    - All compiled probe binaries (`build/*probe*`), generated kernels, disk images (`*.raw`, `*.img`, `*.vmdk`, `*.qcow2`), and extracted/downloaded Apple macOS media (Catalina `19H2`, Monterey `21H1320`, Big Sur `20G165` IPSW/DMG/kexts/dyld caches) are strictly excluded from Git and remain governed locally by Apple's macOS Software License Agreements.
 
-6. **Mesa 3D Graphics Library (`malum-metal/v3d_packet_v71_pack.h`, `malum-metal/cle/v3d_packet_helpers.h`, and `malum-air2v3d` Broadcom V3D/NIR backend linkage)**
+6. **Mesa 3D Graphics Library (`malum-metal/v3d_packet_v71_pack.h`, `malum-metal/cle/v3d_packet_helpers.h`, and the NIR and Panfrost libraries linked into the plug-in)**
    - Upstream repository: `https://gitlab.freedesktop.org/mesa/mesa`
    - License: MIT License (Copyright Broadcom / Intel / Mesa contributors).
-   - Generated V3D 7.1 CLE packet packing headers (`v3d_packet_v71_pack.h`, `v3d_packet_helpers.h`) and offline QPU shader generation (`malum-metal/shaders/compile.cpp`, `malum-air2v3d`) use Mesa's MIT-licensed Broadcom V3D 7.1 compiler and CLE definitions.
+   - Generated V3D 7.1 CLE packet packing headers (`v3d_packet_v71_pack.h`, `v3d_packet_helpers.h`) use Mesa's MIT-licensed Broadcom CLE definitions.
+
+## Mi Book S console font
+
+`malum-xlate/font8x8.h` holds the printable ASCII glyphs of
+[font8x8](https://github.com/dhepper/font8x8/tree/8e279d2d864e79128e96188a6b9526cfa3fbfef9) by Daniel Hepper,
+based on work by Marcel Sondaar and IBM's public domain VGA fonts. Public domain.

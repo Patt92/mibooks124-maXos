@@ -1,5 +1,5 @@
 // AppleVPKeyStore _hw_crypt replacement: AES-256-CBC via the kernel's corecrypto, keyed with a fixed
-// UID (no SEP/IOAESAccelerator on the Pi). From upstream patch_boot26_full.py; nop slots become BLs.
+// UID (no SEP/IOAESAccelerator here). From upstream patch_boot26_full.py; nop slots become BLs.
 .text
 .global _hw_crypt
 _hw_crypt:
@@ -74,4 +74,6 @@ done:
 
     .balign 16
 uid_key:
-    .ascii  "RavynOS-Pi5-BCM2712-AKS-UID-Key!"
+    /* fixed: volumes already set up are bound to these bytes */
+    .byte   0x52, 0x61, 0x76, 0x79, 0x6e, 0x4f, 0x53, 0x2d, 0x50, 0x69, 0x35, 0x2d, 0x42, 0x43, 0x4d, 0x32
+    .byte   0x37, 0x31, 0x32, 0x2d, 0x41, 0x4b, 0x53, 0x2d, 0x55, 0x49, 0x44, 0x2d, 0x4b, 0x65, 0x79, 0x21

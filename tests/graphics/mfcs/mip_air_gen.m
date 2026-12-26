@@ -1,10 +1,10 @@
 // mip_air_gen <file.metal> <out.h> [<kernel> <PREFIX>]: the AIR of a Metal plug-in built-in kernel as
 // Apple's Metal front end produces it (-[MTLFunction bitcodeData]; the OS compiler, no Metal
 // Toolchain needed), written as a C array; mfcs translates it on V3D like any application kernel.
-//   malum-air2v3d/runtime/mfcs_mip.metal -> malum-air2v3d/runtime/mfcs_mip_air.h (default: pectin_generate_mip, MFCS_MIP / kMfcsMipAir)
-//   malum-air2v3d/runtime/mfcs_mip.metal -> malum-air2v3d/runtime/mfcs_mip3d_air.h pectin_generate_mip3d MFCS_MIP3D (kMfcsMip3DAir; 3D textures, 2r)
-//   malum-air2v3d/runtime/mfcs_fill_buffer.metal -> malum-air2v3d/runtime/mfcs_fill_buffer_air.h pectin_fill_buffer MFCS_FILL (kMfcsFillAir)
-//   malum-air2v3d/runtime/mfcs_copy_bytes.metal -> malum-air2v3d/runtime/mfcs_copy_bytes_air.h pectin_copy_bytes MFCS_COPY (kMfcsCopyAir)
+//   malum-metal/air/mfcs_mip.metal -> malum-metal/air/mfcs_mip_air.h (default: pectin_generate_mip, MFCS_MIP / kMfcsMipAir)
+//   malum-metal/air/mfcs_mip.metal -> malum-metal/air/mfcs_mip3d_air.h pectin_generate_mip3d MFCS_MIP3D (kMfcsMip3DAir; 3D textures, 2r)
+//   malum-metal/air/mfcs_fill_buffer.metal -> malum-metal/air/mfcs_fill_buffer_air.h pectin_fill_buffer MFCS_FILL (kMfcsFillAir)
+//   malum-metal/air/mfcs_copy_bytes.metal -> malum-metal/air/mfcs_copy_bytes_air.h pectin_copy_bytes MFCS_COPY (kMfcsCopyAir)
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 int main(int argc, char **argv) { @autoreleasepool {

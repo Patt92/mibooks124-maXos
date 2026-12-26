@@ -115,7 +115,7 @@ static NSString *kSrc = @"#include <metal_stdlib>\nusing namespace metal;\n"
   "fragment float4 tt_fs_2da(FIN, texture2d_array<float> t T, S) { return t.sample(s, i.uv, uint(p.b)); }\n"
   "fragment float4 tt_fs_3d(FIN, texture3d<float> t T, S) { return t.sample(s, float3(i.uv, p.b)); }\n"
   /* the same from the pixel position (2z16). Not from an interpolated coordinate: on an exact edge
-   * the pick then follows the last bits of the interpolation, where the GPUs differ (Pi, hw-edge:
+   * the pick then follows the last bits of the interpolation, where the GPUs differ (V3D, hw-edge:
    * V3D took the texel of the exact coordinate at 88 % of the pixels, Apple's GPU the one below it
    * in y at 90 %; uv a few ulps apart either way) */
   "fragment float4 tt_fs_edge_2d(FIN, texture2d<float> t T, S) { return t.sample(s, (i.p.xy * p.a + p.b) / SZ); }\n"

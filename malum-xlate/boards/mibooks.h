@@ -1,0 +1,29 @@
+/* Xiaomi Mi Book S 12.4 (SC8180X): core numbers and physical layout. The addresses are boards/mibooks.py's by value
+ * (tests/test_mibooks.py). MPIDR = cpu << 8 for all eight cores (cpu0-3 part 0x805, cpu4-7 part 0x804). */
+#define BOARD_CORES 8
+#define BOARD_AFF_SHIFT 8
+#define BOARD_BOOT_CPU 4 /* XNU starts on a fast core (CPU_ORDER); firmware's core 0 joins later */
+#define BOARD_MIRROR_CPU 7 /* stays in EL2 when a kernel runs */
+#define BOARD_CNTFRQ_HZ 19200000ULL
+
+#define BOARD_ZERO_PAGE_PA 0x100000000 /* zeroed stand-ins for the VM's device and config pages */
+#define BOARD_RAM_BASE 0xa0000000
+#define BOARD_HOLE_START 0xffa74000 /* firmware memory and the zero pages: never XNU's */
+#define BOARD_HOLE_END 0x100200000
+#define BOARD_SHADOW_PA 0xa0200000    /* landscape framebuffer XNU draws into */
+#define BOARD_SHADOW_SIZE 0x800000
+#define BOARD_LOG_PA 0xa0a00000 /* struct board_log, kept over a reset */
+#define BOARD_LOG_SIZE 0x40000
+#define BOARD_DRAWN_PA 0xa0a40000 /* fb_mirror.h: hash of each piece on the panel */
+#define BOARD_DRAWN_SIZE 0x40000
+#define BOARD_SCRATCH_PA 0xa2000000    /* zeroed stand-ins for the RTC and the MSI frame */
+#define BOARD_BOOTINFO_PA 0xa2030000   /* struct board_bootinfo, written by malum.efi */
+#define BOARD_EL2_STACK_TOP 0xa207f000 /* CPU n: top - n * 16 KiB */
+#define BOARD_EL2_PA 0xa2080000
+#define BOARD_PHYS_BASE 0xa2f04000
+#define BOARD_KC_PA 0xa3004000
+#define BOARD_BOOT_ARGS_PA 0xa8280000
+#define BOARD_PANIC_PA 0xa8300000
+#define BOARD_PANIC_SIZE 0x20000
+#define BOARD_RAMDISK_PA 0xa8400000
+#define BOARD_RAM_END 0x27ba00000

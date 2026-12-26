@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Decrypt the 26B131 OS, SystemOS and AppOS images into build/macos27-rootfs for
-build_nvme_image.py. macOS only: it uses /usr/bin/aea (the same path malum-install uses), so no
+build_nvme_image.py. macOS only: it uses /usr/bin/aea , so no
 pip packages are needed. The IPSW is verified against the pinned size, SHA-256 and BuildManifest;
 each decrypted image is checked against its pinned SHA-256 (AppOS against the manifest SHA-384).
 
@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     if sys.platform != "darwin" or not Path("/usr/bin/aea").exists():
-        sys.exit("extract_os_images.py needs macOS with /usr/bin/aea (use malum-install on a Mac)")
+        sys.exit("extract_os_images.py needs macOS with /usr/bin/aea")
     if args.ipsw:
         release = media.release_for_ipsw(args.ipsw)
         ipsw = media.check_ipsw(args.ipsw, release)

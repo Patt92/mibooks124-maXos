@@ -1,5 +1,5 @@
 #pragma once
-/* Pure decisions for the halt/restart quiesce in shutdown_pi5.cpp, kept free of KPI calls so
+/* Pure decisions for the halt/restart quiesce, kept free of KPI calls so
  * tests/quiesce_policy_driver.cpp can check them on the host.
  *
  * Facts used (NVMe Base 1.4 register map; xHCI 1.2):

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# malum-time-mdns.sh — Phase 17 (Time & Names) for Project Malum on Raspberry Pi 5.
+# malum-time-mdns.sh — time (NTP) and local names (mDNS) for macOS running on Malum.
 #
 # Configures and verifies:
 #   1. Automatic NTP clock sync (timed + one-shot sntp step once en0 is online),
-#      needed on Pi 5 boards without an RTC battery where RavynPi5RTC boots at
-#      the build floor (RTCPlausible=0) until NTP writes real wall-clock time.
-#   2. mDNS / Bonjour (.local) discovery and advertising over RP1 Ethernet (en0)
+#      needed on boards without a real-time clock driver, where the clock starts
+#      at a fixed date until NTP sets it.
+#   2. mDNS / Bonjour (.local) discovery and advertising over Ethernet (en0)
 #      via mDNSResponder, SystemConfiguration hardware detection, and LocalHostName.
 #
 # LaunchDaemon labels are discovered dynamically by scanning
@@ -20,7 +20,7 @@ DEFAULT_NTP_SERVER="time.apple.com"
 DEFAULT_IFACE="en0"
 DEFAULT_WAIT_TIMEOUT="60"
 DEFAULT_POLL_INTERVAL="2"
-DEFAULT_FALLBACK_HOSTNAME="malum-pi5"
+DEFAULT_FALLBACK_HOSTNAME="malum"
 DAEMON_LABEL="local.malum.time-mdns"
 
 MODE="apply"
@@ -43,7 +43,7 @@ usage() {
 Usage: malum-time-mdns.sh [OPTIONS]
 
 Configure or inspect NTP time sync (timed + sntp) and mDNS/Bonjour (.local)
-over Ethernet (en0) on a Raspberry Pi 5 running macOS 27.2.1 (Project Malum).
+over Ethernet (en0) on a board running macOS with Project Malum.
 
 Modes (mutually exclusive; default: --apply):
   --apply                  Configure NTP and mDNS once en0 is online (default)
@@ -70,9 +70,8 @@ Options:
 Notes:
   - --apply, --install-daemon, and --uninstall-daemon require root unless --dry-run.
   - --status never modifies system state and does not require root.
-  - On battery-less Pi 5 boards, RavynPi5RTC starts at the build floor epoch
-    (RTCPlausible=0). Running 'sntp -sS' once en0 is up steps the wall clock
-    immediately and writes the epoch back to the DA9091 PMIC RTC via IORTC.
+  - Without a real-time clock the date is wrong after every start. Running
+    'sntp -sS' once en0 is up sets it at once.
 EOF
 }
 
@@ -453,14 +452,14 @@ do_status() {
     printf '=== Malum Time & mDNS Status ===\n'
     printf 'UTC clock: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 
-    printf '\n-- Hardware RTC (RavynPi5RTC) --\n'
+    printf '\n-- Hardware RTC (IORTC) --\n'
     if command -v ioreg >/dev/null 2>&1; then
         local rtc_out=""
-        rtc_out="$(ioreg -r -l -n RavynPi5RTC 2>/dev/null || true)"
+        rtc_out="$(ioreg -r -l -c IORTC 2>/dev/null || true)"
         if [ -n "$rtc_out" ]; then
             printf '%s\n' "$rtc_out" | grep -E 'RTC(EpochSeconds|Plausible|BatteryLow|BatteryMicrovolts)' || printf '(no RTC properties matched)\n'
         else
-            printf 'RavynPi5RTC: not present in IORegistry\n'
+            printf 'IORTC: not present in IORegistry\n'
         fi
     else
         printf 'ioreg: unavailable\n'

@@ -138,7 +138,7 @@ class TestProvisionData(unittest.TestCase):
         self.assertEqual(self.disabled(), {"com.apple.WindowServer": True, "com.apple.DumpPanic": True,
                                            **dict.fromkeys(bni.IDLE_DAEMONS, True), "com.openssh.sshd": False})
         self.assertEqual(self.disabled("disabled.501.plist"), dict.fromkeys(bni.IDLE_AGENTS, True))
-        # No SEP, so these can't work on the Pi: mobileactivationd aborts on launch, intelligenceplatformd is jetsammed
+        # No SEP, so these can't work here: mobileactivationd aborts on launch, intelligenceplatformd is jetsammed
         self.assertTrue(self.disabled()["com.apple.mobileactivationd"])
         self.assertTrue(self.disabled("disabled.501.plist")["com.apple.intelligenceplatformd"])
         keys = self.data / "private/var/root/.ssh/authorized_keys"
@@ -325,31 +325,12 @@ class TestServicesAndSleep(unittest.TestCase):
         self.assertEqual(bni.build_parser().parse_args(["--feature-flags-off", "A/B"]).feature_flags_off, "A/B")
 
 
-class TestMaliAutostart(unittest.TestCase):
-    def test_daemon_creates_the_opt_in_file_and_spares_logged_in_sessions(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(bni.os, "chown"), mock.patch("builtins.print"):
-            bni.install_mali_autostart(Path(tmp))
-            path = Path(tmp, "Library/LaunchDaemons", bni.MALI_AUTOSTART + ".plist")
-            daemon = plistlib.loads(path.read_bytes())
-        self.assertTrue(daemon["RunAtLoad"])
-        script = daemon["ProgramArguments"][2]
-        self.assertTrue(script.startswith("touch /private/tmp/malum_mali_on;"))
-        self.assertIn("stat -f %Su /dev/console)\" = root ]", script)  # kickstart only at the login window
-        import subprocess
-        self.assertEqual(subprocess.run(["sh", "-n", "-c", script]).returncode, 0)
-
-    def test_needs_a_metal_bundle(self) -> None:
-        args = bni.build_parser().parse_args(["--mali-autostart"])
-        self.assertTrue(args.mali_autostart)
-        self.assertIsNone(args.metal_bundle)
-
-
 class TestInstallBundle(unittest.TestCase):
-    def test_rock3a_bundle_turns_on_windowserver_metal(self) -> None:
+    def test_bundle_turns_on_windowserver_metal(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            bundle = Path(tmp, "MalumRock3aMetal.bundle")
+            bundle = Path(tmp, "MalumMetal.bundle")
             (bundle / "Contents/MacOS").mkdir(parents=True)
-            (bundle / "Contents/MacOS/MalumRock3aMetal").write_bytes(b"\xca\xfe\xba\xbe")
+            (bundle / "Contents/MacOS/MalumMetal").write_bytes(b"\xca\xfe\xba\xbe")
             data = Path(tmp, "data")
 
             def fake_run(*cmd):
@@ -361,7 +342,7 @@ class TestInstallBundle(unittest.TestCase):
                     mock.patch("builtins.print"):
                 bni.install_bundle(bundle, data)
             self.assertTrue((data / bni.WS_METAL_OPT_IN).is_file())
-        src = (Path(__file__).resolve().parents[1] / "malum-metal/rock3a/cpu/CpuDevice.m").read_text()
+        src = (Path(__file__).resolve().parents[1] / "malum-metal/plugin/cpu/CpuDevice.m").read_text()
         self.assertIn('"/' + bni.WS_METAL_OPT_IN + '"', src)
 
 

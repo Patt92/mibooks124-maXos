@@ -10,9 +10,9 @@
 // buffer and setBytes contents, index data, textures, samplers, viewport, scissor.
 //
 // Each recorded draw is then replayed alone on this Mac's GPU, with the fragment function's
-// constants as the Pi's WindowServer specialises the same variant (WindowServer on V3D asks for
-// one colour attachment and no memoryless ones: fc_attachment_count 1; for a variant the Pi
-// logged, tests/mfcs/qcrp_pi_constants.txt, exactly its values), on a target and textures with
+// constants as the plug-in's WindowServer specialises the same variant (WindowServer on V3D asks for
+// one colour attachment and no memoryless ones: fc_attachment_count 1; for a variant the plug-in
+// logged, tests/graphics/mfcs/qcrp_constants.txt, exactly its values), on a target and textures with
 // generated contents (qcrp_pattern), and writes into the current directory:
 //   <fn>.bc            AIR of each library function used (-bitcodeData)
 //   <case>.txt         functions, constants, descriptor state, bindings and draw (test_mfcs parses it)
@@ -322,15 +322,15 @@ static NSString *hex(const void *p, NSUInteger n) {
   for (NSUInteger i = 0; i < n; ++i) [s appendFormat:@"%02x", ((const uint8_t *)p)[i]];
   return s;
 }
-static NSDictionary<NSString *, NSDictionary *> *gPi;   /* Pi fragment variant -> index -> value */
-static NSArray<NSDictionary *> *gPiList;                /* every Pi pipeline (qcrp_pi_constants.txt) */
+static NSDictionary<NSString *, NSDictionary *> *gLog;   /* logged fragment variant -> index -> value */
+static NSArray<NSDictionary *> *gLogList;                /* every logged pipeline (qcrp_constants.txt) */
 static NSString *pi_name(NSString *spec) {
-  /* the Pi's WindowServer specialises without the attachment count in the name ("A2"/"A3") */
+  /* the plug-in's WindowServer specialises without the attachment count in the name ("A2"/"A3") */
   NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"A[0-9]" options:0 error:nil];
   return [re stringByReplacingMatchesInString:spec options:0 range:NSMakeRange(0, spec.length) withTemplate:@""];
 }
-/* the Pi's values for a fragment variant, typed by the library function's declarations */
-static NSArray *pi_values(id<MTLFunction> base, NSDictionary *pv) {
+/* the plug-in's values for a fragment variant, typed by the library function's declarations */
+static NSArray *log_values(id<MTLFunction> base, NSDictionary *pv) {
   NSMutableArray *out = [NSMutableArray array];
   NSDictionary *decl = base.functionConstantsDictionary;
   for (NSString *nm in [decl.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
@@ -345,11 +345,11 @@ static NSArray *pi_values(id<MTLFunction> base, NSDictionary *pv) {
   }
   return out;
 }
-/* the constants a captured fragment variant gets on the Pi: the Pi's logged values for it if
+/* the constants a captured fragment variant gets on the plug-in: the plug-in's logged values for it if
  * there are any, else Core Animation's with one colour attachment and no memoryless ones */
 static NSArray *pi_constants(id<MTLFunction> base, NSString *spec, NSArray *mac, NSString **how) {
-  NSDictionary *pv = gPi[pi_name(spec)];
-  if (pv) { *how = @"pi"; return pi_values(base, pv); }
+  NSDictionary *pv = gLog[pi_name(spec)];
+  if (pv) { *how = @"log"; return log_values(base, pv); }
   *how = @"mac";
   NSMutableArray *out = [NSMutableArray array];
   for (NSArray *c in mac) {
@@ -605,9 +605,9 @@ static int run_case(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLibrary> qc,
 int main(int argc, char **argv) {
   @autoreleasepool {
     setbuf(stdout, NULL);
-    if (argc != 2) { fprintf(stderr, "usage: qcrp_capture <qcrp_pi_constants.txt>\n"); return 2; }
-    NSMutableDictionary *pi = [NSMutableDictionary dictionary];
-    NSMutableArray *piList = [NSMutableArray array];
+    if (argc != 2) { fprintf(stderr, "usage: qcrp_capture <qcrp_constants.txt>\n"); return 2; }
+    NSMutableDictionary *entry = [NSMutableDictionary dictionary];
+    NSMutableArray *logList = [NSMutableArray array];
     NSString *pt = [NSString stringWithContentsOfFile:@(argv[1]) encoding:NSUTF8StringEncoding error:nil];
     for (NSString *line in [pt componentsSeparatedByString:@"\n"]) {
       if (!line.length || [line hasPrefix:@"#"]) continue;
@@ -618,13 +618,13 @@ int main(int argc, char **argv) {
         NSArray *kv = [w[i] componentsSeparatedByString:@"="];
         if (kv.count == 2) v[@([kv[0] intValue])] = @((uint32_t)[kv[1] longLongValue]);
       }
-      pi[w[0]] = v;
-      [piList addObject:@{ @"ff": w[0], @"vf": w[1], @"pf": @([w[2] integerValue]),
+      entry[w[0]] = v;
+      [logList addObject:@{ @"ff": w[0], @"vf": w[1], @"pf": @([w[2] integerValue]),
                            @"blend": @[ @([w[3] integerValue]), @([w[4] integerValue]), @([w[5] integerValue]), @([w[6] integerValue]),
                                         @([w[7] integerValue]), @([w[8] integerValue]), @([w[9] integerValue]) ],
                            @"wm": @([w[10] integerValue]), @"fc": v }];
     }
-    gPi = pi; gPiList = piList;
+    gLog = entry; gLogList = logList;
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     id<MTLCommandQueue> q = [dev newCommandQueue];
     gFns = [NSMutableDictionary dictionary]; gRecs = [NSMutableDictionary dictionary]; gOrder = [NSMutableArray array];
@@ -681,8 +681,8 @@ int main(int argc, char **argv) {
     method_setImplementation(class_getInstanceMethod(ec, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:)), oDrawIdxI);
     NSMutableSet *bcs = [NSMutableSet set], *covered = [NSMutableSet set];
     NSMutableString *list = [NSMutableString string];
-    int ok = 0, fromPi = 0, n = 0;
-    /* 1. Core Animation's own draws, each with its pipeline as the Pi makes it */
+    int ok = 0, fromLog = 0, n = 0;
+    /* 1. Core Animation's own draws, each with its pipeline as the plug-in makes it */
     for (NSString *cn in gOrder) {
       NSDictionary *r = gRecs[cn];
       MTLRenderPipelineDescriptor *d = r[@"desc"];
@@ -690,23 +690,23 @@ int main(int argc, char **argv) {
       NSArray *finfo = gFns[fs] ? gFns[fs] : @[ fs, @[] ];
       NSString *how = @"plain", *why = nil;
       NSArray *fc = [finfo[1] count] ? pi_constants([qc newFunctionWithName:finfo[0]], fs, finfo[1], &how) : @[];
-      if ([how isEqual:@"pi"]) ++fromPi;
+      if ([how isEqual:@"log"]) ++fromLog;
       NSString *out = [cn stringByReplacingOccurrencesOfString:@"+" withString:@"__"];
       ++n;
       /* A variant that reads a memoryless attachment (IsrcM1: its image is [[color(1)]] of a
        * memoryless texture; Core Animation gave it fc_memoryless_index0/1 != 0) loses that input
-       * with the Pi's constants (no memoryless attachments) and samples the null texture. Apple's
+       * with the plug-in's constants (no memoryless attachments) and samples the null texture. Apple's
        * GPU does not draw that consistently (measured, fixed_frag_lph_cpf TcimXhfc_IsrcM1 fed
        * color_lin 1 by a trivial vertex function: RGBA16Float unblended gives 0 = the null sample,
        * as the AIR computes, but BGRA8 blended One/OneMinusSourceColor onto 32 gives 255 66 34 255
        * instead of 32; a plain Metal shader sampling a null texture gives 0 either way), so there
-       * is no reference to compare with. The Pi's WindowServer never makes such a variant: none
-       * of its logged variants (qcrp_pi_constants.txt) reads a memoryless attachment. (The
+       * is no reference to compare with. The plug-in's WindowServer never makes such a variant: none
+       * of its logged variants (qcrp_constants.txt) reads a memoryless attachment. (The
        * specialised function's -bitcodeData is the library's unspecialised AIR, so this is
        * decided from Core Animation's constants, not by looking for air.get_null_texture.) */
       if ([how isEqual:@"mac"] && (mac_value(finfo[1], @"fc_memoryless_index0") > 0 ||
                                    mac_value(finfo[1], @"fc_memoryless_index1") > 0)) {
-        printf("%s: not replayed: reads a memoryless attachment, which the Pi's constants remove (Apple's output for the null "
+        printf("%s: not replayed: reads a memoryless attachment, which the plug-in's constants remove (Apple's output for the null "
                "texture it then samples is undefined)\n", out.UTF8String);
         continue;
       }
@@ -716,12 +716,12 @@ int main(int argc, char **argv) {
         [covered addObject:[NSString stringWithFormat:@"%@ %@ %@", d.vertexFunction.name, pi_name(fs), r[@"target"][2]]];
       } else printf("%s: not replayed: %s\n", out.UTF8String, why.UTF8String);
     }
-    /* 2. every other fixed_frag pipeline the Pi's WindowServer made: its fragment function with
-     *    the Pi's constants and colour state, on a recorded draw of the same vertex function whose
+    /* 2. every other fixed_frag pipeline the plug-in's WindowServer made: its fragment function with
+     *    the plug-in's constants and colour state, on a recorded draw of the same vertex function whose
      *    fragment function takes the same images and texture coordinates (most alike first) */
     int synth = 0, nosynth = 0;
     id<MTLFunction> fixedFrag = [qc newFunctionWithName:@"fixed_frag_lph_cpf"];
-    for (NSDictionary *p in gPiList) {
+    for (NSDictionary *p in gLogList) {
       NSString *key = [NSString stringWithFormat:@"%@ %@ %@", p[@"vf"], p[@"ff"], p[@"pf"]];
       if ([covered containsObject:key]) continue;
       NSDictionary *pv = p[@"fc"];
@@ -744,15 +744,15 @@ int main(int argc, char **argv) {
       ++n;
       if (!best) { printf("%s: not replayed: no recorded draw of %s\n", out.UTF8String, [p[@"vf"] UTF8String]); ++nosynth; continue; }
       if (bestScore < 6) { printf("%s: not replayed: no recorded draw takes the same images (%s)\n", out.UTF8String, best.UTF8String); ++nosynth; continue; }
-      if (run_case(dev, q, qc, out, gRecs[best], @"fixed_frag_lph_cpf", p[@"ff"], pi_values(fixedFrag, pv), @"pi", p, bcs, &why)) {
+      if (run_case(dev, q, qc, out, gRecs[best], @"fixed_frag_lph_cpf", p[@"ff"], log_values(fixedFrag, pv), @"log", p, bcs, &why)) {
         ++ok; ++synth;
         [list appendFormat:@"%@\n", out];
       } else printf("%s: not replayed: %s\n", out.UTF8String, why.UTF8String);
     }
     [list writeToFile:@"cases.txt" atomically:NO encoding:NSUTF8StringEncoding error:nil];
-    printf("qcrp_capture: %d of %d replays written: %lu Core Animation pipelines recorded (%d with the Pi's own constants), "
-           "%d more of the Pi's pipelines on recorded draws (%d without a matching draw), %lu library functions\n",
-           ok, n, (unsigned long)gOrder.count, fromPi, synth, nosynth, (unsigned long)bcs.count);
+    printf("qcrp_capture: %d of %d replays written: %lu Core Animation pipelines recorded (%d with the plug-in's own constants), "
+           "%d more of the plug-in's pipelines on recorded draws (%d without a matching draw), %lu library functions\n",
+           ok, n, (unsigned long)gOrder.count, fromLog, synth, nosynth, (unsigned long)bcs.count);
     return ok >= 16 ? 0 : 1;
   }
 }

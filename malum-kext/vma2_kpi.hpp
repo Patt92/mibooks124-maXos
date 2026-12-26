@@ -380,7 +380,7 @@ void kpi_IOMobileFramebuffer_ctor(void *self, const ravyn::OSMetaClass *mc);
 void kpi_IOMobileFramebufferLegacy_ctor(void *self, const ravyn::OSMetaClass *mc);
 void kpi_IOEthernetInterface_ctor(void *self, const ravyn::OSMetaClass *mc);
 
-/* IOMobileFramebufferLegacy display driver (iomfb_pi5.cpp) */
+/* IOMobileFramebufferLegacy display driver (display/framebuffer.cpp) */
 bool kpi_IOMobileFramebufferLegacy_init(void *self, ravyn::OSDictionary *props);
 void kpi_IOMFBLegacy_update_swap_info_state_gated(void *self, void *swap_request, uint32_t state);
 void kpi_IOMFBLegacy_swap_info_notify_dispatch_gated(void *self, void *swap_info_blob);
@@ -530,7 +530,7 @@ void kpi_bpfattach(ravyn::ifnet_t ifp, uint32_t dlt, uint32_t hdrlen);
 void kpi_bpf_tap_in(ravyn::ifnet_t ifp, uint32_t dlt, ravyn::mbuf_t packet, void *header, size_t header_len);
 void kpi_bpf_tap_out(ravyn::ifnet_t ifp, uint32_t dlt, ravyn::mbuf_t packet, void *header, size_t header_len);
 
-/* IOHIDDevice & OSString/OSNumber KPIs (RP1 USB 3.0 xHCI HID) */
+/* IOHIDDevice & OSString/OSNumber KPIs (USB HID) */
 ravyn::OSObject *kpi_OSString_withCString(const char *cstr);
 ravyn::OSObject *kpi_OSNumber_withNumber(uint64_t value, uint32_t num_bits);
 void kpi_IOHIDDevice_ctor(void *self, const ravyn::OSMetaClass *meta);
@@ -776,7 +776,7 @@ namespace ravyn {
 
 /* Minimal freestanding memory helpers (avoids compiler calls to libc memcpy/memset) */
 extern "C" void ravyn_darwin_iolog_tramp(const char *fmt, const uint64_t *args, size_t count);
-/* ROCK 3A RAM boot log (kext_runtime.cpp): a no-op until the board entry enables it. */
+/* Boot log of the EL2 stage (kext_runtime.cpp): a no-op until the board entry enables it. */
 extern "C" void ravyn_mlog_klog(const char *fmt, const uint64_t *args, size_t count);
 
 /* Own pointer trait: `__is_pointer` is a builtin in some clangs but a libstdc++ template name in

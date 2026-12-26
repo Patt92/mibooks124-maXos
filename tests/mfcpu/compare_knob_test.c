@@ -2,7 +2,7 @@
  * the CPU and compared. Its regression (2026-12-23): with knob C on, WindowServer crashed in the comparison
  * at its first pass with more than four draws. Here knob C is on, the GPU "draws" every pass (stub), and
  * passes with 1 to 9 draws and two colour attachments run through mfrp_pass_end. Built with the address
- * sanitizer by tests/test_rock3a_mfcpu.py; mfcpu_pass.c, mfcpu_draw.c and mfcpu_mem.c are the real ones,
+ * sanitizer by tests/test_mfcpu.py; mfcpu_pass.c, mfcpu_draw.c and mfcpu_mem.c are the real ones,
  * the rest of the back end is tests/mfcpu/mfcpu_pass_stubs.c. Prints "ALL PASS" when every check holds. */
 #include <stdint.h>
 #include <stdio.h>

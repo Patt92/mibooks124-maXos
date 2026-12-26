@@ -1,5 +1,5 @@
 // Exercise retained textures through the loaded plug-in's Metal selectors.
-// No Pi or Metal device is needed for encoder ownership checks.
+// No Metal device is needed for encoder ownership checks.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <objc/runtime.h>

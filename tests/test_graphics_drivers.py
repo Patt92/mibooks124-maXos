@@ -1,4 +1,4 @@
-"""Exercise the same V3D and display contracts used by the freestanding driver."""
+"""Exercise the service class used by the freestanding driver."""
 import subprocess
 import sys
 import tempfile
@@ -19,11 +19,8 @@ class TestGraphicsDrivers(unittest.TestCase):
             for src in sorted((ROOT / "tests/drivers").glob("*_test.cpp")):
                 with self.subTest(driver=src.stem):
                     exe = Path(work) / src.stem
-                    sources = [src]
-                    if src.name == "edid_host_test.cpp":
-                        sources.append(KEXT.parent / "old/malum-kext/display_edid.cpp")
                     subprocess.run(
                         ["clang++", "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror",
-                         "-I", KEXT, "-I", KEXT.parent / "old/malum-kext", "-I", work, *sources, "-o", exe], check=True,
+                         "-I", KEXT, "-I", work, src, "-o", exe], check=True,
                     )
                     subprocess.run([exe], check=True)

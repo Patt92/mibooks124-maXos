@@ -3,7 +3,6 @@
 //   - malum-kext/display_scanout.hpp
 //   - malum-kext/display_modes.hpp
 
-#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -12,9 +11,9 @@
 #include <thread>
 #include <vector>
 
-#include "display_hotplug.hpp"
-#include "display_modes.hpp"
-#include "display_scanout.hpp"
+#include "display/hotplug.hpp"
+#include "display/modes.hpp"
+#include "display/scanout.hpp"
 
 namespace {
 
@@ -288,29 +287,6 @@ void test_scanout_and_cursor() {
     CHECK((fb_px(9 * 16 + 9) & 0xffu) == 0x40u);
     CHECK(fb_px(10 * 16 + 10) == 0xff000000u);
 
-    // cursor::Plane clipping and overflow safety (unscaled 64x64 bitmap)
-    const auto place = [](scanout::Rect r) {
-        return cursor::Plane({nullptr, r, r.width, r.height}, 1920u, 1080u, 0u, 0x490cc007u, 0u, 0x690u);
-    };
-    const auto pl = place({10, 20, 64, 64});
-    CHECK(pl.size == 9u && pl.words[0] == 0x4900c007u);
-    CHECK(pl.words[1] == ((20u << 16) | 10u));
-    CHECK(pl.words[3] == ((63u << 16) | 63u));
-    CHECK(pl.words[6] == 0u);
-    CHECK(pl.words[7] == cursor::row_bytes(64u));
-
-    // Partial negative clip
-    const auto clip = place({-16, -8, 64, 64});
-    CHECK(clip.words[1] == 0u);
-    CHECK(clip.words[3] == (((56u - 1u) << 16) | (48u - 1u)));
-    CHECK(clip.words[6] == 8u * cursor::row_bytes(64u) + 16u * 4u);
-
-    // Overflow safety with INT32_MIN / INT32_MAX
-    CHECK(!place({INT32_MIN, 0, 64, 64}).size);
-    CHECK(!place({INT32_MAX, 0, 64, 64}).size);
-    CHECK(!place({1920, 0, 64, 64}).size);
-    CHECK(!place({0, 0, 0, 64}).size);
-
     // cursor::Update::read and accepts
     uint32_t rec[0x160u / 4u]{};
     rec[0x150u / 4u] = 0u;
@@ -338,51 +314,6 @@ void test_scanout_and_cursor() {
     CHECK(upd.accepts(cur_img, 0x42475241u));
     CHECK(!upd.accepts(cur_img, 0x52474241u));
 
-    // cursor::Snapshot refresh + unscaled upload (the HVS scales 64x64 -> 128x128)
-    std::vector<uint32_t> snap_buf(cursor::source_side * cursor::source_side, 0u);
-    cursor::Snapshot snap{snap_buf.data(), {}, 0, 0};
-    const uint32_t dst_row_words = cursor::row_bytes(64u) / sizeof(uint32_t);
-    std::vector<uint32_t> bank(dst_row_words * 64u, 0u);
-    CHECK(snap.refresh(upd, cur_img) == cursor::Snapshot::bitmap);
-    snap.upload(bank.data());
-    CHECK(bank[0] == 0xff112233u && bank[63u * dst_row_words + 63u] == 0xff112233u);
-
-    // Geometry-only update and unchanged update
-    cursor::Update moved = upd;
-    moved.destination.x = 150;
-    CHECK(snap.refresh(moved, cur_img) == cursor::Snapshot::geometry);
-    CHECK(snap.refresh(moved, cur_img) == cursor::Snapshot::unchanged);
-
-    // Storage::available
-    cursor::Storage st{{0u, 1u, 2u}, 0u};
-    CHECK(st.available(0u, 1u) == 2u);
-    CHECK(st.available(1u, 2u) == 0u);
-}
-
-// Two-buffer scanout readiness after flips. Each flip writes the new buffer's address into the
-// primary plane, so with buffer 1 in front the plane holds buffer 1, and that is consistent.
-// (Regression: the check compared the plane with buffer 0 only, so the second acquire after the
-// first flip turned the scanout off and left the screen on that first frame.)
-void test_scanout_front_plane() {
-    constexpr uint64_t fb0 = 0x54730000ULL;  // KMS DRAM framebuffer (buffer 0)
-    constexpr uint64_t fb1 = 0x5ab60000ULL;  // second scanout buffer (buffer 1)
-    constexpr uint64_t high = 0x100000000ULL; // the plane word holds address bits 31:0 only
-    const auto lo = [](uint64_t a) { return static_cast<uint32_t>(a & 0xffffffffu); };
-
-    // boot: buffer 0 in front
-    CHECK(scanout::plane_on_front(lo(fb0), 0u, fb0, fb1));
-    CHECK(!scanout::plane_on_front(lo(fb1), 0u, fb0, fb1));
-    // after flip #1: buffer 1 in front, plane rewritten to buffer 1
-    CHECK(scanout::plane_on_front(lo(fb1), 1u, fb0, fb1));
-    CHECK(!scanout::plane_on_front(lo(fb0), 1u, fb0, fb1));
-    // flip #2 back to buffer 0
-    CHECK(scanout::plane_on_front(lo(fb0), 0u, fb0, fb1));
-    // buffer 1 cannot be in front without a second buffer; no framebuffer matches nothing
-    CHECK(!scanout::plane_on_front(0u, 1u, fb0, 0u));
-    CHECK(!scanout::plane_on_front(0u, 0u, 0u, fb1));
-    // only the low 30 bits are compared (the boot list match does the same)
-    CHECK(scanout::plane_on_front(lo(fb0) | 0xc0000000u, 0u, fb0, fb1));
-    CHECK(scanout::plane_on_front(lo(fb1), 1u, fb0, fb1 + high));
 }
 
 void test_display_modes_hidpi() {
@@ -513,8 +444,6 @@ int main(int argc, char **argv) {
         test_hotplug_modes_and_notify();
     } else if (std::strcmp(c, "scanout_and_cursor") == 0) {
         test_scanout_and_cursor();
-    } else if (std::strcmp(c, "scanout_front_plane") == 0) {
-        test_scanout_front_plane();
     } else if (std::strcmp(c, "display_modes_hidpi") == 0) {
         test_display_modes_hidpi();
     } else if (std::strcmp(c, "notify_table_locking") == 0) {

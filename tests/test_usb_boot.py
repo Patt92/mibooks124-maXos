@@ -71,6 +71,15 @@ class TestUsbBootAndStorage(unittest.TestCase):
     def test_usb_readiness(self):
         self.run_case("usb_readiness")
 
+    def test_xhci_ring(self):
+        self.run_case("xhci_ring")
+
+    def test_usb_ecm(self):
+        self.run_case("usb_ecm")
+
+    def test_touchpad(self):
+        self.run_case("touchpad")
+
 
 if __name__ == "__main__":
     unittest.main()

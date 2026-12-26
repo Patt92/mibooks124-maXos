@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# malum-quiet.sh — apply or undo the Pi 5 daemon diet on a running Malum install.
+# malum-quiet.sh — apply or undo the daemon diet on a running Malum install.
 #
 # The daemon list is not kept here. It is read from IDLE_DAEMONS (system domain) and
 # IDLE_AGENTS (per-user gui/<uid> domain) in malum-xlate/build_nvme_image.py, the same

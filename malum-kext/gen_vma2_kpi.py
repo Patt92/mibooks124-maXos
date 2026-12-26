@@ -17,7 +17,7 @@ from pathlib import Path
 
 VIRT_BASE = 0xfffffe0007004000
 
-# Required kernel KPI symbols exported to C++20 pi5_kext via linker PROVIDE().
+# Required kernel KPI symbols exported to the C++20 kext via linker PROVIDE().
 # Tuple: (linker_symbol_name, mach_o_symbol_name)
 REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOLog", "_IOLog"),
@@ -227,7 +227,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_bpfattach", "_bpfattach"),
     ("kpi_bpf_tap_in", "_bpf_tap_in"),
     ("kpi_bpf_tap_out", "_bpf_tap_out"),
-    # IOHIDDevice & OSString/OSNumber KPIs (RP1 USB 3.0 xHCI HID keyboard/mouse)
+    # IOHIDDevice & OSString/OSNumber KPIs (USB HID keyboard/mouse)
     ("kpi_OSString_withCString", "__ZN8OSString11withCStringEPKc"),
     ("kpi_OSNumber_withNumber", "__ZN8OSNumber10withNumberEyj"),
     ("kpi_IOHIDDevice_ctor", "__ZN11IOHIDDeviceC2EPK11OSMetaClass"),
@@ -277,7 +277,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOMFBLegacy_note_vbl_ISR", "__ZN25IOMobileFramebufferLegacy12note_vbl_ISREj"),
     ("kpi_memcpy", "_memcpy"),
     ("kpi_bzero", "_bzero"),
-    # Apple USB stack on RP1 (apple_usb.cpp): wrapped imports, hook return targets, cache control
+    # Apple's USB stack: wrapped imports, hook return targets, cache control
     ("kpi_IODMACommand_OutputHost64", "__ZN12IODMACommand12OutputHost64EPS_NS_9Segment64EPvj"),
     ("kpi_IODMACommand_prepare", "__ZN12IODMACommand7prepareEyybb"),
     ("kpi_IODMACommand_complete", "__ZN12IODMACommand8completeEbb"),
@@ -1073,7 +1073,7 @@ def main() -> None:
         ("kSlotStart", find_slot(vt_svc, addr2sym, "5startEPS_")),
         ("kSlotStop", find_slot(vt_svc, addr2sym, "4stopEPS_")),
         # IOService::callPlatformFunction(const OSSymbol *, bool, void *, void *, void *, void *):
-        # the halt/restart platform action entry point (shutdown_pi5.cpp).
+        # the halt/restart platform action entry point.
         ("kSlotCallPlatformFunction", find_slot_exact(
             vt_svc, addr2sym, "__ZN9IOService20callPlatformFunctionEPK8OSSymbolbPvS3_S3_S3_")),
         ("kSlotMatchPropertyTableScore", find_slot_exact(vt_svc, addr2sym, "__ZN9IOService18matchPropertyTableEP12OSDictionaryPi")),
@@ -1124,7 +1124,7 @@ def main() -> None:
         # IOMobileFramebufferLegacy display geometry & ID
         ("kSlotMfbDisplayWidth", find_slot(vt_mfbl, addr2sym, "13display_widthEv")),
         ("kSlotMfbDisplayHeight", find_slot(vt_mfbl, addr2sym, "14display_heightEv")),
-        # IOHIDDevice metadata & report descriptor slots (RP1 USB 3.0 xHCI HID)
+        # IOHIDDevice metadata & report descriptor slots (USB HID)
         ("kSlotHidNewTransportString", find_slot(vt_hid, addr2sym, "18newTransportStringEv")),
         ("kSlotHidNewManufacturerString", find_slot(vt_hid, addr2sym, "21newManufacturerStringEv")),
         ("kSlotHidNewProductString", find_slot(vt_hid, addr2sym, "16newProductStringEv")),
@@ -1161,7 +1161,7 @@ def main() -> None:
             "__ZNK27AppleVirtualPlatformButtons11getWorkLoopEv")),
         ("kSlotMfbGetDisplaySize", find_slot(vt_mfbl, addr2sym, "16get_display_sizeEPjS0_")),
         ("kSlotMfbGetFramebufferId", find_slot(vt_mfbl, addr2sym, "18get_framebuffer_idEv")),
-        # IORTC (Raspberry Pi 5 DA9091 PMIC hardware RTC)
+        # IORTC
         ("kVtableSlotsIORTC", len(vt_rtc)),
         ("kSlotRtcGetGMTTimeOfDay", find_slot(vt_vrtc, addr2sym, "15getGMTTimeOfDayEv")),
         ("kSlotRtcSetGMTTimeOfDay", find_slot(vt_vrtc, addr2sym, "15setGMTTimeOfDayEl")),
@@ -1266,7 +1266,7 @@ def main() -> None:
         ("kSlotWifiFaultUnregisterCallbacks", find_slot_exact(
             vt_wifi_fault, addr2sym,
             "__ZN20IO80211FaultReporter19unregisterCallbacksEP8OSObject")),
-        # IOMobileFramebufferLegacy display driver hooks (iomfb_pi5.cpp)
+        # IOMobileFramebufferLegacy display driver hooks (display/framebuffer.cpp)
         ("kSlotInitDict", find_slot(vt_mfbl, addr2sym, "4initEP12OSDictionary")),
         ("kSlotGetWorkLoop", find_slot(vt_mfbl, addr2sym, "11getWorkLoopEv")),
         ("kSlotMfbSetDigitalOutMode", find_slot(vt_mfbl, addr2sym, "20set_digital_out_modeEjj")),

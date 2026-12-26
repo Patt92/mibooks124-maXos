@@ -152,8 +152,6 @@ class TestPins(unittest.TestCase):
                 self.assertRegex(digest, r"^sha256:[0-9a-f]{64}$")
         self.assertRegex(media.IPSW_DIGEST, r"^sha256:[0-9a-f]{64}$")
         self.assertTrue(media.IPSW_URL.startswith("https://updates.cdn-apple.com/"))
-        self.assertEqual(len(media.DTBS), 5)
-        self.assertTrue(all(len(v) == 64 for v in media.DTBS.values()))
 
 
 class TestExtractUnpinned(unittest.TestCase):

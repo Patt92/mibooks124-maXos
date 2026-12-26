@@ -174,7 +174,7 @@ class TestGenVma2Kpi(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             disasm = subprocess.check_output(
-                [objdump, "-d", str(build_dir / "pi5_kext_SYNTHETIC_DO_NOT_DEPLOY.elf")],
+                [objdump, "-d", str(build_dir / "malum_kext_SYNTHETIC_DO_NOT_DEPLOY.elf")],
                 text=True,
             )
             x18_hits = [ln for ln in disasm.splitlines() if re.search(r"\b[xw]18\b", ln)]

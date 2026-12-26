@@ -6,12 +6,9 @@ Everyone, people and automated agents alike, follows [`AGENTS.md`](AGENTS.md).
 
 | Path | What it is | How it's checked |
 |---|---|---|
-| `malum-kext/` | BCM2712 + RP1 kernel drivers, C++20 | Freestanding AArch64 C++20 `-Werror` compile, then a boot test on a physical Pi 5 |
+| `malum-kext/` | Kernel drivers, C++20 | Freestanding AArch64 C++20 `-Werror` compile, then a boot test on the device |
 | `malum-xlate/` | EL2 stub, EL1 translation, image packing | AArch64 `-Werror` EL2 build and the opcode translation unit tests |
-| `malum-metal/` | VideoCore VII `MTLDevice` / Vulkan backend | Host/board build, GPU telemetry, and looking at what's on screen |
-| `malum-air2v3d/` | LLVM AIR -> Mesa NIR -> V3D 7.1.7 compiler | CMake Debug/Release build and the always-on test suite (`ctest`) |
-| `old/malum-bmc/` | RP2040 BMC harness and netboot tools (Pi 5 bench; archived) | Python syntax/unit checks, plus explicit target safety checks |
-| `old/` | Original Raspberry Pi 5 port, drivers, research and tools | Kept for reference, not built |
+| `malum-metal/` | Metal plug-in with CPU shader back end | Bundle build, raster and shader tests on the host, then the login window on the device |
 
 ## Checks
 
@@ -38,7 +35,6 @@ What it runs, in order:
    fits the stage-0 slot and has no RWX segments.
 7. A freestanding C++20 cross-compile of `malum-kext` against synthetic KPI stubs, so every driver has to build
    without Apple inputs: `clang++ --target=aarch64-none-elf -std=c++20 -Wall -Wextra -Werror`.
-8. `malum-air2v3d` CTest, only when `MESA_BUILD_DIR` points at a built Mesa tree.
 
 ## Environment variables
 
@@ -47,7 +43,6 @@ Build scripts default to paths inside the repo. Nothing should hardcode a workst
 - `MALUM_WORK_DIR`: working directory for intermediate boot/kernel images (default `./build/work`)
 - `MALUM_KC_REF`: your reference kernelcache, used when injecting `malum-kext`
 - `MALUM_TFTP_DIR`: optional netboot TFTP output directory
-- `MESA_SRC_DIR` / `MESA_BUILD_DIR`: Mesa source and build paths for `malum-air2v3d`
 - `MALUM_DIFF_BASE`: base commit for the diff checks in `scripts/check.sh`
 
 ## Legal
@@ -57,5 +52,5 @@ Build scripts default to paths inside the repo. Nothing should hardcode a workst
 
 ## Pull requests
 
-Use [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md), and say honestly what you actually
-tested on (host, emulator, CI or a real Pi).
+Follow section 7 of [`AGENTS.md`](AGENTS.md), and say honestly what you actually
+tested on (host, emulator, CI or a real device).

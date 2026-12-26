@@ -1,7 +1,7 @@
 #pragma once
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission.
  *
- * NVMe SMART / Health Information IOUserClient (`RavynPi5NVMeSMARTClient`) for macOS
+ * NVMe SMART / Health Information IOUserClient (`MalumNVMeSMARTClient`) for macOS
  * `NVMeSMARTLib.plugin` (Stats, smartctl, and IOKit SMART consumers).
  *
  * Pure request decoding, uncached DMA snapshotting, and 30 s rate-limited health caching
@@ -131,7 +131,7 @@ struct Backend {
                            SmartHealth *summary_out) noexcept;
 };
 
-/* Register RavynPi5NVMeSMARTClient OSMetaClass (call inside OSMetaClass preModLoad). */
+/* Register MalumNVMeSMARTClient OSMetaClass (call inside OSMetaClass preModLoad). */
 bool init_metaclass() noexcept;
 
 /* Clone IOUserClient vtable, publish IOCFPlugInTypes + NVMe SMART Capable on `block`,

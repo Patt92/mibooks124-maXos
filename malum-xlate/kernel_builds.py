@@ -91,9 +91,16 @@ class KernelBuild:
     # EL2 stub (malum_el2.c, passed as -D by malum_pack.py): the kernel entry (LC_UNIXTHREAD pc) and
     # the data a secondary core reads before its MMU is on (ResetHandlerData, BootArgs, the bootstrap
     # page tables, cpu_ttep), which EL2 cleans to PoC before PSCI CPU_ON.
-    # IOMobileFramebufferLegacy caches the display width/height at this instance offset (the ROCK 3A
+    # IOMobileFramebufferLegacy caches the display width/height at this instance offset (display/framebuffer.cpp
     # framebuffer fills it in); mfb_site is one load of it, checked by verify().
     mfb_cached_size: int = 0
+    # AppleVirtualPlatform maps three fixed physical pages of Apple's VM. They move into zeroed RAM at 0x100000000,
+    # which every board needs to have (ZERO_PAGE_PA). These are all callers of IOMemoryDescriptor::
+    # withPhysicalAddress in that kext.
+    vm_pages: tuple[Patch, ...] = ()
+    # pmap_startup(): the call that puts each page into the free list, and its target. x24 + 0x110 is avail_start, already
+    # advanced past that page.
+    page_release: tuple[int, int] = (0, 0)
     mfb_site: tuple[int, int] = (0, 0)
     entry: int = 0
     reset_data: int = 0
@@ -164,6 +171,16 @@ B26B131 = KernelBuild(
     ),
     gicv3_group0=((0xFFFFFE0007FAFFAC, 0xD518C87F), (0xFFFFFE0007FAFFCC, 0xD518CCC8)),
     reset_vector=(0xFFFFFE0009ED0414, 0x92401DE0, 0x92781DE0),
+    vm_pages=(
+        # UtilStorage device: mov w0, #0x30010000 -> mov x0, #0x100000000
+        _patch("vm_util_storage", 0xFFFFFE0008AA96CC, 0x52A60020, 0xD2C00020),
+        # shared ring at 0x4ffff8: movk w25, #0x4f, lsl #16 -> movk x25, #0x1, lsl #32
+        _patch("vm_ring", 0xFFFFFE0008AB8098, 0x72A009F9, 0xF2C00039),
+        # its page: and w0, w9, w25 (32-bit) -> and x0, x25, #~0x3fff
+        _patch("vm_ring_page", 0xFFFFFE0008AB80A4, 0x0A190120, 0x9272C720),
+        # config page: add x24, x8, #0x400000 -> orr x24, x8, #0x100000000
+        _patch("vm_config", 0xFFFFFE0008AB8254, 0x91500118, 0xB2600118),
+    ),
     bootlogo_member="Firmware/all_flash/applelogo@2x~mac-USBc.im4p",
     bootlogo_sha256="ea667655f90bcfcea308d4f0d5b9169d019b66b7351c4984e611514ccd73e1f6",
     kext_ro=0xFFFFFE0008D00000, kext_ro_max=0x7F000,
@@ -194,7 +211,7 @@ B26C62 = KernelBuild(
               # Matched against 26B131 by masked instruction sequences (phystokv: 128 words, unique;
               # rtclock_intr: 32 words), both +0x3b36c like the hook; gInterruptController from the
               # ADRP+LDR at `irq`; gicd_ptr from the one LDR of it (pe_fiq_init), gicc_ptr = gicd_ptr + 8
-              # as in 26B131 (only read on GICv2/Pi, not on the ROCK's GICv3 path).
+              # as in 26B131 (only read with a GICv2, not on the GICv3 path).
               phystokv=0xFFFFFE000A0D9AAC, phystokv_first=0x90FEBEC8, rtclock_intr=0xFFFFFE000A0ECB50,
               g_int_ctrl=0xFFFFFE000ACE9070, gicd_ptr=0xFFFFFE000ACE9098, gicc_ptr=0xFFFFFE000ACE90A0),
     csr_config=0xFFFFFE0007956858,
@@ -230,6 +247,13 @@ B26C62 = KernelBuild(
     ),
     gicv3_group0=((0xFFFFFE0007FCA12C, 0xD518C87F), (0xFFFFFE0007FCA14C, 0xD518CCC8)),
     reset_vector=(0xFFFFFE0009F08414, 0x92401DE0, 0x92781DE0),
+    page_release=(0xFFFFFE000A0784B0, 0xFFFFFE000A078664),
+    vm_pages=(  # all +0x1ddf0 from 26B131, same code
+        _patch("vm_util_storage", 0xFFFFFE0008AC74BC, 0x52A60020, 0xD2C00020),
+        _patch("vm_ring", 0xFFFFFE0008AD5E88, 0x72A009F9, 0xF2C00039),
+        _patch("vm_ring_page", 0xFFFFFE0008AD5E94, 0x0A190120, 0x9272C720),
+        _patch("vm_config", 0xFFFFFE0008AD6044, 0x91500118, 0xB2600118),
+    ),
     bootlogo_member="Firmware/all_flash/applelogo@2x~mac-USBc.im4p",
     bootlogo_sha256="0c927d549073f05c6f707b58bebbf5a5c0ee6f6c35b7a873d8f4a2968d80b52d",
     # FairPlayIOKit __TEXT_EXEC here spans 0x8c88c60..0x8e24f84: RO after the live kext support
@@ -382,6 +406,9 @@ def verify(data: bytes, build: KernelBuild) -> list[str]:
                 problems.append(f"{patch.label} at {patch.va:#x}: {got:#010x} is not a BL")
         elif got != patch.expect:
             problems.append(f"{patch.label} at {patch.va:#x}: {got:#010x} != {patch.expect:#010x}")
+    for patch in build.vm_pages:
+        if word(data, patch.va) != patch.expect:
+            problems.append(f"{patch.label} at {patch.va:#x} changed")
     for va, orig in build.gicv3_group0:
         if word(data, va) != orig:
             problems.append(f"GICv3 Group 0 write at {va:#x} changed")

@@ -1,4 +1,4 @@
-/* qcbd_pattern.h - texture contents for the backdrop capture replays (tests/mfcs/qcbd_capture.m
+/* qcbd_pattern.h - texture contents for the backdrop capture replays (tests/graphics/mfcs/qcbd_capture.m
  * writes Apple's results for them, test_mfcs test_qc_backdrop generates the same inputs).
  * Half-float textures get values in [-0.25, 1.75) (extended range, negative included), 8-bit
  * textures every byte value; each texture slot has its own pattern. */

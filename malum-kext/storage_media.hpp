@@ -8,7 +8,7 @@
 
 namespace ravyn::storage {
 
-// IOBlockStorageDevice reports for internal NVMe and RP1 mass storage.
+// IOBlockStorageDevice reports for internal NVMe and USB mass storage.
 // A detached USB service still has a name and a removability policy.
 // Presence, valid geometry and permission to eject are separate questions.
 struct Media {

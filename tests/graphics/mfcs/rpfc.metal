@@ -1,4 +1,4 @@
-// A render pipeline with function constants (test_mfcs test_rp_fc, tests/mfcs/rpfc_capture.m):
+// A render pipeline with function constants (test_mfcs test_rp_fc, tests/graphics/mfcs/rpfc_capture.m):
 // required ones of several types, by name and by index, and an optional one left unset.
 #include <metal_stdlib>
 using namespace metal;

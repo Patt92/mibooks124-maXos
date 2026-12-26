@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import py_compile
-import re
 import subprocess
 import sys
 import tempfile
@@ -16,8 +15,6 @@ ACTIVE_PY_DIRS = (
     "malum-kext",
     "malum-xlate",
     "malum-metal",
-    "malum-air2v3d",
-    "old/malum-bmc",
     "scripts",
     "tests",
 )
@@ -45,11 +42,6 @@ class TestRepoPortability(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
-    def test_air2v3d_tests_do_not_use_ndebug_assert(self) -> None:
-        test_cpp = (REPO_ROOT / "malum-air2v3d" / "tests" / "test_air2v3d.cpp").read_text()
-        self.assertIn("MALUM_CHECK", test_cpp)
-        self.assertIsNone(re.search(r"\bassert\s*\(", test_cpp))
-
     def test_audit_repo_rejects_defective_mutations(self) -> None:
         """Mutation test proving audit_repo.py actively catches injected defects."""
         audit = str(REPO_ROOT / "scripts" / "audit_repo.py")
@@ -57,7 +49,7 @@ class TestRepoPortability(unittest.TestCase):
             ("private_home_path", "malum-xlate/bad.py", b'p = "/home/alice/secret/kc.img"\n', "Linux home"),
             ("secret_token", "docs/leaked.txt", b"token = ghp_" + b"A" * 36 + b"\n", "GitHub personal access token"),
             ("macho_binary", "malum-metal/fake.bin", b"\xcf\xfa\xed\xfe\x00\x00\x00\x00", "Mach-O binary"),
-            ("ndebug_assert", "malum-air2v3d/tests/bad.cpp", b"int main() { assert(1 == 1); }\n", "bare assert()"),
+            ("ndebug_assert", "tests/mfcpu/bad.cpp", b"int main() { assert(1 == 1); }\n", "bare assert()"),
             ("misplaced_shebang", "malum-kext/bad.py", b"import os\n#!/usr/bin/env python3\n", "misplaced shebang"),
         ]
         for name, rel_path, payload, expected_msg in cases:

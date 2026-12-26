@@ -6,7 +6,7 @@
  * and SCSI-10 / SCSI-16 command builders.
  */
 
-#include "usb_storage_rp1.hpp"
+#include "usb_storage.hpp"
 
 // The wrappers are little endian. Fields within the SCSI CDB are big endian.
 // No native structs or pointers travel on the wire.
@@ -143,6 +143,19 @@ class Transport {
             if (!transfer(input, buffer, size, r.transferred)) {
                 clear_halt(input);
                 r.failure = Failure::data;
+            } else if (input && r.transferred == 13 && size > 13 &&
+                       little32(static_cast<const uint8_t *>(buffer)) == 0x53425355u) {
+                // The device skipped the data phase and sent its status block at once. Linux handles the same case. Waiting for
+                // another status block would only time out.
+                const auto *bytes = static_cast<const uint8_t *>(buffer);
+                r.status_size = r.transferred;
+                r.signature = little32(bytes);
+                r.tag = little32(bytes + 4);
+                r.residue = little32(bytes + 8);
+                r.status = bytes[12];
+                r.transferred = 0;
+                r.failure = r.tag != tag ? Failure::invalid_status : r.status ? Failure::device : Failure::short_data;
+                return r;
             } else if (!variable && r.transferred != size) {
                 r.failure = Failure::short_data;
             }

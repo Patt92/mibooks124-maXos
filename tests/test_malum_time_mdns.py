@@ -236,7 +236,7 @@ class TestMalumTimeMdns(unittest.TestCase):
             self.bin_dir,
             "scutil",
             self.log_file,
-            "malum-pi5",
+            "malum",
         )
         _write_plist(
             self.data_root / "Library/Preferences/com.apple.mDNSResponder.plist",
@@ -252,7 +252,7 @@ class TestMalumTimeMdns(unittest.TestCase):
         self.assertIn("com.apple.mDNSResponder.discovered", res.stdout)
         self.assertIn("com.apple.mDNSResponderHelper.discovered", res.stdout)
         self.assertIn("NoMulticastAdvertisements: false", res.stdout)
-        self.assertIn("malum-pi5.local", res.stdout)
+        self.assertIn("malum.local", res.stdout)
 
     def test_dry_run_makes_zero_mutations_and_works_nonroot(self) -> None:
         _make_mock_id_nonroot(self.bin_dir)
@@ -263,7 +263,7 @@ class TestMalumTimeMdns(unittest.TestCase):
             {"NoMulticastAdvertisements": True},
         )
 
-        res = self._run("--apply", "--dry-run", "--hostname", "pi5-lab", "--ntp-server", "pool.ntp.org")
+        res = self._run("--apply", "--dry-run", "--hostname", "lab-mac", "--ntp-server", "pool.ntp.org")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self._log_lines(), [])
         self.assertIn("[dry-run] networksetup -detectnewhardware", res.stdout)
@@ -271,7 +271,7 @@ class TestMalumTimeMdns(unittest.TestCase):
         self.assertIn("[dry-run] systemsetup -setnetworktimeserver pool.ntp.org", res.stdout)
         self.assertIn("[dry-run] sntp -sS pool.ntp.org", res.stdout)
         self.assertIn("[dry-run] launchctl enable system/com.apple.mDNSResponder.discovered", res.stdout)
-        self.assertIn("[dry-run] scutil --set LocalHostName pi5-lab", res.stdout)
+        self.assertIn("[dry-run] scutil --set LocalHostName lab-mac", res.stdout)
 
         # Preference file must remain untouched
         pref = plistlib.loads((self.data_root / "Library/Preferences/com.apple.mDNSResponder.plist").read_bytes())
@@ -326,7 +326,7 @@ class TestMalumTimeMdns(unittest.TestCase):
         self.assertIn("launchctl kickstart -k system/com.apple.timed.custom", logs)
         self.assertIn("launchctl enable system/com.apple.mDNSResponder.discovered", logs)
         self.assertIn("launchctl enable system/com.apple.mDNSResponderHelper.discovered", logs)
-        self.assertIn("scutil --set LocalHostName malum-pi5", logs)
+        self.assertIn("scutil --set LocalHostName malum", logs)
         self.assertIn("launchctl kickstart -k system/com.apple.mDNSResponder.discovered", logs)
 
         pref = plistlib.loads(pref_path.read_bytes())
@@ -424,14 +424,14 @@ class TestMalumTimeMdns(unittest.TestCase):
         )
         lctl.chmod(0o755)
 
-        res = self._run("--apply", "--wait-timeout", "0", "--hostname", "Raspberry-Pi-5")
+        res = self._run("--apply", "--wait-timeout", "0", "--hostname", "My-Board-5")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("rc=150", res.stderr)
 
         logs = self._log_lines()
         self.assertIn("launchctl kickstart -k system/com.apple.timed.custom", logs)
         self.assertIn("killall -HUP timed", logs)
-        self.assertIn("scutil --set LocalHostName Raspberry-Pi-5", logs)
+        self.assertIn("scutil --set LocalHostName My-Board-5", logs)
         self.assertIn("launchctl kickstart -k system/com.apple.mDNSResponder.discovered", logs)
         self.assertIn("dscacheutil -flushcache", logs)
         self.assertIn("killall -HUP mDNSResponder", logs)

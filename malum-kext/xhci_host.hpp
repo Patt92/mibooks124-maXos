@@ -1,18 +1,24 @@
 #pragma once
-/* Board side of the polled xHCI / HID / mass-storage driver (xhci_rp1.cpp, usb_storage_rp1.cpp), one
- * implementation per board: xhci_host_rp1.cpp (Pi 5, two RP1 DWC3 cores behind PCIe2) and
- * xhci_host_rk3568.cpp (ROCK 3A, two on-chip DWC3 cores). build_malum_kext.py links exactly one.
- * Neither board uses controller interrupts: xhci_rp1.cpp polls its event rings from a worker thread. */
+/* Board side of the polled xHCI / HID / mass-storage driver (xhci.cpp, usb_storage.cpp), one implementation per board, e.g.
+ * mibooks/xhci_host_sc8180x.cpp. Without controller interrupts a worker thread polls the event rings. */
 
 #include <stdint.h>
 
 #include "vma2_kpi.hpp"
 
+namespace ravyn::xhci {
+struct NetDriver;
+}
+
 namespace ravyn::xhci_host {
 
 inline constexpr uint32_t kMaxControllers = 2u;
-// The Pi retains its original controller bits. On the RK3568 no SPI handler is installed.
 extern const bool kEnableInterrupts;
+// Settings of the first controller to compare by reading from the startup disk; the fastest one stays. 0: no test.
+extern const uint32_t kReadSettings;
+void use_read_setting(uint32_t setting) noexcept;
+// Driver for USB CDC ECM network adapters (xhci_net.hpp), or null.
+extern const xhci::NetDriver *const kNetDriver;
 
 /* Physical base of controller `idx` (< kMaxControllers) with its PHY and VBUS ready for the xHCI
  * halt/reset, or 0 when the board does not drive that controller (the reason is logged). The xHCI

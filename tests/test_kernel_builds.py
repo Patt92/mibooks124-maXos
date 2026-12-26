@@ -145,10 +145,10 @@ class TestDefaultBuild(unittest.TestCase):
         from unittest import mock
         import build_nvme_image
         import install_media
-        cfg = json.loads((ROOT / "config/rock3a-image.example.json").read_text())
+        cfg = json.loads((ROOT / "config/system-image.example.json").read_text())
         self.assertEqual((cfg["os"], cfg["ipsw"]), ("27.3.1", "downloads/UniversalMac_27.3.1_26C91_Restore.ipsw"))
         self.assertEqual((kb.DEFAULT.build, kb.DEFAULT.version), ("26C62", "27.3"))
-        # the download helper keeps the release it has a pinned URL for; the ROCK image passes --build itself
+        # the download helper keeps the release it has a pinned URL for; the image build passes --build itself
         self.assertEqual((install_media.BUILD, install_media.VERSION), ("26B131", "27.2.1"))
         env = {k: v for k, v in os.environ.items() if k != "MALUM_BUILD"}
         with mock.patch.dict(os.environ, env, clear=True):

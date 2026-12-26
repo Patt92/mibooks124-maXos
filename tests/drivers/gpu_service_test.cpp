@@ -1,11 +1,11 @@
-#include "v3d_service_class.hpp"
+#include "service_class.hpp"
 #include <initializer_list>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
 
 using namespace ravyn;
-using namespace ravyn::v3d_svc;
+using namespace ravyn::svc;
 
 namespace {
 enum class Fail { Table, Object, Initialize, Attach, Start, None };

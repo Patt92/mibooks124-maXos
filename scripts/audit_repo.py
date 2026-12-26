@@ -6,7 +6,7 @@ Checks:
   2. All tracked text files: no private keys or credentials.
   3. Active modules and governance files: no hardcoded workstation/scratch paths,
      no misplaced Python shebangs, no stale pre-rename vma2_el2 references,
-     and no NDEBUG-elided assert() calls inside malum-air2v3d/tests/.
+     and no NDEBUG-elided assert() calls in the test programs under tests/mfcpu/.
 """
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ ACTIVE_DIRS = (
     "malum-kext",
     "malum-xlate",
     "malum-metal",
-    "malum-air2v3d",
     "scripts",
     "tests",
     ".github",
@@ -31,12 +30,12 @@ ACTIVE_DIRS = (
 # Resources/mali-cache/*.bin are not Mach-O: Mali programs compiled from Apple's QuartzCore shaders, kept by
 # the maintainer's decision (prebuilt/README.md, THIRD_PARTY_NOTICES.md).
 PROJECT_MACHO = frozenset({
-    "prebuilt/rock3a-metal/MalumRock3aMetal.bundle/Contents/MacOS/MalumRock3aMetal",
+    "prebuilt/metal/MalumMetal.bundle/Contents/MacOS/MalumMetal",
 })
 
 ACTIVE_ROOT_FILES = (
     "README.md",
-    "rock3a",
+    "system-image",
     "ROADMAP.md",
     "AGENTS.md",
     "CONTRIBUTING.md",
@@ -103,7 +102,7 @@ def is_active_file(rel: str) -> bool:
     if rel in ACTIVE_ROOT_FILES:
         return True
     first = rel.split("/", 1)[0]
-    return first in ACTIVE_DIRS or rel.startswith(("old/malum-bmc/", "old/malum-kext/"))
+    return first in ACTIVE_DIRS
 
 
 def audit_tree(scan_root: Path, use_git: bool = True) -> tuple[list[str], int, int]:
@@ -161,7 +160,7 @@ def audit_tree(scan_root: Path, use_git: bool = True) -> tuple[list[str], int, i
                 if re.search(r"""["']vma2_el2\.[Sc]["']""", line):
                     violations.append(f"{rel}:{lineno}: stale vma2_el2 source reference (use malum_el2)")
 
-        if rel.startswith("malum-air2v3d/tests/") and rel.endswith((".cpp", ".cc", ".c", ".h", ".hpp")):
+        if rel.startswith("tests/mfcpu/") and rel.endswith((".cpp", ".cc", ".c", ".h", ".hpp")):
             for lineno, line in enumerate(lines, 1):
                 if re.search(r"\bassert\s*\(", line):
                     violations.append(

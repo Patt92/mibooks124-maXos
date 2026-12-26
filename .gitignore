@@ -71,27 +71,18 @@
 /arm64/tools/append-notes.py
 /arm64/tools/patch-rootless.py
 
-# macOS 27 Pi 5 large artifacts, firmware images, logs, and Apple payloads
+# Large artifacts, firmware images, logs, and Apple payloads
 *.aea
 *.uf2
 *.b64
 *.json.bak
-/pico-pi5-bmc/audit/
-/pico-pi5-bmc/pi5-tftp/
-/pico-pi5-bmc/sd-boot*/
-/pico-pi5-bmc/sd-flash.log
 /vmware/
 /evidence/
-/arm64/macos27-pi5/air2v3d/build/
-/arm64/macos27-pi5/air2v3d/mesa-v3d/
 
 # Explicitly allow curated documentation screenshots and wiring diagrams
 !docs/assets/*.png
-!pico-pi5-bmc/wiring-diagram.png
-!pico-pi5-bmc/wiring-diagram-40pin.png
-!pico-pi5-bmc/j2-under-cooler-guide.png
 
-# ROCK 3A: only directory placeholders belong in Git, not personal inputs or output.
+# Only directory placeholders belong in Git, not personal inputs or output.
 !/downloads/
 /downloads/*
 !/downloads/.keep
@@ -101,7 +92,6 @@
 !/logs/
 /logs/*
 !/logs/.keep
-/rock3a-spi-*/
 /config/*.local.*
 /.env*
 *.pem
@@ -120,20 +110,17 @@
 id_ed25519*
 id_rsa*
 authorized_keys*
-# The public keys a fresh ROCK 3A image trusts for root SSH (config/rock3a-image.example.json).
+# The public keys a fresh image trusts for root SSH (config/system-image.example.json).
 !/downloads/authorized_keys
-# The board DTB the ROCK 3A boot script loads (see THIRD_PARTY_NOTICES.md).
-!/downloads/rk3568-rock-3a.dtb
 # The committed Metal plug-in build that runs on the board (prebuilt/README.md).
-!/prebuilt/rock3a-metal/MalumRock3aMetal.bundle/
+!/prebuilt/metal/MalumMetal.bundle/
 # Its precompiled Mali programs (prebuilt/README.md; *.bin is ignored above).
-!/prebuilt/rock3a-metal/MalumRock3aMetal.bundle/Contents/Resources/mali-cache/*.bin
+!/prebuilt/metal/MalumMetal.bundle/Contents/Resources/mali-cache/*.bin
 known_hosts*
 kcpassword
-!/old/malum-bmc/*.png
 
 # Local image configuration (may hold a password) and inputs.
-/config/rock3a-image.json
+/config/system-image.json
 
 # Local command sheet; never tracked.
 /bauen.txt

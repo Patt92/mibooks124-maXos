@@ -28,6 +28,8 @@ def _load_build_mod():
     spec.loader.exec_module(mod)
     return mod
 
+KEXT = Path(__file__).resolve().parents[1] / "malum-kext"
+
 
 class TestKextLayout(unittest.TestCase):
     def setUp(self):
@@ -66,38 +68,22 @@ class TestKextLayout(unittest.TestCase):
 
     def test_optimisation_policy_covers_hot_cold_and_default_paths(self):
         m = self.mod
-        all_sources = set(m.SOURCES)
+        all_sources = {name for names in m.BOARD_SOURCES.values() for name in names}
         self.assertTrue(m.SPEED_OPT_SOURCES.issubset(all_sources))
         self.assertTrue(m.COMPACT_OPT_SOURCES.issubset(all_sources))
         self.assertTrue(m.SPEED_OPT_SOURCES.isdisjoint(m.COMPACT_OPT_SOURCES))
 
-        # Block I/O, Ethernet, xHCI, SDHCI, and mailbox stay at -O2
-        for hot in (
-            "vc_mailbox.cpp",
-            "sdhci_bcm2712.cpp",
-            "nvme_bcm2712.cpp",
-            "eth_rp1_macb.cpp",
-            "usb_storage_rp1.cpp",
-            "xhci_rp1.cpp",
-            "apple_usb.cpp",
-        ):
+        for hot in ("usb_storage.cpp", "xhci.cpp"):
             self.assertEqual(m.opt_flag_for_source(hot), "-O2")
-
-        # Cold, init-only, and opt-in modules use -Oz
-        for cold in (
-            "boot_device.cpp",
-            "sysinfo_pi5.cpp",
-            "bluetooth_cyw43455.cpp",
-            "hdmi_audio_bcm2712.cpp",
-            "header_rp1.cpp",
-            "wifi_native.cpp",
-            "malum_pi5_entry.cpp",
-        ):
+        for cold in ("boot_device.cpp", "eth_registry.cpp"):
             self.assertEqual(m.opt_flag_for_source(cold), "-Oz")
+        self.assertEqual(m.opt_flag_for_source("mibooks/present_sc8180x.cpp"), "-Os")
 
-        # Remaining active drivers use -Os
-        for mid in ("v3d71_hw.cpp", "display_bcm2712.cpp", "iomfb_pi5.cpp"):
-            self.assertEqual(m.opt_flag_for_source(mid), "-Os")
+    def test_every_source_exists(self):
+        for board, names in self.mod.BOARD_SOURCES.items():
+            for name in names:
+                with self.subTest(board=board, source=name):
+                    self.assertTrue((KEXT / name).is_file())
 
     def test_validate_region_sizes_accepts_bounds_and_empty_ro(self):
         m = self.mod

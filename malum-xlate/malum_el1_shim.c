@@ -356,12 +356,20 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
         register uint64_t r2 __asm__("x2") = (uint64_t)w;
         register uint64_t r3 __asm__("x3") = pa;
         __asm__ volatile("hvc #0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3));
+#ifdef MALUM_UNDEF_RETRY
+        /* EL2 allows one retry per core and pc. Executing an undefined instruction again is harmless, and it tells a
+         * stale instruction cache line (the retry works) from a word the core really lacks (it traps again). */
+        if (r0 == 1ULL) {
+            __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(kva) : "memory");
+            return 0;
+        }
+#endif
     }
     return 1;
 }
 
 /*
- * Universal GICv2 / GICv3 helpers for pe_fiq.c and sleh_fiq (Raspberry Pi 5 GIC-400 + Orange Pi GICv3!)
+ * Interrupt controller helpers for pe_fiq.c and sleh_fiq (malum_el1_gicv3_ns.h).
  * XNU globals populated by pe_fiq_init:
  *   g_gicd_va (26B131: 0xfffffe000ac7d8f8, kernel_builds.Shim.gicd_ptr) (reg[0])
  *   g_gicc_va (26B131: 0xfffffe000ac7d900) (reg[1] = GICC on GICv2, GICR on GICv3)
@@ -375,74 +383,23 @@ static inline void hvc_crumb(uint64_t id, uint64_t a0, uint64_t a1) {
     __asm__ volatile("hvc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3) : "memory");
 }
 
-static inline int has_gicv3_sysregs(void) {
-    uint64_t pfr0 = 0;
-    __asm__ volatile("mrs %0, id_aa64pfr0_el1" : "=r"(pfr0));
-    return (((pfr0 >> 24) & 0xfULL) != 0ULL);
-}
-
-#ifdef MALUM_GICV3_NS_ONLY
 int ravyn_gicv3_ns_pe_fiq_init(void); /* malum_el1_gicv3_ns.h */
-#endif
 
 /* Called at 0xfffffe000a7f7b24 in pe_fiq_init.
- * Returns 1 if GICv2 handled (caller jumps straight to epilogue 0xfffffe000a7f7c88),
- * returns 0 if GICv3 (caller continues stock GICR/ICC setup). */
+ * Returns 1: the stock Group 0 setup after it is skipped. */
 __attribute__((section(".text.gicv2")))
 int ravyn_gicv2_pe_fiq_init(void) {
-#ifdef MALUM_GICV3_NS_ONLY
     return ravyn_gicv3_ns_pe_fiq_init();
-#endif
-    if (has_gicv3_sysregs()) return 0;
-    volatile uint32_t *gicd = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICD_VA_PTR);
-    volatile uint32_t *gicc = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICC_VA_PTR);
-    if (!gicd || !gicc) return 1;
-    /* Route all SGIs/PPIs as Group 1 IRQs (matches Pi 5 ATF Non-Secure GIC-400!)
-     * FIQEn=0 ensures SGI #1 IPIs, SPIs, and PPI 27 all arrive on IRQ -> sleh_irq. */
-    gicd[0x000 / 4] = 3u;               /* GICD_CTLR = EnableGrp0 | EnableGrp1 */
-    gicd[0x080 / 4] = 0xffffffffu;      /* GICD_IGROUPR0 = Group 1 (RAZ/WI in NS) */
-    for (uint32_t i = 0; i < 8; ++i) {
-        gicd[(0x400 / 4) + i] = 0u;     /* GICD_IPRIORITYR0..7 */
-    }
-    gicd[0x100 / 4] = 0x0800ffffu;      /* GICD_ISENABLER0: SGIs 0..15 + PPI 27 (vtimer) */
-    gicc[0x008 / 4] = 3u;               /* GICC_BPR */
-    gicc[0x004 / 4] = 0xffu;            /* GICC_PMR = 0xff */
-    gicc[0x000 / 4] = 7u;               /* GICC_CTLR = EnableGrp0 | EnableGrp1 (FIQEn=0!) */
-    __asm__ volatile("dsb sy\nisb" ::: "memory");
-    hvc_crumb(0x6100ULL, ((uint64_t)gicd[0] << 32) | gicd[0x100/4], ((uint64_t)gicc[0] << 32) | gicc[1]);
-    return 1;
 }
 
 __attribute__((section(".text.gicv2")))
 uint64_t ravyn_gic_read_iar0(void) {
-#ifdef MALUM_GICV3_NS_ONLY
     return 1023ULL; /* Group 0 belongs to EL3; never touch ICC_IAR0_EL1 from Non-secure EL1 */
-#endif
-    if (has_gicv3_sysregs()) {
-        uint64_t v = 0;
-        __asm__ volatile("mrs %0, S3_0_C12_C8_0" : "=r"(v));
-        return v;
-    }
-    volatile uint32_t *gicc = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICC_VA_PTR);
-    if (!gicc) return 0x3ffULL;
-    return (uint64_t)gicc[0x00c / 4]; /* GICC_IAR */
 }
 
 __attribute__((section(".text.gicv2")))
 void ravyn_gic_write_eoir0(uint64_t iar) {
-#ifdef MALUM_GICV3_NS_ONLY
     (void)iar;
-    return;
-#endif
-    if (has_gicv3_sysregs()) {
-        __asm__ volatile("msr S3_0_C12_C8_1, %0\nisb" :: "r"(iar));
-        return;
-    }
-    volatile uint32_t *gicc = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICC_VA_PTR);
-    if (gicc) {
-        gicc[0x010 / 4] = (uint32_t)iar; /* GICC_EOIR */
-        __asm__ volatile("dsb sy\nisb" ::: "memory");
-    }
 }
 
 /* Replaces AppleARMGICv2::initSharedInterface (0xfffffe0007fb06c8): its loops call
@@ -508,61 +465,10 @@ static inline __attribute__((always_inline)) void dispatch_vtimer(uint64_t iar) 
     ((void (*)(void))VMA2_RTCLOCK_INTR)();
 }
 
-#ifdef MALUM_GICV3_NS_ONLY
 #include "malum_el1_gicv3_ns.h"
-#endif
 
 __attribute__((section(".text.gicv2")))
 uint64_t ravyn_gicv2_sleh_irq_hook(void) {
     uint64_t ic = *(volatile uint64_t *)VMA2_G_INT_CTRL;
-#ifdef MALUM_GICV3_NS_ONLY
     return ravyn_gicv3_ns_sleh_irq(ic);
-#endif
-    if (has_gicv3_sysregs()) {
-        return ic;
-    }
-    /* Clear any EL2 WFX virtual-IRQ relay pulse (HCR_EL2.IMO|VI) on entry to sleh_irq.
-     * Harmless no-op on QEMU; guarantees IMO|VI never leaks past sleh_irq on Pi 5. */
-    {
-        register uint64_t r0 __asm__("x0") = 0x77770007ULL;
-        __asm__ volatile("hvc #0" : "+r"(r0) :: "memory");
-    }
-    volatile uint32_t *gicc = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICC_VA_PTR);
-    if (!gicc) return ic;
-    uint32_t hppir = gicc[0x018 / 4] & 0x3ffu; /* Non-destructive peek (GICC_HPPIR) */
-    if (ic == 0ULL && hppir != 27u) {
-        hvc_crumb(0x6200ULL, hppir, gicc[0x000 / 4]);
-    }
-    if (hppir == 27u || ic == 0ULL) {
-        uint32_t iar = gicc[0x00c / 4]; /* GICC_IAR */
-        uint32_t intid = iar & 0x3ffu;
-        if (intid == 27u) {
-            dispatch_vtimer(iar);
-        }
-        if (intid < 1020u) {       /* 1020..1023 are special/spurious IDs: never EOI them */
-            gicc[0x010 / 4] = iar; /* GICC_EOIR */
-            __asm__ volatile("dsb sy\nisb" ::: "memory");
-        }
-        /* HPPIR is only a peek: an interrupt that became pending between the HPPIR read and
-         * the IAR read can be the one IAR acknowledged. Once the controller exists, hand it
-         * back instead of dropping it: re-pend it in the distributor (SGIs keep their source
-         * CPU) and let the normal handleInterrupt path acknowledge it again. */
-        if (intid != 27u && intid < 1020u && ic != 0ULL) {
-            volatile uint32_t *gicd = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICD_VA_PTR);
-            if (gicd) {
-                if (intid < 16u) {
-                    volatile uint8_t *spendsgir = (volatile uint8_t *)gicd + 0xf20u + intid;
-                    *spendsgir = (uint8_t)(1u << ((iar >> 10) & 7u));
-                } else {
-                    gicd[(0x200u / 4u) + (intid / 32u)] = 1u << (intid % 32u); /* GICD_ISPENDR */
-                }
-                __asm__ volatile("dsb sy\nisb" ::: "memory");
-            } else {
-                hvc_crumb(0x6400ULL, iar, 0ULL);
-            }
-            return ic;
-        }
-        return 0ULL;
-    }
-    return ic;
 }

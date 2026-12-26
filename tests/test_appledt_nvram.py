@@ -36,47 +36,26 @@ def sample_dt() -> bytes:
 
 
 class TestDeviceTree(unittest.TestCase):
-    def test_pi5_timebase(self):
-        from malum_pack import set_pi5_timebase
+    def test_timebase_needs_every_core(self):
+        from malum_pack import set_timebase
 
         cpus = [node([prop("name", f"cpu{i}\0".encode()), prop("clock-frequency", struct.pack("<Q", 2700000000)),
                       prop("fixed-frequency", struct.pack("<Q", 54000000))]) for i in range(4)]
         root = [prop("name", b"device-tree\0"), prop("clock-frequency", struct.pack("<I", 54000000))]
-        for count in (3, 4):
-            dt = appledt.DeviceTree(node(root, [node([prop("name", b"cpus\0")], cpus[:count])]))
-            if count == 3:
-                before = dt.serialize()
-                with self.assertRaises(ValueError):
-                    set_pi5_timebase(dt)
-                self.assertEqual(dt.serialize(), before)
-                continue
-            set_pi5_timebase(dt)
-            tree = appledt.DeviceTree(dt.serialize())
-            self.assertEqual(tree.get("/device-tree", "clock-frequency"), struct.pack("<I", 24000000))
-            for i in range(4):
-                path = f"/device-tree/cpus/cpu{i}"
-                self.assertEqual(tree.get(path, "clock-frequency"), struct.pack("<Q", 2700000000))
-                for name in ("timebase-frequency", "fixed-frequency"):
-                    self.assertEqual(tree.get(path, name), struct.pack("<Q", 24000000))
-
-    def test_v3d_device_tree(self):
-        from malum_pack import add_v3d_node
-
-        gic = node([prop("name", b"gic\0"), prop("AAPL,phandle", b"bad")])
-        bus = node([prop("name", b"arm-io\0")], [gic])
-        dt = appledt.DeviceTree(node([prop("name", b"device-tree\0")], [bus]))
+        dt = appledt.DeviceTree(node(root, [node([prop("name", b"cpus\0")], cpus[:3])]))
+        before = dt.serialize()
         with self.assertRaises(ValueError):
-            add_v3d_node(dt)
-        dt.set_u32("/device-tree/arm-io/gic", "AAPL,phandle", 17)
-        add_v3d_node(dt)
-        gpu = "/device-tree/arm-io/v3d"
+            set_timebase(dt, 19200000, 4)
+        self.assertEqual(dt.serialize(), before)
+        dt = appledt.DeviceTree(node(root, [node([prop("name", b"cpus\0")], cpus)]))
+        set_timebase(dt, 19200000, 4)
         tree = appledt.DeviceTree(dt.serialize())
-        self.assertEqual(tree.get(gpu, "compatible"), b"ravyn,pi5-v3d\0")
-        self.assertEqual(tree.get(gpu, "interrupt-parent"), struct.pack("<I", 17))
-        self.assertEqual(tree.get(gpu, "interrupts"), struct.pack("<4I", 282, 1, 281, 1))
-        self.assertEqual(tree.get(gpu, "reg"), struct.pack("<4Q", 0x2000000, 0x4000, 0x2008000, 0x6000))
-        with self.assertRaises(ValueError):
-            add_v3d_node(tree)
+        self.assertEqual(tree.get("/device-tree", "clock-frequency"), struct.pack("<I", 19200000))
+        for i in range(4):
+            path = f"/device-tree/cpus/cpu{i}"
+            self.assertEqual(tree.get(path, "clock-frequency"), struct.pack("<Q", 2700000000))
+            for name in ("timebase-frequency", "fixed-frequency"):
+                self.assertEqual(tree.get(path, name), struct.pack("<Q", 19200000))
 
     def test_round_trip_is_identical(self) -> None:
         blob = sample_dt()

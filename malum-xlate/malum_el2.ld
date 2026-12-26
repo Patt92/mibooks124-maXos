@@ -1,4 +1,4 @@
-/* Canonical linker script for malum_el2 (Pi 5 & QEMU virt).
+/* Canonical linker script for malum_el2 (all boards and QEMU virt).
  * Separates RX (.text/.rodata) and RW (.data/.bss) PT_LOAD segments so ELF
  * output has zero RWX LOAD segments while keeping the flat binary compact.
  */
@@ -12,7 +12,7 @@ PHDRS
 
 SECTIONS
 {
-  /* malum_pack.py passes --defsym=MALUM_EL2_BASE (board_rock3a.py EL2_PA on ROCK 3A) and checks e_entry. */
+  /* malum_pack.py passes --defsym=MALUM_EL2_BASE (EL2_PA of boards/<name>.py) and checks e_entry. */
   . = DEFINED(MALUM_EL2_BASE) ? MALUM_EL2_BASE : 0x40080000;
 
   .text : {

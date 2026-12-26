@@ -1,8 +1,8 @@
-"""Exit codes, errors and progress output for malum-install.
+"""Exit codes, errors and progress output of the installation steps.
 
 Human mode prints short lines. --json mode prints one JSON object per line on stdout and nothing
 else there: every object has v, t, step, status, pct and message, and the last one has step
-"result" with exit_code and kind. docs/INSTALL.md lists the fields.
+"result" with exit_code and kind.
 """
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import time
 
 SCHEMA = 1
 
-# Stable exit codes; docs/INSTALL.md and malum-install --help list them.
+# Stable exit codes.
 OK = 0
 ERROR = 1
 USAGE = 2

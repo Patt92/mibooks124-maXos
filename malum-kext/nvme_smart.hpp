@@ -1,7 +1,7 @@
 #pragma once
 /* Clean-room NVMe 1.4 SMART / Health Information Log (Log Page 0x02) decoder and refresh policy.
  * Layout verified against Linux include/linux/nvme.h (struct nvme_smart_log, 512 bytes).
- * Shared between RavynPi5NVMe registry telemetry and the SMART IOUserClient.
+ * Shared between MalumNVMe registry telemetry and the SMART IOUserClient.
  */
 
 #include <stdint.h>

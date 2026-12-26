@@ -1,11 +1,11 @@
 #pragma once
-/* Bounded xHCI handoff from firmware for the RP1 DWC3 controllers (Apple USB path).
+/* Bounded xHCI handoff from firmware.
  * Ported from Pectin (github.com/Cosmo/pectin, PR #19 0fdb947) by Cosmo; MIT, used with permission. */
 #include <stdint.h>
 
 namespace ravyn::xhci::host {
 
-// xHCI 1.1 section 5.3. MaxIntrs limits the RP1 sources to route.
+// xHCI 1.1 section 5.3.
 struct Capabilities {
     uint32_t operational, version, synopsys, runtime, interrupters;
     bool valid() const noexcept {

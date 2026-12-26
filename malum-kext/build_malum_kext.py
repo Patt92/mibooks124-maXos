@@ -1,18 +1,10 @@
 #!/usr/bin/env python3
-"""Build and inject the clean-room C++20 Raspberry Pi 5 (BCM2712) hardware driver
-suite (`pi5_kext`) into macOS 27.2.1 `vma2_arm64_e.img`.
+"""Build the freestanding C++20 driver suite of a board (BOARDS) and inject it into the macOS vma2 kernelcache.
 
-Memory placement inside dead FairPlayIOKit cipher regions (zero live symbol overlap,
-zero writes outside FairPlayIOKit; com.apple.filesystems.udf is untouched):
-  - RO (.rodata)        : 0xfffffe0008d00000 .. 0xfffffe0008d7f000 (508 KiB max)
-  - RX (.text)          : 0xfffffe0008d88000 .. 0xfffffe0008df7000 (444 KiB max)
-  - RW (.data + .bss)   : 0xfffffe000ad1e000 .. 0xfffffe000ad24000 ( 24 KiB max)
+It replaces the unused body of FairPlayIOKit: .rodata (RO), .text (RX) and .data + .bss (RW) go to the fixed regions in kernel_builds.py, and
+bsd_init's call to _IOFindBSDRoot goes to malum_before_find_bsd_root in the board's entry point.
 
-RO/RX split and per-file optimisation layout adopted from Pectin by Cosmo
-(github.com/Cosmo/pectin), used with permission.
-
-Single-instruction hook in bsd_init:
-  - 0xfffffe000a474e8c: `bl _IOFindBSDRoot` -> `bl ravyn_pi5_before_find_bsd_root`
+RO/RX split and per-file optimisation layout adopted from Pectin by Cosmo (github.com/Cosmo/pectin), used with permission.
 """
 
 from __future__ import annotations
@@ -39,160 +31,40 @@ KEXT_RW_MAX = 0x6000
 HOOK_BL_VA, HOOK_EXPECTED_INSN = kb.DEFAULT.kext_hook  # bsd_init -> _IOFindBSDRoot
 BRK_DEAD_INSN = 0xd429a980  # brk #0x4d4c
 
-SOURCES = [
+# Drivers every board uses. A board adds its host controllers, display output and entry point from its own directory.
+SHARED_SOURCES = [
     "boot_device.cpp",
-    "vc_mailbox.cpp",
-    "cpu_report.cpp",
-    "sysinfo_pi5.cpp",
-    "status_bcm2712.cpp",
-    "led_bcm2712.cpp",
-    "rtc_bcm2712.cpp",
-    "sdhci_bcm2712.cpp",
-    "pcie_bcm2712.cpp",
-    "nvme_host_bcm2712.cpp",
-    "nvme_bcm2712.cpp",
-    "nvme_smart_uc.cpp",
-    "v3d71_hw.cpp",
-    "malum_v3d_service.cpp",
-    "display_bcm2712.cpp",
-    "hdmi_kms_bcm2712.cpp",
-    "display_edid.cpp",
     "eth_registry.cpp",
-    "eth_rp1_macb.cpp",
-    "usb_storage_rp1.cpp",
-    "xhci_host_rp1.cpp",
-    "xhci_rp1.cpp",
-    "sdio_bcm2712.cpp",
-    "wifi_bcm43455.cpp",
-    "bluetooth_cyw43455.cpp",
-    "wifi_sdio_bcm2712.cpp",
-    "wifi_sdio_dat1.cpp",
-    "cyw43455_firmware.cpp",
-    "cyw43455_link.cpp",
-    "wifi_native_wcl_scan.cpp",
-    "wifi_native_scan_worker.cpp",
-    "wifi_native_scan_events.cpp",
-    "wifi_native_wcl_kernel.cpp",
-    "wifi_native_wcl_join.cpp",
-    "wifi_native_join_worker.cpp",
-    "wifi_native_skywalk.cpp",
-    "wifi_native_skywalk_radio.cpp",
-    "wifi_native_wpa2.cpp",
-    "wifi_native_registry.cpp",
-    "wifi_native_boot.cpp",
-    "wifi_native.cpp",
-    "pwrbtn_bcm2712.cpp",
-    "smc_pi5.cpp",
-    "hdmi_audio_bcm2712.cpp",
-    "hdmi_audio_iokit.cpp",
-    "apple_usb.cpp",
-    "rp1_bus.cpp",
-    "rp1_msi.cpp",
-    "serial_pl011.cpp",
-    "header_rp1.cpp",
-    "osmetaclass_lock.cpp",
-    "shutdown_pi5.cpp",
-    "pcie2_diag_log.cpp",
-    "kext_runtime.cpp",
-    "malum_pi5_entry.cpp",
-]
-
-# Radxa ROCK 3A (RK3568, docs/ROCK3A.md): only the RK3568 adapters, never BCM2712/RP1 MMIO.
-ROCK3A_SOURCES = [
-    "boot_device.cpp",
-    "nvme_host_rk3568.cpp",
-    "nvme_bcm2712.cpp",
-    "nvme_smart_uc.cpp",
-    "rtc_hym8563.cpp",
-    "tsadc_rk3568.cpp",
-    "pmic_rk809.cpp",
-    "cpufreq_rk3568.cpp",
-    "wdt_rk3568.cpp",
-    "display_rk3568.cpp",
-    "bootlogo_rk3568.cpp",
-    "bootfb_rk3568.cpp",
-    "present_rk3568.cpp",
-    "accel_rk3568.cpp",
-    "gpu_mali_rk3568.cpp",
-    "gpu_mali_client_rk3568.cpp",
-    "gpu_mali_bo_rk3568.cpp",
-    "present_client_rk3568.cpp",
-    "mfb_rk3568.cpp",
-    "eth_registry.cpp",
-    "eth_dwmac_rk3568.cpp",
-    "xhci_host_rk3568.cpp",
-    "xhci_rp1.cpp",
-    "usb_storage_rp1.cpp",
-    "shutdown_pi5.cpp",
+    "display/metal_device.cpp",
+    "display/framebuffer.cpp",
+    "xhci.cpp",
+    "usb_storage.cpp",
     "osmetaclass_lock.cpp",
     "kext_runtime.cpp",
-    "malum_rock3a_entry.cpp",
 ]
 
-BOARD_SOURCES = {"pi5": SOURCES, "rock3a": ROCK3A_SOURCES}
-BOARD_CPU = {"pi5": "cortex-a76", "rock3a": "cortex-a55"}
+# name: compiler flags and sources in malum-kext/<name>/. MALUM_PANEL_HEADER: what display/ needs to know about the panel.
+BOARDS = {
+    "mibooks": {  # Xiaomi Mi Book S 12.4 (SC8180X, docs/MIBOOKS.md)
+        "flags": ["-mcpu=cortex-a55", '-DMALUM_PANEL_HEADER="mibooks/panel_sc8180x.hpp"'],
+        "sources": ["usb_ecm.cpp", "present_sc8180x.cpp", "xhci_host_sc8180x.cpp", "modem_sc8180x.cpp",
+                    "malum_mibooks_entry.cpp"],
+    },
+}
+BOARD_SOURCES = {name: SHARED_SOURCES + [f"{name}/{src}" for src in board["sources"]] for name, board in BOARDS.items()}
 
 # Per-file optimisation policy (all units also pass -fno-unroll-loops):
-# - -O2 for hot-path block I/O, Ethernet, xHCI, SDHCI, the mailbox and the ROCK 3A frame copy.
+# - -O2 for hot-path block I/O and xHCI.
 # - -Oz for cold, init-only, and opt-in modules.
 # - -Os for the remaining active drivers (GPU, display, default SDIO/Wi-Fi).
-SPEED_OPT_SOURCES: frozenset[str] = frozenset({
-    "vc_mailbox.cpp",
-    "sdhci_bcm2712.cpp",
-    "nvme_bcm2712.cpp",
-    "eth_rp1_macb.cpp",
-    "usb_storage_rp1.cpp",
-    "xhci_rp1.cpp",
-    "apple_usb.cpp",
-})
+SPEED_OPT_SOURCES: frozenset[str] = frozenset({"usb_storage.cpp", "xhci.cpp"})
 
-COMPACT_OPT_SOURCES: frozenset[str] = frozenset({
-    "boot_device.cpp",
-    "shutdown_pi5.cpp",
-    "cpu_report.cpp",
-    "sysinfo_pi5.cpp",
-    "status_bcm2712.cpp",
-    "led_bcm2712.cpp",
-    "rtc_bcm2712.cpp",
-    "pcie_bcm2712.cpp",
-    "nvme_host_bcm2712.cpp",
-    "nvme_smart_uc.cpp",
-    "bluetooth_cyw43455.cpp",
-    "wifi_sdio_bcm2712.cpp",
-    "wifi_sdio_dat1.cpp",
-    "cyw43455_firmware.cpp",
-    "cyw43455_link.cpp",
-    "wifi_native_wcl_scan.cpp",
-    "wifi_native_scan_worker.cpp",
-    "wifi_native_scan_events.cpp",
-    "wifi_native_wcl_kernel.cpp",
-    "wifi_native_wcl_join.cpp",
-    "wifi_native_join_worker.cpp",
-    "wifi_native_skywalk.cpp",
-    "wifi_native_skywalk_radio.cpp",
-    "wifi_native_wpa2.cpp",
-    "wifi_native_registry.cpp",
-    "wifi_native_boot.cpp",
-    "wifi_native.cpp",
-    "pwrbtn_bcm2712.cpp",
-    "smc_pi5.cpp",
-    "hdmi_audio_bcm2712.cpp",
-    "hdmi_audio_iokit.cpp",
-    "rp1_bus.cpp",
-    "rp1_msi.cpp",
-    "serial_pl011.cpp",
-    "header_rp1.cpp",
-    "pcie2_diag_log.cpp",
-    "malum_pi5_entry.cpp",
-    "eth_registry.cpp",
-    "display_edid.cpp",
-    "hdmi_kms_bcm2712.cpp",
-})
+COMPACT_OPT_SOURCES: frozenset[str] = frozenset({"boot_device.cpp", "eth_registry.cpp"})
 
 
 def opt_flag_for_source(src_name: str) -> str:
     """Return the compiler optimisation flag (-O2, -Oz, or -Os) for a source file."""
-    if src_name in SPEED_OPT_SOURCES or src_name in ("eth_dwmac_rk3568.cpp", "present_rk3568.cpp"):
+    if src_name in SPEED_OPT_SOURCES:
         return "-O2"
     if src_name in COMPACT_OPT_SOURCES:
         return "-Oz"
@@ -243,7 +115,7 @@ def generate_linker_script(
     if brk_test_ro:
         return f"""
 INCLUDE "{kpi_ld_path}"
-ENTRY(ravyn_pi5_before_find_bsd_root)
+ENTRY(malum_before_find_bsd_root)
 SECTIONS {{
   . = {ro_va:#x};
   _ro_end = .;
@@ -276,7 +148,7 @@ SECTIONS {{
 
     return f"""
 INCLUDE "{kpi_ld_path}"
-ENTRY(ravyn_pi5_before_find_bsd_root)
+ENTRY(malum_before_find_bsd_root)
 SECTIONS {{
   . = {ro_va:#x};
   .rodata : ALIGN(16) {{
@@ -366,36 +238,25 @@ def main() -> None:
                     default=Path(os.environ.get("MALUM_BUILD_DIR", "build/malum-kext")))
     ap.add_argument("--build", choices=sorted(kb.BUILDS), default=os.environ.get("MALUM_BUILD"),
                     help="vma2 kernelcache build (default: detect from --kc-in)")
-    ap.add_argument("--board", choices=sorted(BOARD_SOURCES), default="pi5",
-                    help="driver suite: pi5 (Raspberry Pi 5) or rock3a (Radxa ROCK 3A, RK3568)")
+    ap.add_argument("--board", choices=sorted(BOARD_SOURCES), default="mibooks",
+                    help="driver suite: BOARDS")
     ap.add_argument("--compile-only", action="store_true",
                     help="Compile and link ELF without modifying kernelcache")
     ap.add_argument("--synthetic-kpi", action="store_true",
                     help="Use synthetic KPI stubs for CI/host -Werror compile checks without Apple kernelcache")
-    ap.add_argument("--apple-usb", action="store_true",
-                    help="Hand the RP1 xHCI controllers to Apple's USB stack (docs/APPLE-USB-STACK.md); "
-                         "the boot image also needs apple_usb_dt.py")
-    ap.add_argument("--ipsw", type=Path, default=os.environ.get("MALUM_IPSW") or None,
-                    help="rock3a: the UniversalMac 26B131/26C62/26C91 IPSW, source of the boot logo "
-                         "(gen_bootlogo.py; env MALUM_IPSW)")
     ap.add_argument("--brk-test-ro", action="store_true",
                     help="Keep .rodata in RX and fill the FairPlayIOKit RO slot with BRK #0x4d4c "
                          "to prove the RO slot is dead on hardware")
     args = ap.parse_args()
 
     sources = BOARD_SOURCES[args.board]
-    pi5 = args.board == "pi5"
-    if not pi5 and not args.synthetic_kpi and args.ipsw is None:
-        raise SystemExit("ERROR: --board rock3a needs --ipsw (or MALUM_IPSW) for the boot logo")
-    if args.apple_usb and not pi5:
-        raise SystemExit("ERROR: --apple-usb is Raspberry Pi 5 only")
     if args.synthetic_kpi and not args.compile_only:
         raise SystemExit(
             "ERROR: --synthetic-kpi is restricted to --compile-only verification "
             "and cannot patch or emit deployable hardware images."
         )
 
-    unknown_opt = sorted((SPEED_OPT_SOURCES | COMPACT_OPT_SOURCES) - set(SOURCES))
+    unknown_opt = sorted((SPEED_OPT_SOURCES | COMPACT_OPT_SOURCES) - {name for names in BOARD_SOURCES.values() for name in names})
     if unknown_opt:
         raise SystemExit(f"ERROR: optimisation sets contain unknown files: {unknown_opt}")
     overlap_opt = sorted(SPEED_OPT_SOURCES & COMPACT_OPT_SOURCES)
@@ -422,12 +283,6 @@ def main() -> None:
     kpi_cmd = ["python3", str(here / "gen_vma2_kpi.py"), "--out-dir", str(build)]
     kpi_cmd += ["--synthetic"] if args.synthetic_kpi else ["--kc", str(args.kc_ref)]
     subprocess.run(kpi_cmd, check=True)
-    if not pi5:
-        logo_cmd = ["python3", str(here / "gen_bootlogo.py"), "--out-dir", str(build)]
-        logo_cmd += ["--synthetic"] if args.synthetic_kpi else ["--ipsw", str(args.ipsw)]
-        if kbuild is not None:
-            logo_cmd += ["--build", kbuild.build]
-        subprocess.run(logo_cmd, check=True)
 
     # 2. Compile every C++20 translation unit with strict zero-warning flags and per-file opt policy
     objs: list[Path] = []
@@ -443,7 +298,7 @@ def main() -> None:
         "-nostdlib",
         "-ffunction-sections",
         "-fdata-sections",
-        f"-mcpu={BOARD_CPU[args.board]}",
+        *BOARDS[args.board]["flags"],
         "-mgeneral-regs-only",
         # Keep x29 as a valid frame pointer for XNU stack unwinding.
         "-fno-omit-frame-pointer",
@@ -466,33 +321,30 @@ def main() -> None:
         # Per-build instance offsets in Apple classes the suite fills in (kernel_builds.py).
         f"-DMALUM_MFB_CACHED_SIZE={slots.mfb_cached_size:#x}u",
     ]
-    shared = set(SOURCES) & set(ROCK3A_SOURCES)
-    board_dir = here.parent / "old/malum-kext" if pi5 else here / "rock3a"
     for src_name in sources:
-        src = (here if src_name in shared else board_dir) / src_name
+        src = here / src_name
         obj = build / (Path(src_name).stem + ".o")
         opt = opt_flag_for_source(src_name)
         subprocess.run([*cflags, opt, "-c", str(src), "-o", str(obj)], check=True)
         objs.append(obj)
 
     # 3. Link into exact FairPlayIOKit RO (.rodata), RX (.text), and RW (.data + .bss) addresses
-    ld_path = build / "pi5_kext.ld"
+    ld_path = build / "malum_kext.ld"
     ld_path.write_text(generate_linker_script(build / "vma2_kpi_addrs.ld", brk_test_ro=args.brk_test_ro,
                                              ro_va=slots.kext_ro, rx_va=slots.kext_rx, rw_va=slots.kext_rw))
 
-    elf_name = "pi5_kext_SYNTHETIC_DO_NOT_DEPLOY.elf" if args.synthetic_kpi else "pi5_kext.elf"
+    elf_name = "malum_kext_SYNTHETIC_DO_NOT_DEPLOY.elf" if args.synthetic_kpi else "malum_kext.elf"
     elf_path = build / elf_name
     subprocess.run(
         ["ld.lld", "-T", str(ld_path), "--gc-sections", "-z", "max-page-size=16384",
-         *(["-u", "ravyn_hv_vmm_present_hook"] if pi5 else []),
          *[str(o) for o in objs], "-o", str(elf_path)],
         check=True,
     )
 
     # 4. Extract RO, RX, and RW payloads and verify symbol & size invariants
-    ro_bin = build / ("pi5_kext_ro.synthetic.tmp" if args.synthetic_kpi else "pi5_kext_ro.bin")
-    rx_bin = build / ("pi5_kext_rx.synthetic.tmp" if args.synthetic_kpi else "pi5_kext_rx.bin")
-    rw_bin = build / ("pi5_kext_rw.synthetic.tmp" if args.synthetic_kpi else "pi5_kext_rw.bin")
+    ro_bin = build / ("malum_kext_ro.synthetic.tmp" if args.synthetic_kpi else "malum_kext_ro.bin")
+    rx_bin = build / ("malum_kext_rx.synthetic.tmp" if args.synthetic_kpi else "malum_kext_rx.bin")
+    rw_bin = build / ("malum_kext_rw.synthetic.tmp" if args.synthetic_kpi else "malum_kext_rw.bin")
     if args.brk_test_ro:
         ro_bin.unlink(missing_ok=True)
         subprocess.run(
@@ -534,8 +386,7 @@ def main() -> None:
     ro_span = syms["_ro_end"] - slots.kext_ro
     rx_span = syms["_rx_end"] - slots.kext_rx
     rw_span = syms["_rw_end"] - slots.kext_rw
-    entry_va = syms["ravyn_pi5_before_find_bsd_root"]
-    vmm_hook_va = syms["ravyn_hv_vmm_present_hook"] if pi5 else None
+    entry_va = syms["malum_before_find_bsd_root"]
 
     validate_region_sizes(len(ro_bytes), ro_span, len(rx_bytes), rx_span, rw_span,
                           ro_max=slots.kext_ro_max, rx_max=slots.kext_rx_max, rw_max=slots.kext_rw_max)
@@ -581,43 +432,14 @@ def main() -> None:
     ref = args.kc_ref.read_bytes()
     kc_syms, _ = gen_vma2_kpi.load_symbols(args.kc_ref)
 
-    vmm_target_va = None
-    if pi5:
-        # Patch sysctl_hv_vmm_present -> ravyn_hv_vmm_present_hook (no-op unless malum_bt=1)
-        vmm_target_va = gen_vma2_kpi.find_sysctl_hv_vmm_present(ref, kc_syms)
-        vmm_off = vmm_target_va - VIRT_BASE
-        cur_vmm = struct.unpack_from("<I", kc, vmm_off)[0]
-        new_vmm = enc_b(vmm_target_va, vmm_hook_va)
-        cur_is_kext_b = False
-        if (cur_vmm & 0xfc000000) == 0x14000000:
-            imm26 = cur_vmm & 0x3ffffff
-            if imm26 & (1 << 25):
-                imm26 -= (1 << 26)
-            cur_target = vmm_target_va + (imm26 << 2)
-            cur_is_kext_b = slots.kext_rx <= cur_target < slots.kext_rx + slots.kext_rx_max
-        if cur_vmm not in (0xD503237F, 0xD503245F, new_vmm) and not cur_is_kext_b:
-            raise RuntimeError(f"Unexpected instruction at sysctl_hv_vmm_present {vmm_target_va:#x}: {cur_vmm:#010x}")
-        struct.pack_into("<I", kc, vmm_off, new_vmm)
-    else:
-        # A Pi 5 suite injected earlier leaves this branch pointing into the replaced RX region.
-        vmm_target_va = gen_vma2_kpi.find_sysctl_hv_vmm_present(ref, kc_syms)
-        if struct.unpack_from("<I", kc, vmm_target_va - VIRT_BASE)[0] not in (0xD503237F, 0xD503245F):
-            raise RuntimeError("kernelcache already carries the Pi 5 suite; inject into a fresh vma2_arm64_e.img")
-
-    if args.apple_usb:
-        import apple_usb_patches
-        set_spec = gen_vma2_kpi.find_iodmacommand_set_specification(ref, kc_syms)
-        for line in apple_usb_patches.apply(kc, ref, kc_syms, set_spec, syms,
-                                            slots.kext_rx, slots.kext_rx + slots.kext_rx_max):
-            print(f"[PI5-KEXT] apple-usb {line}")
-        layout = {"msi_frame_va": hex(syms["ravyn_apple_usb_msi_frame"])}
-        (build / "apple_usb.json").write_text(json.dumps(layout, indent=2) + "\n")
-        print(f"[PI5-KEXT] apple-usb MSI frame @ {layout['msi_frame_va']} -> {build / 'apple_usb.json'}")
+    # An older suite patched this function too, and would leave it pointing into the replaced RX region.
+    vmm_target_va = gen_vma2_kpi.find_sysctl_hv_vmm_present(ref, kc_syms)
+    if struct.unpack_from("<I", kc, vmm_target_va - VIRT_BASE)[0] not in (0xD503237F, 0xD503245F):
+        raise RuntimeError("kernelcache already carries an older suite; inject into a fresh vma2_arm64_e.img")
 
     args.kc_out.write_bytes(kc)
     print(
         f"[KEXT] Injected {args.board} suite ({kbuild.build}) into {args.kc_out} | hook {hook_va:#x} -> {entry_va:#x}"
-        + (f" | vmm_hook {vmm_target_va:#x} -> {vmm_hook_va:#x}" if pi5 else "")
     )
 
 

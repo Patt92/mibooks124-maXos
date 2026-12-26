@@ -1,25 +1,15 @@
-/* vma2_el2.S — 4-Core SMP ARMv8.2-A (Cortex-A76) EL2 Micro-Hypervisor for macOS 27.2.1 (26B131) vma2 */
-#ifdef TARGET_ROCK3A
-#include "rock3a_cpu.h"
-#define EL2_STACK_TOP ROCK3A_EL2_STACK_TOP
-#else
-#define EL2_STACK_TOP 0x4007f000
-#endif
+/* malum_el2.S — entry, vectors and per-core stacks of the EL2 stage */
+#include "board.h"
 .section .text.boot, "ax"
 .global _start
 _start:
     mrs x10, mpidr_el1
-#ifdef TARGET_ROCK3A
-    ubfx x10, x10, #ROCK3A_AFF_SHIFT, #8
-    cmp x10, #ROCK3A_CORES
+    ubfx x10, x10, #8, #8
+    cmp x10, #BOARD_CORES
     b.hs 0f
-#else
-    and x10, x10, #0xff
-#endif
 
-    /* Per-CPU 16 KiB EL2 stack below the stub, cpu n: EL2_STACK_TOP - n * 16 KiB
-     * (Pi 5: 0x4007f000, 0x4007b000, 0x40077000, 0x40073000; ROCK 3A: rock3a_layout.h) */
-    ldr x0, =EL2_STACK_TOP
+    /* Per-CPU 16 KiB EL2 stack below the stub, cpu n: BOARD_EL2_STACK_TOP - n * 16 KiB */
+    ldr x0, =BOARD_EL2_STACK_TOP
     lsl x1, x10, #14
     sub sp, x0, x1
 
@@ -160,19 +150,15 @@ el2_unhandled:
 .global el2_secondary_trampoline
 el2_secondary_trampoline:
     /* Entered directly at EL2 from PSCI_CPU_ON (x0 = cpu_id) */
-#ifdef TARGET_ROCK3A
     /* PSCI passes the zero-based context, not an MPIDR. Validate it before using a stack. */
     cbz x0, 9f
-    cmp x0, #ROCK3A_CORES
+    cmp x0, #BOARD_CORES
     b.hs 9f
     mrs x10, mpidr_el1
-    ubfx x10, x10, #ROCK3A_AFF_SHIFT, #8
+    ubfx x10, x10, #8, #8
     cmp x10, x0
     b.ne 9f
-#else
-    mov x10, x0
-#endif
-    ldr x1, =EL2_STACK_TOP
+    ldr x1, =BOARD_EL2_STACK_TOP
     lsl x2, x10, #14
     sub sp, x1, x2
     adr x1, el2_vectors

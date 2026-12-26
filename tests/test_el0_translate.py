@@ -66,7 +66,7 @@ class TestTranslation(unittest.TestCase):
         """Issue #36: XNU reloads Q0-Q31 from the saved context on ERET, so the shim must not
         read or write live V registers (or open CPACR_EL1 to do so)."""
         with tempfile.TemporaryDirectory() as td:
-            inject_el1_shim.compile_shim(Path(td))
+            inject_el1_shim.compile_shim(Path(td), "mibooks")
             dis = subprocess.run(
                 ["aarch64-linux-gnu-objdump", "-d", str(Path(td) / "malum_el1_shim.elf")],
                 capture_output=True, text=True, check=True,

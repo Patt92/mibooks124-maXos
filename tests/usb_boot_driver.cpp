@@ -19,6 +19,9 @@
 #include "partition_map.hpp"
 #include "usb_attachment.hpp"
 #include "usb_bulk_storage.hpp"
+#include "hid_touchpad.hpp"
+#include "usb_ecm.hpp"
+#include "xhci_ring.hpp"
 #include "vma2_kpi.hpp"
 
 namespace {
@@ -306,10 +309,6 @@ void test_bootdev_partuuid() {
     fdt.begin_node("");
     fdt.begin_node("chosen");
     fdt.prop_str("bootargs", "console=serial0 root=PARTUUID=12345678-9abc-def0-1234-56789abcdef0 rw");
-    fdt.begin_node("bootloader");
-    fdt.prop_u32("boot-mode", 4u); // USB-MSD
-    fdt.prop_u32("partition", 1u);
-    fdt.end_node();
     fdt.end_node();
     fdt.end_node();
 
@@ -319,7 +318,6 @@ void test_bootdev_partuuid() {
 
     assert(ravyn::bootdev::is_enabled());
     assert(ravyn::bootdev::has_recorded_root());
-    assert(ravyn::bootdev::boot_transport() == ravyn::bootdev::Transport::Usb);
     assert(g_set_root_matching_called);
     assert(g_installed_root_matching ==
            "<dict><key>IOProviderClass</key><string>IOMedia</string>"
@@ -340,8 +338,7 @@ void test_bootdev_partuuid() {
     using T = ravyn::bootdev::Transport;
     assert(ravyn::bootdev::publish_before_root(T::Usb, true, true, "usb-root"));
     assert(!ravyn::bootdev::publish_before_root(T::Usb, true, false, "usb-other"));
-    assert(!ravyn::bootdev::publish_before_root(T::Sd, true, true, "sd-clone"));
-    assert(!ravyn::bootdev::publish_before_root(T::Nvme, true, true, "nvme-clone"));
+    assert(!ravyn::bootdev::publish_before_root(T::Nvme, true, false, "nvme-other"));
     assert(!ravyn::bootdev::publish_before_root(T::Usb, false, false, "usb-fat"));
 
     char label[64]{};
@@ -414,40 +411,13 @@ void test_bootdev_existing_and_fallbacks() {
         assert(!g_set_root_matching_called);
     }
     {
-        // Transport fallback: boot-mode=4 (USB), no PARTUUID
+        // No recorded partition: every disk with APFS may hold the root
         reset_bootdev_env();
-        FdtBuilder fdt;
-        fdt.begin_node("");
-        fdt.begin_node("chosen");
-        fdt.begin_node("bootloader");
-        fdt.prop_u32("boot-mode", 4u);
-        fdt.end_node();
-        fdt.end_node();
-        fdt.end_node();
-        set_fdt_blob(fdt.finish(), buf);
         ravyn::bootdev::init();
         using T = ravyn::bootdev::Transport;
+        assert(ravyn::bootdev::is_enabled() && !ravyn::bootdev::has_recorded_root());
         assert(ravyn::bootdev::publish_before_root(T::Usb, true, false, "usb"));
-        assert(!ravyn::bootdev::publish_before_root(T::Usb, false, false, "usb-fat"));
-        assert(!ravyn::bootdev::publish_before_root(T::Sd, true, false, "sd"));
-        assert(!ravyn::bootdev::publish_before_root(T::Nvme, true, false, "nvme"));
-    }
-    {
-        // Network/TFTP boot (boot-mode=2 -> Transport::Other): any APFS disk publishes early
-        reset_bootdev_env();
-        FdtBuilder fdt;
-        fdt.begin_node("");
-        fdt.begin_node("chosen");
-        fdt.begin_node("bootloader");
-        fdt.prop_u32("boot-mode", 2u);
-        fdt.end_node();
-        fdt.end_node();
-        fdt.end_node();
-        set_fdt_blob(fdt.finish(), buf);
-        ravyn::bootdev::init();
-        using T = ravyn::bootdev::Transport;
-        assert(ravyn::bootdev::publish_before_root(T::Sd, true, false, "sd"));
-        assert(ravyn::bootdev::publish_before_root(T::Usb, true, false, "usb"));
+        assert(ravyn::bootdev::publish_before_root(T::Nvme, true, false, "nvme"));
         assert(!ravyn::bootdev::publish_before_root(T::Usb, false, false, "usb-fat"));
     }
     {
@@ -684,6 +654,7 @@ void test_usb_bot() {
         unsigned data_bytes = 36;
         unsigned status_bytes = 13;
         bool data_in = true;
+        bool status_in_data = false;
 
         static bool transfer(const BulkDeviceConfig &port, bool input, void *p, uint32_t size,
                              uint32_t *done) noexcept {
@@ -697,6 +668,10 @@ void test_usb_bot() {
             if (d.calls == 2 && d.request[8]) {
                 assert(input == d.data_in && size == d.request[8]);
                 *done = d.data_bytes;
+                if (d.status_in_data) {
+                    std::memcpy(p, d.response, sizeof(d.response));
+                    *done = sizeof(d.response);
+                }
                 return !d.data_stalls;
             }
             assert(input && size == sizeof(d.response));
@@ -768,6 +743,18 @@ void test_usb_bot() {
     d = {};
     d.response[12] = 1;
     assert(d.run() == Failure::device);
+    // A status block in place of the data ends the command. No second one is read.
+    d = {};
+    d.status_in_data = true;
+    assert(d.run(blocks(false, false, 0, 1)) == Failure::short_data && d.calls == 2);
+    d = {};
+    d.status_in_data = true;
+    d.response[12] = 1;
+    assert(d.run(blocks(false, false, 0, 1)) == Failure::device && d.calls == 2);
+    d = {};
+    d.status_in_data = true;
+    d.response[4] ^= 1;
+    assert(d.run(blocks(false, false, 0, 1)) == Failure::invalid_status && d.calls == 2);
     d = {};
     assert(d.run(Command{}) == Failure::command && d.calls == 0);
     assert(d.run(Command{17, {}}) == Failure::command && d.calls == 0);
@@ -891,6 +878,187 @@ void test_usb_readiness() {
     assert(senses == before);
 }
 
+// The controller follows the ring by its own cycle state. It must find exactly the TRBs of each TD, then stop.
+void test_xhci_ring() {
+    using namespace ravyn::xhci;
+    static Trb ring[kRingTrbs];
+    constexpr uint64_t base = 0x123450000ULL;
+    uint32_t enq = 0, deq = 0, random = 1, id = 0, early = 0;
+    uint8_t pcs = 1, ccs = 1;
+    for (unsigned td = 0; td < 20000; ++td) {
+        random = random * 1103515245u + 12345u;
+        const uint32_t trbs = td % 2 ? 1u : 1u + (random >> 16) % 4u; // data of up to 256 KiB, then status
+        early += enq < kRingTrbs - 1u && enq + trbs > kRingTrbs - 1u;
+        ring_reserve(ring, base, enq, pcs, trbs);
+        const uint32_t first = id;
+        for (uint32_t i = 0; i < trbs; ++i)
+            ring_push(ring, base, enq, pcs, id++, 0, 0, 1u << 10);
+        uint32_t seen = first;
+        for (unsigned steps = 0; (ring[deq].ctrl & 1u) == ccs; ++steps) {
+            assert(steps < 6);
+            if (((ring[deq].ctrl >> 10) & 63u) == kTrbLink) {
+                assert(ring[deq].p0 == static_cast<uint32_t>(base) && ring[deq].p1 == 1u);
+                deq = 0;
+                ccs ^= 1u;
+                continue;
+            }
+            assert(ring[deq].p0 == seen);
+            ++seen;
+            ++deq;
+        }
+        assert(seen == id && deq == enq && ccs == pcs);
+    }
+    assert(early > 100);
+}
+
+void test_usb_ecm() {
+    using namespace ravyn::usb_ecm;
+    // An adapter like the RTL8153: control interface 0, data interface 1 with an empty first setting.
+    const std::vector<uint8_t> good = {
+        9,  2,    98,   0,    2, 2, 0,    0xa0, 32,                       // configuration 2
+        9,  4,    0,    0,    1, 2, 6,    0,    5,                        // CDC, ECM
+        5,  0x24, 0,    0x10, 1,                                          // Header
+        5,  0x24, 6,    0,    1,                                          // Union
+        13, 0x24, 15,   3,    0, 0, 0,    0,    0xea, 5, 0, 0, 0,         // Ethernet, 1514 bytes
+        7,  5,    0x83, 3,    16, 0, 8,   6,    0x30, 0, 0, 8, 0,         // notifications
+        9,  4,    1,    0,    0, 10, 0,   0,    0,                        // data, setting 0
+        9,  4,    1,    1,    2, 10, 0,   0,    4,                        // data, setting 1
+        7,  5,    0x81, 2,    0, 4, 0,    6,    0x30, 3, 0, 0, 0,         // in
+        7,  5,    0x02, 2,    0, 4, 0,    6,    0x30, 3, 0, 0, 0};        // out
+    Function f{};
+    assert(good.size() == 98 && parse(good.data(), 98, f));
+    assert(f.config == 2 && f.control_if == 0 && f.data_if == 1 && f.data_alt == 1 && f.mac_string == 3);
+    assert(f.in.address == 0x81 && f.in.mps == 1024 && f.in.burst == 3 && f.out.address == 2 && f.out.burst == 3);
+    assert(f.notify.address == 0x83 && f.notify.mps == 16 && f.notify.interval == 8);
+    // Cut anywhere (in an exact allocation, for the sanitizer) or with any single byte changed: no overrun, no success when cut.
+    for (uint32_t n = 0; n < good.size(); ++n) {
+        const std::vector<uint8_t> cut(good.begin(), good.begin() + n);
+        assert(!parse(cut.data(), n, f));
+        for (unsigned v = 0; v < 256; ++v) {
+            auto bad = good;
+            bad[n] = static_cast<uint8_t>(v);
+            Function g{};
+            if (parse(bad.data(), 98, g)) assert(g.in.address && g.out.address && g.in.mps && g.notify.mps <= 64);
+        }
+    }
+    auto vendor = good;
+    vendor[14] = 0xff;
+    assert(!parse(vendor.data(), 98, f));
+
+    std::vector<uint8_t> text = {26, 3};
+    for (const char c : std::string("6C1ff75d49A9")) {
+        text.push_back(static_cast<uint8_t>(c));
+        text.push_back(0);
+    }
+    uint8_t mac[6]{};
+    const uint8_t want[6] = {0x6c, 0x1f, 0xf7, 0x5d, 0x49, 0xa9};
+    assert(parse_mac(text.data(), 26, mac) && std::memcmp(mac, want, 6) == 0);
+    assert(!parse_mac(text.data(), 25, mac));
+    text[4] = 'g';
+    assert(!parse_mac(text.data(), 26, mac));
+    text[4] = 'C', text[5] = 1;
+    assert(!parse_mac(text.data(), 26, mac));
+    text[5] = 0, text[4] = '1'; // 61: multicast
+    assert(!parse_mac(text.data(), 26, mac));
+
+    LinkInfo link{};
+    uint8_t note[16] = {0xa1, 0, 1, 0, 0, 0, 0, 0};
+    assert(notification(note, 8, link) && link.up && !notification(note, 8, link));
+    assert(!notification(note, 7, link));
+    const uint8_t speed[16] = {0xa1, 0x2a, 0, 0, 0, 0, 8, 0, 0x00, 0xca, 0x9a, 0x3b, 0x00, 0xca, 0x9a, 0x3b};
+    assert(!notification(speed, 8, link) && notification(speed, 16, link) && link.mbps == 1000 && link.up);
+    note[2] = 0;
+    assert(notification(note, 8, link) && !link.up);
+
+    assert(wire_length(1514, 1024) == 1514 && wire_length(1024, 1024) == 1025 && wire_length(512, 512) == 513);
+
+    Pipe<4> p{};
+    p.posted = p.done = p.consumed = 0xfffffffe; // the counters may wrap
+    for (uint64_t round = 0; round < 10; ++round) {
+        while (p.can_post())
+            p.post(0x1000 + p.posted * 16ull);
+        const uint64_t oldest = 0x1000 + p.done * 16ull;
+        assert(!p.complete(oldest + 16, 1) && !p.ready());
+        assert(p.complete(oldest, 77) && !p.complete(oldest, 77));
+        assert(p.ready() && p.length[p.front()] == 77 && !p.can_post());
+        p.pop();
+        assert(!p.ready() && p.can_post());
+    }
+    assert(p.complete(0x1000 + p.done * 16ull, 5) && p.abandon() == 2 && !p.pending() && p.ready());
+}
+
+void test_touchpad() {
+    using namespace ravyn::touchpad;
+    // The touchpad collection as the Mi Book S keyboard (2717:5032) reports it, up to its last finger.
+    const std::string contact = "050d0922a102150025010947094295027501810275019502810395017504250f0951810205011500267f0d7510550e65"
+                                "13093035004699019501810246f400266f0809318102c0";
+    std::string text = "0600ff0901c0" "050d0905a1018504";
+    for (int i = 0; i < 5; ++i)
+        text += contact;
+    std::vector<uint8_t> d;
+    for (size_t i = 0; i < text.size(); i += 2)
+        d.push_back(static_cast<uint8_t>(std::stoul(text.substr(i, 2), nullptr, 16)));
+    assert(supported(d.data(), static_cast<uint32_t>(d.size())));
+    for (uint32_t n = 0; n < d.size(); ++n) {
+        const std::vector<uint8_t> cut(d.begin(), d.begin() + n);
+        assert(!supported(cut.data(), n));
+    }
+    d.back() ^= 1;
+    assert(!supported(d.data(), static_cast<uint32_t>(d.size())));
+
+    struct F {
+        int id, x, y, flags = 3;
+    };
+    Pad pad{};
+    Mouse m{};
+    uint64_t now = 1000000;
+    const auto send = [&](std::vector<F> fingers, bool button = false, uint64_t step = 8000) {
+        uint8_t r[kTouchBytes]{kTouchReport};
+        unsigned i = 0;
+        for (const F &f : fingers) {
+            uint8_t *c = r + 1 + 5 * i++;
+            c[0] = static_cast<uint8_t>(f.flags | f.id << 4);
+            c[1] = static_cast<uint8_t>(f.x), c[2] = static_cast<uint8_t>(f.x >> 8);
+            c[3] = static_cast<uint8_t>(f.y), c[4] = static_cast<uint8_t>(f.y >> 8);
+        }
+        r[29] = button;
+        now += step;
+        return pad.feed(r, sizeof r, now, m);
+    };
+    // Pointer: the first contact does not jump, odd distances are not lost.
+    assert(!send({{1, 1000, 1000}}) && send({{1, 1101, 999}}) && m.dx == 50 && m.dy == 0 && !m.buttons);
+    assert(send({{1, 1202, 998}}) && m.dx == 51 && m.dy == -1);
+    assert(!send({}) && !pad.tick(now + 1000000, m)); // that was a movement, not a tap
+    assert(!send({{2, 3000, 100}}) && !send({}, false, 400000)); // too long for a tap
+    // Tap: press, then release from tick().
+    assert(!send({{3, 500, 500}}) && send({}) && m.buttons == 1 && !pad.tick(now + 1000, m));
+    assert(pad.tick(now + kTapHoldUs, m) && m.buttons == 0 && !pad.tick(now + kTapHoldUs, m));
+    // Two finger tap, fingers arriving and leaving one after the other.
+    assert(!send({{1, 500, 500}}) && !send({{1, 500, 500}, {2, 900, 500}}) && !send({{2, 900, 500}}) && send({}));
+    assert(m.buttons == 2 && pad.tick(now + kTapHoldUs, m) && m.buttons == 0);
+    // Scrolling moves no pointer; lifting one finger does not either.
+    assert(!send({{1, 500, 500}, {2, 900, 500}}) && send({{1, 500, 620}, {2, 900, 620}}));
+    assert(m.wheel == -2 && !m.pan && !m.dx && !m.dy);
+    assert(send({{1, 620, 620}, {2, 1020, 620}}) && m.pan == 2 && !m.wheel);
+    assert(!send({{2, 1020, 620}}) && !send({}));
+    // The switch: click, drag with a second finger, release.
+    assert(!send({{1, 500, 500}}) && send({{1, 500, 500}}, true) && m.buttons == 1);
+    assert(!send({{1, 500, 500}, {2, 900, 500}}, true));
+    assert(send({{1, 500, 500}, {2, 940, 500}}, true) && m.dx == 20 && m.buttons == 1 && !m.wheel);
+    assert(send({{1, 500, 500}, {2, 940, 500}}) && m.buttons == 0 && !send({}));
+    assert(!send({{1, 500, 500}, {2, 900, 500}}) && send({{1, 500, 500}, {2, 900, 500}}, true) && m.buttons == 2);
+    assert(send({}) && m.buttons == 0);
+    // Palms are ignored, short and foreign reports too.
+    assert(!send({{1, 500, 500, 2}}) && !send({{1, 900, 900, 2}}) && !send({}));
+    uint8_t other[kTouchBytes]{1};
+    assert(!pad.feed(other, sizeof other, now, m) && !pad.feed(other, 5, now, m));
+
+    uint8_t out[kMouseBytes];
+    Mouse{1, -2, 40000, -200, 3}.write(out);
+    const uint8_t want[kMouseBytes] = {1, 1, 0xfe, 0xff, 0xff, 0x7f, 0x81, 3};
+    assert(std::memcmp(out, want, sizeof want) == 0);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -913,6 +1081,12 @@ int main(int argc, char **argv) {
         test_usb_bot();
     else if (c == "usb_readiness")
         test_usb_readiness();
+    else if (c == "xhci_ring")
+        test_xhci_ring();
+    else if (c == "usb_ecm")
+        test_usb_ecm();
+    else if (c == "touchpad")
+        test_touchpad();
     else {
         std::fprintf(stderr, "unknown case: %s\n", argv[1]);
         return 2;

@@ -1,7 +1,7 @@
 #pragma once
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission.
  *
- * Bounded, freestanding Flattened Device Tree (FDT v17+) reader for the Raspberry Pi 5
+ * Bounded, freestanding Flattened Device Tree (FDT v17+) reader for the
  * firmware DTB handed to Stage-1 in x0 and recorded in /chosen "firmware-fdt".
  */
 

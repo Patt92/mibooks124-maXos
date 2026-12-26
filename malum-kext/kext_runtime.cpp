@@ -1,11 +1,9 @@
-/* Freestanding runtime shared by every board entry point (malum_pi5_entry.cpp,
- * malum_rock3a_entry.cpp). Moved unchanged from malum_pi5_entry.cpp. */
-
+/* Freestanding runtime shared by every board entry point. */
 #include "mlog_format.hpp"
 #include "vma2_kpi.hpp"
 
-/* Set only by malum_rock3a_entry.cpp: the ROCK 3A EL2 stub implements HVC 0x77770009 and copies
- * the text into its RAM boot log (malum-xlate/rock3a_mlog.h). Other EL2 builds do not. */
+/* Set by a board entry whose EL2 stage implements HVC 0x77770009 (malum-xlate/board.h BOARD_HVC_TEXT): it shows or keeps the text at
+ * once, also when the kernel no longer gets to its own log. */
 extern "C" {
 volatile uint32_t ravyn_mlog_enabled = 0;
 }

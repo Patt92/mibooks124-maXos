@@ -29,11 +29,28 @@ inline constexpr uint32_t kTrbResetDev = 17u;
 inline constexpr uint32_t kCompSuccess = 1u;
 inline constexpr uint32_t kCompStall = 6u;
 inline constexpr uint32_t kCompShortPkt = 13u;
+/* Stopped, Stopped - Length Invalid, Stopped - Short Packet: Stop Endpoint interrupted the TD, which stays queued. */
+inline constexpr bool is_stopped(uint32_t cc) noexcept {
+    return cc >= 26u && cc <= 28u;
+}
 
+/* USB 3.2 section 10.16.2.9: a SuperSpeed hub routes packets by its own nibble of the route string, so it must be told
+ * its tier (0 = on a root port) before it forwards anything downstream. */
+inline constexpr uint8_t kHubReqSetDepth = 12u;
+inline constexpr uint16_t hub_depth(uint32_t route) noexcept {
+    uint16_t depth = 0u;
+    for (route &= 0xFFFFFu; route != 0u; route >>= 4)
+        ++depth;
+    return depth;
+}
 inline constexpr uint16_t kHubFeatPortReset = 4u;
 inline constexpr uint16_t kHubFeatPortPower = 8u;
 inline constexpr uint16_t kHubFeatCPortConn = 16u;
 inline constexpr uint16_t kHubFeatCPortReset = 20u;
+/* SuperSpeed hubs only (USB 3.2 table 10-17) */
+inline constexpr uint16_t kHubFeatCPortLinkState = 25u;
+inline constexpr uint16_t kHubFeatBhPortReset = 28u;
+inline constexpr uint16_t kHubFeatCBhPortReset = 29u;
 
 inline constexpr uint16_t kHubPortStatConn = (1u << 0);
 inline constexpr uint16_t kHubPortStatEnable = (1u << 1);
@@ -103,7 +120,7 @@ inline const char *class_name(uint8_t cls) noexcept {
 /* HID interrupt-IN recovery budget. A recovery more than kGapUs after the previous one starts a
  * new burst; the endpoint is abandoned only after more than kLimit recoveries in one burst. An idle
  * mouse sends no reports, so isolated split-transaction errors (cc=36) behind a hub must not add
- * up over minutes (ROCK 3A, 2026-12-20); a dead endpoint fails at the 250 ms recovery pace. */
+ * up over minutes (seen 2026-12-20); a dead endpoint fails at the 250 ms recovery pace. */
 struct RecoveryBurst {
     static constexpr uint8_t kLimit = 5u;
     static constexpr uint64_t kGapUs = 2000000u;

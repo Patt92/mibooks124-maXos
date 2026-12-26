@@ -139,7 +139,7 @@ class TestMalumQuiet(unittest.TestCase):
 
     def test_docs_point_at_the_single_list(self) -> None:
         text = DOC.read_text(encoding="utf-8")
-        for needle in ("IDLE_DAEMONS", "IDLE_AGENTS", "build_nvme_image.py", "--undo", "sysctl vm.loadavg"):
+        for needle in ("IDLE_DAEMONS", "IDLE_AGENTS", "build_nvme_image.py", "--undo"):
             self.assertIn(needle, text)
 
 

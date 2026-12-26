@@ -1,5 +1,5 @@
 #pragma once
-/* Minimal printf subset for the ROCK 3A RAM boot log (malum-xlate/rock3a_mlog.h).
+/* Minimal printf subset for the boot log EL2 shows (kext_runtime.cpp).
  *
  * klog() packs every argument as uint64_t (vma2_kpi.hpp). This formatter reads them back for
  * %d %i %u %x %X %o %c %s %p %% with flags '-' '0' ' ' '+' '#', width, precision (also '*') and the

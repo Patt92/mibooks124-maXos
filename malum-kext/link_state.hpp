@@ -2,7 +2,7 @@
 /* Pure BCM54213PE PHY link-poll state machine shared by eth_rp1_macb.cpp and the host tests.
  * Register/bits: BMSR (reg 1) bit 2 = link status, latch-low per IEEE 802.3 so the driver reads it
  * twice; Broadcom BCM54213PE Auxiliary Status Summary (reg 0x19) bits [10:8] = HCD, as noted in
- * eth_rp1_macb.cpp and the bcm2712-rpi-5-b.dts ethernet-phy@1 binding. */
+ * the Ethernet drivers. */
 
 #include <stdint.h>
 

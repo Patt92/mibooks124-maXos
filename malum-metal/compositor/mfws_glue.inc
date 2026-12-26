@@ -9,7 +9,7 @@
  * reproduce exactly goes back to the CPU rasteriser, after pending GPU work has
  * landed, so draw order is kept. The CPU implementation (rv_raster_tri,
  * rv_qc_input, rv_blend) is the spec; tests/graphics/test_mfws.c checks the
- * GPU against a float port of it on the Pi.
+ * GPU against a float port of it.
  *
  * Off switch: MALUM_WS_GPU=0. A failed or timed-out GPU job turns the GPU path
  * off for the rest of the process (mfws.c go_dead).
@@ -248,7 +248,7 @@ static void rv_gpu_note(int reason, uint32_t detail, uint64_t px) {
     ++gRvgTotalDraws;
     uint64_t now = mach_absolute_time();
     if (gRvgLastLog == 0u) gRvgLastLog = now;
-    /* ~5 s at the Pi's 54 MHz timebase */
+    /* ~5 s at a 54 MHz timebase */
     if (now - gRvgLastLog < 270000000ull) return;
     gRvgLastLog = now;
     uint64_t allPx = 0, allDr = 0;

@@ -22,6 +22,7 @@ import subprocess
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import boards
 import kernel_builds as kb
 
 SRC = Path(__file__).resolve().parent
@@ -106,22 +107,16 @@ CSR_PRESETS: dict[str, int] = {
 }
 
 
-BOARD_SHIM_FLAGS = {
-    "pi5": ("-mcpu=cortex-a76",),
-    # RK3568 GIC-600 under TF-A: Group 1 Non-secure only (malum_el1_gicv3_ns.h)
-    "rock3a": ("-mcpu=cortex-a55", "-DMALUM_GICV3_NS_ONLY"),
-}
-
 # AppleARMGICv3 per-CPU interface init (26B131): Group 0 writes that Non-secure EL1 must not make
 # when EL3 owns Group 0 (msr ICC_BPR0_EL1, xzr / msr ICC_IGRPEN0_EL1, x8).
 GICV3_GROUP0_WRITES = _DEFAULT.gicv3_group0
 
 
 # LowResetVectorBase (26B131) finds a waking core's cpu_data by comparing MPIDR Aff0 with
-# cpu_phys_id. The RK3568 numbers cores in Aff1, so EL2 sets VMPIDR = cpu << 8 and the DT cpuN/reg
+# cpu_phys_id. These boards number cores in Aff1, so EL2 sets VMPIDR = cpu << 8 and the DT cpuN/reg
 # matches (GICv3 SGI routing needs it). Aff0 is 0 on every core, so each secondary took CPU 0's
 # cpu_data and stacks and corrupted CPU 0 (run 6: "panic(cpu 0)" at pc = a kprintf format string).
-# The rock3a mask keeps Aff1 instead: and x0, x15, #0xff -> and x0, x15, #0xff00.
+# The patched mask keeps Aff1 instead: and x0, x15, #0xff -> and x0, x15, #0xff00.
 RESET_VECTOR_CPU_MASK = _DEFAULT.reset_vector
 
 
@@ -133,6 +128,101 @@ def patch_gicv3_ns_only(kc: bytearray, allow_already_patched: bool, build=None) 
             wr32(kc, va, new)
         elif not (allow_already_patched and got == new):
             raise RuntimeError(f"unexpected instruction at {va:#x}: {got:#010x} != {orig:#010x}")
+
+
+def patch_vm_pages(kc: bytearray, allow_already_patched: bool, build=None) -> None:
+    """Nothing answers at the VM's fixed device pages on these boards, and a read there aborts. Zeroed RAM reads as an
+    absent device and an empty config instead."""
+    b = _build(build)
+    if not b.vm_pages:
+        raise RuntimeError(f"kernel_builds: vm_pages is unknown for {b.build}")
+    for patch in b.vm_pages:
+        got, (new,) = rd32(kc, patch.va), patch.words
+        if got == patch.expect:
+            wr32(kc, patch.va, new)
+        elif not (allow_already_patched and got == new):
+            raise RuntimeError(f"unexpected instruction at {patch.va:#x}: {got:#010x} != {patch.expect:#010x}")
+
+
+PAC_KEY_CALLS = 10  # 26B131, 26C62 and 26C91: exception entry, return to user space and thread switch
+MOVK_X0_C100, HVC_0, MOV_X0_0 = 0xF2B82000, 0xD4000002, 0xD2800000
+
+
+def patch_pac_key_calls(kc: bytearray, allow_already_patched: bool) -> None:
+    """VMApple XNU hands pointer authentication keys to the hypervisor (HVC 0xc1000003..5) on nearly every kernel entry and
+    exit. These cores have no pointer authentication, and malum_el2 only answers 0, so answer in place: "mov x0, #0"."""
+    fresh, done, at = [], 0, 0
+    while (at := kc.find(struct.pack("<I", MOVK_X0_C100), at)) >= 0:
+        if at % 4 == 0 and at + 20 <= len(kc):
+            number, argument, call, check = struct.unpack_from("<4I", kc, at + 4)
+            if (number in (0xF2800060, 0xF2800080, 0xF28000A0) and argument & 0x1F == 1
+                    and check & 0xFF00001F == 0xB5000000):  # movk x0, #3..5; mov x1, ...; cbnz x0, panic
+                if call == HVC_0:
+                    fresh.append(at + 12)
+                elif call == MOV_X0_0:
+                    done += 1
+        at += 4
+    if len(fresh) + done != PAC_KEY_CALLS or (done and not allow_already_patched):
+        raise RuntimeError(f"expected {PAC_KEY_CALLS} pointer authentication calls, found {len(fresh)} new and {done} patched")
+    for place in fresh:
+        struct.pack_into("<I", kc, place, MOV_X0_0)
+
+
+# Cortex-A76 erratum 1286807 (Linux: ARM64_WORKAROUND_REPEAT_TLBI; the SC8180X's cores 4-7): a broadcast TLBI and its DSB can
+# complete too early, so both are repeated. Each site becomes a branch to its own stub, which needs no register.
+TLBI_SITES, TLBI_STUBS_VA, TLBI_STUB_SIZE = 21, SHIM_VA + SHIM_REGION - 0x200, 16  # sites: 26C91
+DSB_ISH = 0xD5033B9F
+HOLE_STUB_VA = TLBI_STUBS_VA - 0x40
+
+
+def patch_memory_hole(kc: bytearray, start: int, end: int, build=None) -> None:
+    """Keep the pages of [start, end) out of XNU's free list. They get their vm_page like all others, since XNU derives a
+    page's address from its place in vm_pages[], but pmap_startup() does not release them."""
+    site, release = _build(build).page_release
+    if not site:
+        raise RuntimeError(f"kernel_builds: page_release is unknown for {_build(build).build}")
+    first, size = start + 0x4000, end - start  # avail_start is one page further
+    if start == end:
+        return
+    if (start | end) & 0x3FFF or not 0 < size < 1 << 32 or first >> 32:
+        raise ValueError(f"unsupported memory hole {start:#x}-{end:#x}")
+    stub = [
+        0xF9408B08,  # ldr x8, [x24, #0x110]
+        0xD2800009 | (first & 0xFFFF) << 5, 0xF2A00009 | (first >> 16) << 5,  # mov x9, first
+        0xCB090108,  # sub x8, x8, x9
+        0xD2800009 | (size & 0xFFFF) << 5, 0xF2A00009 | (size >> 16) << 5,  # mov x9, size
+        0xEB09011F,  # cmp x8, x9
+        0x54000043,  # b.lo +8
+        enc_b(HOLE_STUB_VA + 32, release),
+        0xD65F03C0,  # ret
+    ]
+    if rd32(kc, site) not in (enc_bl(site, release), enc_bl(site, HOLE_STUB_VA)):
+        raise RuntimeError(f"unexpected instruction at {site:#x}: {rd32(kc, site):#010x}")
+    for i, insn in enumerate(stub):
+        wr32(kc, HOLE_STUB_VA + i * 4, insn)
+    wr32(kc, site, enc_bl(site, HOLE_STUB_VA))
+
+
+def patch_repeat_tlbi(kc: bytearray, start: int, size: int) -> None:
+    """Repeat every "tlbi ...is" of the kernel text at file offset start. An already patched kernel is only verified."""
+    stubs = [TLBI_STUBS_VA + i * TLBI_STUB_SIZE for i in range(TLBI_SITES)]
+    words = struct.unpack_from(f"<{size // 4}I", kc, start)
+    sites = [VIRT_BASE + start + i * 4 for i, w in enumerate(words) if w & 0xFFFFFF00 == 0xD5088300]
+    if not sites:
+        for stub in stubs:
+            first, barrier, second, back = (rd32(kc, stub + i * 4) for i in range(4))
+            resume = branch_target(stub + 12, back)
+            if (first & 0xFFFFFF00 != 0xD5088300 or barrier != DSB_ISH or second != first or resume is None
+                    or branch_target(resume - 4, rd32(kc, resume - 4)) != stub):
+                raise RuntimeError(f"no broadcast TLBI left, but the stub at {stub:#x} is not intact")
+        return
+    if len(sites) != TLBI_SITES:
+        raise RuntimeError(f"expected {TLBI_SITES} broadcast TLBI instructions, found {len(sites)}")
+    for site, stub in zip(sites, stubs):
+        tlbi = rd32(kc, site)
+        for i, insn in enumerate((tlbi, DSB_ISH, tlbi, enc_b(stub + 12, site + 4))):
+            wr32(kc, stub + i * 4, insn)
+        wr32(kc, site, enc_b(site, stub))
 
 
 def off(va: int) -> int:
@@ -207,7 +297,7 @@ def check_shim_targets(kc: bytes, build) -> None:
             raise RuntimeError(f"sleh_irq loads {target:#x}, kernel_builds says gInterruptController {s.g_int_ctrl:#x}")
 
 
-def compile_shim(work: Path, board: str = "pi5", build=None) -> tuple[bytes, dict[str, int]]:
+def compile_shim(work: Path, board: str, build=None) -> tuple[bytes, dict[str, int]]:
     work.mkdir(parents=True, exist_ok=True)
     ld_script = work / "el1_shim.ld"
     ld_script.write_text(
@@ -224,7 +314,7 @@ SECTIONS {{
     subprocess.run(
         [
             "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-O2", "-Wall", "-Wextra",
-            *BOARD_SHIM_FLAGS[board], *shim_defines(build),
+            *boards.load(board).CPU_FLAGS, *boards.load(board).SHIM_FLAGS, *shim_defines(build),
             "-mgeneral-regs-only", "-ffixed-x18", "-fno-pic", "-fno-stack-protector", "-static", "-no-pie",
             "-Wl,--build-id=none", "-Wl,--no-warn-rwx-segments", "-Wl,-T," + str(ld_script),
             str(SRC / "malum_el1_shim.c"), "-o", str(elf),
@@ -280,6 +370,8 @@ def install(kc: bytearray, shim: bytes, syms: dict[str, int], build=None) -> Non
     sh = b.shim
     kc[off(SHIM_VA):off(SHIM_VA) + len(shim)] = shim
     tramp = (SHIM_VA + len(shim) + 63) & ~63
+    if tramp + TRAMP_COUNT * TRAMP_STRIDE > HOLE_STUB_VA:
+        raise RuntimeError("the shim reaches the stubs behind it")
     pe_t, iar_t, eoir_t, irq_t = (tramp + i * TRAMP_STRIDE for i in range(TRAMP_COUNT))
     trampolines = {
         pe_t: [
@@ -350,7 +442,7 @@ def check_injected(kc: bytearray, build=None) -> int:
 
 
 # halt_all_cpus(reboot), found by its two printf strings: PSCI SYSTEM_RESET (reboot) or SYSTEM_OFF via the EL2 stub, which forwards them
-# to firmware. vma2's platform halt/restart targets a virtual power device the Pi does not have.
+# to firmware. vma2's platform halt/restart targets a virtual power device the boards do not have.
 HALT_PSCI = (
     0xAA0003E1,  # mov  x1, x0
     0xD2800100,  # movz x0, #0x0008
@@ -594,9 +686,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--work-dir", type=Path, default=work_default)
     ap.add_argument("--build", choices=sorted(kb.BUILDS), default=os.environ.get("MALUM_BUILD"),
                     help="vma2 kernelcache build (default: detect from --kc-in)")
-    ap.add_argument("--board", choices=sorted(BOARD_SHIM_FLAGS), default="pi5",
-                    help="interrupt-controller model: pi5 (GIC-400 / VMApple GICv3) or rock3a (RK3568 GICv3, "
-                         "Group 1 Non-secure only)")
+    ap.add_argument("--board", choices=boards.NAMES, default="mibooks", help="board description in malum-xlate/boards/")
     ap.add_argument("--reinject", action="store_true",
                     help="replace the shim in a kernelcache that already has one injected")
     ap.add_argument(
@@ -629,6 +719,7 @@ def main(argv: list[str] | None = None) -> None:
         except ValueError as exc:
             ap.error(str(exc))
 
+    board = boards.load(args.board)
     kc = bytearray(args.kc_in.read_bytes())
     build = kb.BUILDS[args.build] if args.build else kb.detect(bytes(kc))
     check_shim_targets(bytes(kc), build)
@@ -642,11 +733,11 @@ def main(argv: list[str] | None = None) -> None:
         print(f"[EL1-SHIM] halt_all_cpus @ {halt_va:#x}: {'patched' if halt_patched else 'already patched'} (PSCI)")
         if csr_override is not None:
             patch_csr_config(kc, csr_override, reinject=True, build=build)
-        if args.board == "rock3a":
-            patch_gicv3_ns_only(kc, allow_already_patched=True, build=build)
-        elif (any(rd32(kc, va) == NOP_INSN for va, _ in GICV3_GROUP0_WRITES)
-              or rd32(kc, build.reset_vector[0]) == build.reset_vector[2]):
-            raise RuntimeError("kernelcache was injected for rock3a; reinject with --board rock3a or start fresh")
+        patch_gicv3_ns_only(kc, allow_already_patched=True, build=build)
+        patch_vm_pages(kc, allow_already_patched=True, build=build)
+        patch_pac_key_calls(kc, allow_already_patched=True)
+        patch_repeat_tlbi(kc, build.text_exec_off, build.text_exec_size)
+        patch_memory_hole(kc, board.HOLE_START, board.HOLE_END, build)
         active_csr = read_csr_config(kc, build)
     else:
         active_csr = CSR_BASELINE if csr_override is None else csr_override
@@ -660,8 +751,11 @@ def main(argv: list[str] | None = None) -> None:
             csr_config=active_csr,
             build=build,
         )
-        if args.board == "rock3a":
-            patch_gicv3_ns_only(kc, allow_already_patched=False, build=build)
+        patch_gicv3_ns_only(kc, allow_already_patched=False, build=build)
+        patch_vm_pages(kc, allow_already_patched=False, build=build)
+        patch_pac_key_calls(kc, allow_already_patched=False)
+        patch_repeat_tlbi(kc, build.text_exec_off, build.text_exec_size)
+        patch_memory_hole(kc, board.HOLE_START, board.HOLE_END, build)
 
     tmp = args.kc_out.with_name(args.kc_out.name + ".tmp")
     tmp.write_bytes(kc)

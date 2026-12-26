@@ -45,7 +45,7 @@ class TestDisplay(unittest.TestCase):
         clangxx = shutil.which("clang++")
         if not clangxx:
             self.skipTest("clang++ not available")
-        for hdr in ("display_hotplug.hpp", "display_scanout.hpp", "display_modes.hpp"):
+        for hdr in ("display/hotplug.hpp", "display/scanout.hpp", "display/modes.hpp"):
             subprocess.run(
                 [
                     clangxx,
@@ -75,9 +75,6 @@ class TestDisplay(unittest.TestCase):
 
     def test_scanout_and_cursor(self):
         self.run_case("scanout_and_cursor")
-
-    def test_scanout_front_plane(self):
-        self.run_case("scanout_front_plane")
 
     def test_display_modes_hidpi(self):
         self.run_case("display_modes_hidpi")

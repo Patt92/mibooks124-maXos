@@ -1,23 +1,22 @@
 /*
- * GICv3 with two security states (RK3568 GIC-600 under TF-A BL31, GICD_CTLR.DS = 0).
- * Included by malum_el1_shim.c when built with -DMALUM_GICV3_NS_ONLY (inject_el1_shim.py --board rock3a).
+ * GICv3 with two security states (GICD_CTLR.DS = 0), as every board with TF-A or vendor EL3 firmware has.
+ * Included by malum_el1_shim.c. The board passes GICR_MAX_FRAMES and GIC_VTIMER_PPI (boards/<name>.py SHIM_FLAGS).
  *
  * The vma2 kernel expects VMApple's single-security-state GIC: pe_fiq_init puts the virtual timer
  * (PPI 27) in Group 0 and takes it as an FIQ via ICC_IAR0_EL1. With DS = 0, Group 0 is Secure:
  * GICR_IGROUPR0 is RAZ/WI to Non-secure writes, so PPI 27 stays Group 1 Non-secure and arrives as
  * an IRQ, and Group 0 CPU-interface registers belong to EL3 (with SCR_EL3.FIQ = 1 Non-secure EL1
  * accesses to them trap to EL3). This mode therefore programs only Group 1 state here, takes
- * PPI 27 from sleh_irq like the Pi 5 GICv2 path does, and never touches a Group 0 register.
+ * the virtual timer from sleh_irq, and never touches a Group 0 register.
  * inject_el1_shim.py also NOPs AppleARMGICv3's ICC_BPR0_EL1 / ICC_IGRPEN0_EL1 writes.
  *
- * Unverified on hardware: whether the vendor BL31 leaves every redistributor awake and Group 1
- * Non-secure enabled in GICD_CTLR before handoff (Linux relies on the same).
+ * Runs on the SC8180X; the board's EL3 firmware has to leave Group 1 Non-secure enabled in GICD_CTLR, as Linux needs too.
  */
 
-#include "rock3a_cpu.h"
-
 #define GICR_FRAME_STRIDE 0x20000u
-#define GICR_MAX_FRAMES 4u /* board_rock3a.GICR_SIZE / GICR_FRAME_STRIDE */
+#if !defined(GICR_MAX_FRAMES) || !defined(GIC_VTIMER_PPI)
+#error "GICR_MAX_FRAMES and GIC_VTIMER_PPI come from the board (boards/<name>.py SHIM_FLAGS)"
+#endif
 #define GICR_TYPER_HI 0x0cu
 #define GICR_TYPER_LO 0x08u
 #define GICR_TYPER_LAST (1u << 4)
@@ -25,9 +24,10 @@
 #define GICR_WAKER_PROCESSOR_SLEEP (1u << 1)
 #define GICR_WAKER_CHILDREN_ASLEEP (1u << 2)
 #define GICR_SGI_ISENABLER0 (0x10000u + 0x100u)
+#define GICR_SGI_ICENABLER0 (0x10000u + 0x180u)
 #define GICR_SGI_ISPENDR0 (0x10000u + 0x200u)
 #define GICD_ISPENDR 0x200u
-#define GIC_VTIMER_PPI 27u
+#define GIC_EL2_VTIMER_PPI 28u
 #define GIC_INTID_MASK 0xffffffULL
 #define GIC_FIRST_SPECIAL_INTID 1020u
 #define GIC_FIRST_LPI 8192u
@@ -73,6 +73,13 @@ __attribute__((section(".text.gicv2"))) int ravyn_gicv3_ns_pe_fiq_init(void) {
             return 1; // No SGI/PPI access to a sleeping redistributor.
         }
     }
+#ifdef MALUM_DROP_FOREIGN_PPIS
+    /* Firmware leaves PPIs enabled that XNU does not know. On the SC8180X INTID 28 (EL2 virtual timer) stayed asserted and
+     * was taken again and again, which cost about 70 percent of every core. */
+    hvc_crumb(0x6601ULL, gicv3_ns_mpidr_aff10(), *(volatile uint32_t *)(rd + GICR_SGI_ISENABLER0));
+    *(volatile uint32_t *)(rd + GICR_SGI_ICENABLER0) = 0xffff0000u;
+    __asm__ volatile("dsb sy" ::: "memory");
+#endif
     *(volatile uint32_t *)(rd + GICR_SGI_ISENABLER0) = 1u << GIC_VTIMER_PPI;
     __asm__ volatile("dsb sy" ::: "memory");
 
@@ -83,7 +90,7 @@ __attribute__((section(".text.gicv2"))) int ravyn_gicv3_ns_pe_fiq_init(void) {
     __asm__ volatile("msr S3_0_C4_C6_0, %0" ::"r"(0xffULL)); /* ICC_PMR_EL1 */
     uint64_t ctlr = 0;
     __asm__ volatile("mrs %0, S3_0_C12_C12_4" : "=r"(ctlr));                      /* ICC_CTLR_EL1 */
-    __asm__ volatile("msr S3_0_C12_C12_4, %0\nisb" ::"r"(rock3a_icc_ctlr(ctlr))); /* EOImode 0 */
+    __asm__ volatile("msr S3_0_C12_C12_4, %0\nisb" ::"r"(ctlr & ~3ULL)); /* EOImode 0 */
     __asm__ volatile("msr S3_0_C12_C12_7, %0\nisb" ::"r"(1ULL));                  /* ICC_IGRPEN1_EL1 */
     hvc_crumb(0x6510ULL, gicv3_ns_mpidr_aff10(), *(volatile uint32_t *)(rd + GICR_SGI_ISENABLER0));
     return 1;
@@ -114,6 +121,17 @@ static inline __attribute__((always_inline)) uint64_t ravyn_gicv3_ns_sleh_irq(ui
     uint64_t hppir = 0;
     __asm__ volatile("mrs %0, S3_0_C12_C12_2" : "=r"(hppir)); /* ICC_HPPIR1_EL1, no acknowledge */
     if ((hppir & GIC_INTID_MASK) != GIC_VTIMER_PPI && ic != 0ULL) {
+#ifdef MALUM_DROP_FOREIGN_PPIS
+        if ((hppir & GIC_INTID_MASK) == GIC_EL2_VTIMER_PPI) { /* enabled again after pe_fiq_init */
+            volatile uint8_t *rd = gicv3_ns_this_redist();
+            if (rd) {
+                *(volatile uint32_t *)(rd + GICR_SGI_ICENABLER0) = 1u << GIC_EL2_VTIMER_PPI;
+                __asm__ volatile("dsb sy\nisb" ::: "memory");
+                hvc_crumb(0x6602ULL, gicv3_ns_mpidr_aff10(), GIC_EL2_VTIMER_PPI);
+                return 0ULL;
+            }
+        }
+#endif
         return ic;
     }
     uint64_t iar = 0;

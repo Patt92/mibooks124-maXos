@@ -18,14 +18,14 @@ import appledt  # noqa: E402
 import hw_identity  # noqa: E402
 from test_appledt_nvram import node, prop  # noqa: E402
 
-SPEC = importlib.util.spec_from_file_location("rock3a_image_hw", ROOT / "scripts/rock3a-image.py")
+SPEC = importlib.util.spec_from_file_location("system_image_hw", ROOT / "scripts/system-image.py")
 image = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(image)
 
 
 def sample_tree() -> appledt.DeviceTree:
     chosen = node([prop("name", b"chosen\0"), prop("chip-id", bytes(4)), prop("unique-chip-id", bytes(8))])
-    product = node([prop("name", b"product\0"), prop("product-name", b"Radxa ROCK 3A\0")])
+    product = node([prop("name", b"product\0"), prop("product-name", b"Example Board\0")])
     props = [prop("name", b"device-tree\0")]
     props += [prop(p, f"syscfg/X/0x20\0".encode(), True) for p, _, _ in hw_identity.TEXT_FIELDS]
     dt = appledt.DeviceTree(node(props, [chosen, product]))
@@ -41,7 +41,7 @@ def args(**values) -> argparse.Namespace:
 
 class TestIdentity(unittest.TestCase):
     def test_uuid_matches_the_board_for_ecid_zero(self) -> None:
-        # ioreg IOPlatformUUID of the ROCK 3A with the stock all-zero ECID and chip-id
+        # ioreg IOPlatformUUID of a board with the stock all-zero ECID and chip-id
         self.assertEqual(hw_identity.platform_uuid(0), "D6758264-70B5-5D98-A6A0-27FCC55613F9")
 
     def test_empty_arguments_change_nothing(self) -> None:
@@ -73,7 +73,7 @@ class TestProfile(unittest.TestCase):
         # The template carries a sample identity in the format of an Apple VM (VM0001 + LL/A);
         # ECID stays empty, so the Hardware UUID stays the board's current one.
         hw = image.defaults()["hardware"]
-        self.assertEqual(hw["product_name"], "Radxa ROCK 3A")
+        self.assertEqual(hw["product_name"], "Xiaomi Book S 12.4")
         self.assertEqual((hw["model_number"], hw["region_info"], hw["ecid"]), ("VM0001", "LL/A", ""))
         image.profiles.validate_settings(image.defaults())
 
@@ -86,6 +86,7 @@ class TestProfile(unittest.TestCase):
 
     def test_values_reach_malum_pack(self) -> None:
         cfg = image.defaults()
+        cfg["root_partuuid"] = "4612CA3D-CF70-4A07-B60A-AC178844E85E"
         cfg["hardware"].update(serial_number="C02ABC123DEF", mlb_serial_number="", ecid="1A2B")
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -97,11 +98,16 @@ class TestProfile(unittest.TestCase):
                     patch.object(image.extract_ipsw, "trustcache_names", return_value=["a.trustcache"]), \
                     patch.object(image, "extraction_is_current", return_value=True), \
                     patch.object(image, "metal_bundle", return_value=None), patch("builtins.print"):
+                (tmp / "efi").mkdir()
+                (tmp / "efi/malum.efi").write_bytes(b"MZ")
                 image.build_boot(cfg)
+                self.assertEqual((tmp / "boot/MALUM.EFI").read_bytes(), b"MZ")
         pack = next(c.args[0] for c in run.call_args_list if str(c.args[0][1]).endswith("malum_pack.py"))
         self.assertEqual(pack[pack.index("--trustcaches") + 1], str(tmp / "rootfs/a.trustcache"))  # the IPSW's own
+        self.assertEqual(pack[pack.index("--board") + 1], "mibooks")
+        self.assertEqual(pack[pack.index("--root-partuuid") + 1], cfg["root_partuuid"])
         self.assertEqual(pack[pack.index("--serial-number") + 1], "C02ABC123DEF")
-        self.assertEqual(pack[pack.index("--product-name") + 1], "Radxa ROCK 3A")
+        self.assertEqual(pack[pack.index("--product-name") + 1], "Xiaomi Book S 12.4")
         self.assertEqual(pack[pack.index("--ecid") + 1], "1A2B")
         self.assertNotIn("--mlb-serial-number", pack)
 

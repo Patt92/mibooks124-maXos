@@ -1,6 +1,6 @@
 #pragma once
-/* PCIe root-port side of the NVMe driver (nvme_bcm2712.cpp), one implementation per board:
- * nvme_host_bcm2712.cpp (Pi 5 PCIe1) and nvme_host_rk3568.cpp (ROCK 3A PCIe3x2).
+/* PCIe root-port side of the NVMe driver (nvme.cpp), one implementation per board:
+ * the board directory.
  * build_malum_kext.py links exactly one of them. */
 
 #include <stdint.h>

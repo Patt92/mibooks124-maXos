@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Build a raw macOS 27 disk image for the Pi 5's NVMe SSD (run on a Mac, with sudo).
+"""Build a raw macOS 27 disk image for a board (run on a Mac, with sudo).
 
 Layout (GPT): EFI; an APFS container holding the stock System volume copied block-for-block from the
 decrypted OS image plus Data (volume-grouped with System), Preboot and VM volumes; and a 2 GiB iSC
 container (iSCPreboot, xART, Hardware). Data is seeded from the System volume's Data template and set
 up for headless use; the SystemOS and AppOS cryptexes are copied into Preboot/Cryptexes/{OS,App}.
-The xART volume's role is written into the detached image (apfs_xart.py), so the Pi needs no
+The xART volume's role is written into the detached image (apfs_xart.py), so the board needs no
 single-user pass. With --boot-dir the EFI partition becomes BOOT with a cmdline.txt naming the
-APFS partition (root=PARTUUID=), and the image boots directly. malum_install.py drives this script.
+APFS partition (root=PARTUUID=), and the image boots directly. scripts/system-image.py drives this script.
 """
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ EFI_TYPE = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
 CMDLINE_TEMPLATE = Path(__file__).resolve().parents[1] / "config/cmdline.txt"
 RECEIPT_NAME = "malum-install.json"
 DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True}  # crash-loop without the GPU bundle
-# Background daemons that keep the Pi's load average high and starve malum_gpud; coreduetd and dasd also
+# Background daemons that keep the load average high; coreduetd and dasd also
 # flood the serial console with AppleVPKeyStore failures (no device keybag). mobileactivationd can never work
 # here: with no SEP there is no OS identity certificate, so it aborts on every XPC request that launches it
 # (a crash report each time, 20+ per boot). Disabled, its clients get an immediate error instead.
@@ -201,13 +201,11 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-# Files the board's boot firmware needs on BOOT. The ROCK 3A's boot.scr reads the APFS
-# partition's GUID itself (config/rock3a-boot.cmd); cmdline.txt is written for both boards.
-BOOT_FILES = {"pi5": ("kernel_2712.img", "config.txt"),
-              "rock3a": ("rock-boot.img", "boot.scr", "rk3568-rock-3a.dtb")}
+# Files --boot-dir must hold for each board.
+BOOT_FILES = {"mibooks": ("MALUM.EFI",)}
 
 
-def fill_boot(boot_dev: str, boot_dir: Path, root_guid: str, receipt: dict | None, board: str = "pi5") -> dict:
+def fill_boot(boot_dev: str, boot_dir: Path, root_guid: str, receipt: dict | None, board: str = "mibooks") -> dict:
     """Format the EFI partition as FAT32 BOOT and copy the boot files; returns their SHA-256s."""
     names = sorted(p.name for p in boot_dir.iterdir())
     required = BOOT_FILES[board]
@@ -224,8 +222,6 @@ def fill_boot(boot_dev: str, boot_dir: Path, root_guid: str, receipt: dict | Non
             for name in names:
                 run("cp", "-X", str(boot_dir / name), str(mnt / name))
             (mnt / "cmdline.txt").write_text(boot_command(CMDLINE_TEMPLATE.read_text(), root_guid))
-            if "R3ID.TXT" in names and (boot_dir / "R3ID.TXT").stat().st_size == 32:
-                (mnt / "R3LOG").mkdir()  # the logged ROCK 3A boot writes its run files here; FAT cannot grow /
             files = {name: sha256(mnt / name) for name in names + ["cmdline.txt"]}
             if receipt is not None:
                 receipt["boot_files"] = files
@@ -240,10 +236,10 @@ def fill_boot(boot_dev: str, boot_dir: Path, root_guid: str, receipt: dict | Non
     return files
 
 
-# The ROCK 3A Metal plug-in returns no device inside WindowServer unless this file exists
-# (malum-metal/rock3a/cpu/CpuDevice.m kRock3aWindowServerOptIn); without it WindowServer finds no Metal
+# The Metal plug-in returns no device inside WindowServer unless this file exists
+# (malum-metal/plugin/cpu/CpuDevice.m kWindowServerOptIn); without it WindowServer finds no Metal
 # device, aborts after 30 s ("No suitable Metal devices") and the screen stays on the boot logo.
-WS_METAL_OPT_IN = "private/var/db/malum-rock3a-ws-metal"
+WS_METAL_OPT_IN = "private/var/db/malum-ws-metal"
 
 
 def install_bundle(bundle: Path, data: Path) -> None:
@@ -257,37 +253,16 @@ def install_bundle(bundle: Path, data: Path) -> None:
     if (bundle / "Contents/_CodeSignature/CodeResources").is_file():
         run("codesign", "--verify", "--strict", "--all-architectures", str(dest))
     else:
-        # Built on Linux (scripts/build-rock3a-metal-bundle.py): ad-hoc CodeDirectory without sealed
+        # Built on Linux (scripts/build-metal-bundle.py): ad-hoc CodeDirectory without sealed
         # resources, trusted through the CDHashes in the BOOT trust cache. codesign --strict rejects
         # unsealed bundles, so check that the copy is byte-identical instead.
         for src in (bundle / "Contents").rglob("*"):
             if src.is_file() and src.read_bytes() != (dest / src.relative_to(bundle)).read_bytes():
                 sys.exit(f"{dest}: copy differs from {src}")
         print(f"[NVME-IMG] {dest.name}: unsealed (Linux-built) bundle copied byte-identically", flush=True)
-    if bundle.name == "MalumRock3aMetal.bundle":
+    if bundle.name == "MalumMetal.bundle":
         root_file(data / WS_METAL_OPT_IN, b"")
         print(f"[NVME-IMG] /{WS_METAL_OPT_IN}: WindowServer uses the Metal plug-in", flush=True)
-
-
-# The Metal plug-in renders on the Mali-G52 only if /private/tmp/malum_mali_on exists when a process first
-# uses it (mfmali_dev.c open_device); /private/tmp is emptied at boot and /private/var/db/malum_mali_off
-# still wins. This daemon creates the file at boot. If WindowServer already decided "off" (its line in
-# the plug-in log), it is restarted once, but only at the login window, never over a logged-in session.
-MALI_AUTOSTART = "local.rock3a.mali-autostart"
-MALI_AUTOSTART_SCRIPT = (
-    "touch /private/tmp/malum_mali_on; sleep 2; "
-    "if grep -q 'Mali GPU path off' /private/tmp/malum-rock3a-cpu.log 2>/dev/null; then "
-    "if [ \"$(stat -f %Su /dev/console)\" = root ]; then "
-    "launchctl kickstart -k system/com.apple.WindowServer; "
-    "else echo 'Mali autostart: a user is logged in, WindowServer stays on the CPU until the next boot'; fi; fi")
-
-
-def install_mali_autostart(data: Path) -> None:
-    daemon = {"Label": MALI_AUTOSTART, "RunAtLoad": True, "ProgramArguments": ["/bin/sh", "-c", MALI_AUTOSTART_SCRIPT],
-              "StandardOutPath": "/private/tmp/rock3a-mali-autostart.log",
-              "StandardErrorPath": "/private/tmp/rock3a-mali-autostart.log"}
-    root_file(data / f"Library/LaunchDaemons/{MALI_AUTOSTART}.plist", plistlib.dumps(daemon))
-    print(f"[NVME-IMG] {MALI_AUTOSTART}: WindowServer renders on the Mali-G52 from boot", flush=True)
 
 
 PLUTIL = Path("/usr/bin/plutil")
@@ -348,7 +323,7 @@ def disable_feature_flags(data: Path, flags: list[str]) -> None:
     /Library/Preferences/FeatureFlags/Domain/<Domain>.plist. flags are "Domain/Flag".
     BluetoothFeatures/SmartRoutingMacOS: with it on, audiomxd at the login window asks audioaccessoryd, an
     agent of user sessions only, for the Bluetooth audio route about 70 times a second (audiomxd 70 % and
-    configd 40 % of a core on the ROCK 3A); with it off audiomxd is not even started there."""
+    configd 40 % of a small core); with it off audiomxd is not even started there."""
     domains: dict[str, list[str]] = {}
     for flag in flags:
         domain, _, name = flag.partition("/")
@@ -367,7 +342,7 @@ def disable_feature_flags(data: Path, flags: list[str]) -> None:
     print(f"[NVME-IMG] feature flags off: {', '.join(flags)}", flush=True)
 
 
-# What `pmset -a sleep 0 disksleep 0 powernap 0 displaysleep 0` writes (read back from a ROCK 3A on 27.3). The
+# What `pmset -a sleep 0 disksleep 0 powernap 0 displaysleep 0` writes (read back from a running 27.3). The
 # board has no suspend/resume path: with the default one-minute idle sleep it froze (picture standing, network
 # and USB dead). Display sleep does not switch HDMI off here: the last frame stays on screen and looks frozen
 # until a key press wakes WindowServer (that key is swallowed).
@@ -384,7 +359,7 @@ def disable_sleep(data: Path) -> None:
 
 # The screen saver's idle time is a per-user, per-host preference (ByHost/com.apple.screensaver.<platform UUID>),
 # so the image cannot hold it: this agent sets idleTime 0 at every login. macOS's default starts the saver after
-# 20 idle minutes, an Aerial video the ROCK 3A decodes in software (a whole core) behind a black screen.
+# 20 idle minutes, an Aerial video decoded in software (a whole core) behind a black screen.
 NO_SCREENSAVER = "local.malum.no-screensaver"
 
 
@@ -399,8 +374,8 @@ def disable_screensaver(data: Path) -> None:
 def install_login_wallpaper(data: Path, system: Path, account: Path) -> None:
     """The login window's wallpaper for the account, as the PNG SecurityAgent looks for first:
     /var/db/Wallpapers/<GeneratedUID>/Wallpaper.png. Without it SecurityAgent decodes the 4K default HEIC in
-    software, which finishes after CoreAnimation's only full-screen pass on the ROCK 3A: the picture then shows
-    only where the login window redraws later (docs/ROCK3A.md, M10). Needs macOS's sips."""
+    software, which finishes after CoreAnimation's only full-screen pass on slow cores: the picture then shows
+    only where the login window redraws later. Needs macOS's sips."""
     source = system / "System/Library/CoreServices/DefaultDesktop.heic"
     if source.is_symlink():  # an absolute link into the System volume
         target = os.readlink(source)
@@ -546,21 +521,19 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--ip", type=ipaddress.IPv4Interface, help="static en0 address, e.g. 10.0.2.250/24")
     ap.add_argument("--tools-dir", type=Path, help="where apfs_grow and apfs_grow_xart go (default: next to --out)")
     ap.add_argument("--no-xart-role", action="store_true",
-                    help="leave the xART role for a single-user pass on the Pi (the old flow)")
+                    help="leave the xART role for a single-user pass on the device (the old flow)")
     ap.add_argument("--require-group", action="store_true", help="fail if System and Data can't be grouped")
     ap.add_argument("--build", choices=sorted(RELEASE_IMAGES), default=os.environ.get("MALUM_BUILD", "26C62"),
                     help="vma2 release whose decrypted images are in --rootfs-dir")
-    ap.add_argument("--board", choices=sorted(BOOT_FILES), default="pi5",
-                    help="boot files expected in --boot-dir: pi5 or rock3a (docs/ROCK3A.md)")
+    ap.add_argument("--board", choices=sorted(BOOT_FILES), default="mibooks",
+                    help="boot files expected in --boot-dir")
     ap.add_argument("--boot-dir", type=Path,
-                    help="files for the BOOT partition (kernel_2712.img, config.txt, armstub, DTBs); "
+                    help="files for the BOOT partition; "
                          "cmdline.txt with root=PARTUUID= is written for this image")
-    ap.add_argument("--account", type=Path, help="account record from malum_install.py (0600 plist)")
-    ap.add_argument("--kcpassword", type=Path, help="automatic login for --account (from malum_install.py)")
+    ap.add_argument("--account", type=Path, help="account record from macos_account.py (0600 plist)")
+    ap.add_argument("--kcpassword", type=Path, help="automatic login for --account (from macos_account.py)")
     ap.add_argument("--user-ssh-key", type=Path, help="OpenSSH public key for --account (enables sshd)")
     ap.add_argument("--metal-bundle", type=Path, help="signed Metal bundle for Data/Library/GPUBundles")
-    ap.add_argument("--mali-autostart", action="store_true",
-                    help="ROCK 3A: WindowServer renders on the Mali-G52 from boot (needs --metal-bundle)")
     ap.add_argument("--disable-services", default="",
                     help="comma-separated launchd labels to disable (daemons, and agents of the first account)")
     ap.add_argument("--feature-flags-off", default="",
@@ -586,8 +559,6 @@ def main() -> None:
         macos_account.load_record(args.account)
     if args.metal_bundle and not (args.metal_bundle / "Contents/MacOS").is_dir():
         sys.exit(f"{args.metal_bundle} is not a bundle")
-    if args.mali_autostart and not args.metal_bundle:
-        sys.exit("--mali-autostart needs --metal-bundle")
     if args.login_wallpaper and not args.account:
         sys.exit("--login-wallpaper needs --account (the picture is stored under the account's UUID)")
     if args.hostname and not re.fullmatch(r"[A-Za-z0-9-]{1,63}", args.hostname):
@@ -676,8 +647,6 @@ def main() -> None:
             install_login_wallpaper(data_mnt, sys_mnt, args.account)
         if args.metal_bundle:
             install_bundle(args.metal_bundle, data_mnt)
-        if args.mali_autostart:
-            install_mali_autostart(data_mnt)
         # Malum's PAC rewriting fails cc_fips_test's integrity check, and launchd panics on that.
         run("mount", "-uw", str(sys_mnt))
         fips = sys_mnt / "usr/libexec/cc_fips_test"

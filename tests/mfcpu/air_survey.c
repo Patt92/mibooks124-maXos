@@ -1,4 +1,4 @@
-/* AIR -> NIR coverage survey for the ROCK 3A CPU shader back end (mfcpu), host build.
+/* AIR -> NIR coverage survey for the CPU shader back end (mfcpu), host build.
  *
  * usage: air_survey OUT.txt DIR...   (DIR holds <function>.bc from metallib.py extract-all)
  * Translates every function twice (no function constants; every constant = 1) and records which

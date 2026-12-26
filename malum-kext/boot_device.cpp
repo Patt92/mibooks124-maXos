@@ -1,12 +1,11 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission.
  *
- * Startup drive selection for Raspberry Pi 5. See boot_device.hpp for the design.
+ * Startup drive selection. See boot_device.hpp for the design.
  */
 
 #include "boot_device.hpp"
 #include "firmware_fdt.hpp"
 #include "partition_map.hpp"
-#include "rp1_interrupts.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::bootdev {
@@ -22,65 +21,22 @@ inline constexpr uint32_t kFdtNop = 4u;
 inline constexpr uint32_t kFdtEnd = 9u;
 inline constexpr uint32_t kMaxDepth = 16u;
 
-/* Raspberry Pi BOOT_ORDER / /chosen/bootloader boot-mode codes. */
-inline constexpr uint32_t kBootModeSd = 1u;
-inline constexpr uint32_t kBootModeNetwork = 2u;
-inline constexpr uint32_t kBootModeRpiboot = 3u;
-inline constexpr uint32_t kBootModeUsbMsd = 4u;
-inline constexpr uint32_t kBootModeNvme = 6u;
-inline constexpr uint32_t kBootModeHttp = 7u;
-
 /* GPT stores the first three GUID fields little-endian. */
 inline constexpr uint8_t kGptByteOrder[16] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
 inline constexpr char kPartUuidToken[] = "root=PARTUUID=";
 
-enum NodeKind : uint8_t {
-    kOther = 0,
-    kRoot,
-    kChosen,
-    kBootloader,
-    kBootloaderUsb,
-    kPower,
-    kAxi,
-    kPcie1,
-    kEth
-};
-
-/* max-link-speed is one big-endian cell. Out-of-range values mean "not given". */
-inline constexpr uint8_t kGenCells[][4] = {
-    {0, 0, 0, 1}, {0, 0, 0, 3}, {0, 0, 0, 0}, {0, 0, 0, 4}, {1, 0, 0, 3}};
-static_assert(pcie_link_speed_cell(kGenCells[0], 4u) == 1u && pcie_link_speed_cell(kGenCells[1], 4u) == 3u);
-static_assert(pcie_link_speed_cell(kGenCells[2], 4u) == 0u && pcie_link_speed_cell(kGenCells[3], 4u) == 0u);
-static_assert(pcie_link_speed_cell(kGenCells[4], 4u) == 0u && pcie_link_speed_cell(kGenCells[1], 8u) == 0u);
-static_assert(pcie_link_speed_cell(nullptr, 0u) == 0u);
+enum NodeKind : uint8_t { kOther = 0, kRoot, kChosen };
 
 struct State {
     bool enabled;
     bool fdt_ok;
-    bool have_boot_mode;
-    bool have_partition;
-    bool have_rsts;
-    bool have_power_reset;
-    uint32_t rsts;
-    uint32_t power_reset;
-    bool have_usb;
-    uint32_t boot_mode;
-    uint32_t partition;
-    uint32_t usb_version;
-    uint32_t usb_port;
-    uint32_t usb_route;
-    uint32_t usb_lun;
-    Transport transport;
-    bool recorded;         /* cmdline.txt named the startup partition */
+    bool recorded;         /* root=PARTUUID= named the startup partition */
     bool record_malformed; /* a root=PARTUUID= token was present but not a GPT GUID */
     bool matching_installed;
     uint8_t canonical[16]; /* RFC 4122 byte order (uuid_parse) */
     uint8_t gpt[16];       /* GPT on-disk byte order */
     char text[37];         /* upper-case, as IOGUIDPartitionScheme publishes "UUID" */
     uint32_t record_hits;  /* disks published pre-root because they hold the partition */
-    uint32_t pcie1_speed;  /* max-link-speed on /axi/pcie@1000110000, 0 = not given */
-    bool have_eth_mac;     /* ethernet@100000 carried local-mac-address / mac-address */
-    uint8_t eth_mac[6];
 };
 State g{};
 
@@ -129,25 +85,6 @@ void format_uuid(const uint8_t (&c)[16], char (&out)[37]) noexcept {
     out[o] = '\0';
 }
 
-const char *boot_mode_name(uint32_t mode) noexcept {
-    switch (mode) {
-    case kBootModeSd:
-        return "SD card";
-    case kBootModeNetwork:
-        return "network";
-    case kBootModeRpiboot:
-        return "RPIBOOT";
-    case kBootModeUsbMsd:
-        return "USB mass storage";
-    case kBootModeNvme:
-        return "NVMe";
-    case kBootModeHttp:
-        return "HTTP";
-    default:
-        return "unknown";
-    }
-}
-
 const char *transport_name(Transport t) noexcept {
     switch (t) {
     case Transport::Sd:
@@ -163,8 +100,7 @@ const char *transport_name(Transport t) noexcept {
     }
 }
 
-/* cmdline.txt reaches /chosen "bootargs" (the firmware may prepend its own arguments).
- * The last root=PARTUUID= token wins. */
+/* /chosen "bootargs" of the firmware's device tree. The last root=PARTUUID= token wins. */
 void parse_bootargs(const uint8_t *s, uint32_t len) noexcept {
     constexpr uint32_t kTokLen = sizeof(kPartUuidToken) - 1u;
     uint32_t i = 0;
@@ -210,42 +146,7 @@ void parse_bootargs(const uint8_t *s, uint32_t len) noexcept {
 }
 
 void take_prop(NodeKind kind, const char *name, const uint8_t *val, uint32_t len) noexcept {
-    const bool u32 = (len == 4u);
-    if (kind == kChosen && str_eq(name, "bootargs")) {
-        parse_bootargs(val, len);
-    } else if (kind == kBootloader && u32 && str_eq(name, "boot-mode")) {
-        g.boot_mode = be32(val);
-        g.have_boot_mode = true;
-    } else if (kind == kBootloader && u32 && str_eq(name, "partition")) {
-        g.partition = be32(val);
-        g.have_partition = true;
-    } else if (kind == kBootloader && u32 && (str_eq(name, "rsts") || str_eq(name, "pm_rsts"))) {
-        g.rsts = be32(val);
-        g.have_rsts = true;
-    } else if (kind == kPower && u32 && str_eq(name, "power_reset")) {
-        g.power_reset = be32(val);
-        g.have_power_reset = true;
-    } else if (kind == kBootloaderUsb && u32) {
-        g.have_usb = true;
-        if (str_eq(name, "usb-version"))
-            g.usb_version = be32(val);
-        else if (str_eq(name, "root-hub-port-number"))
-            g.usb_port = be32(val);
-        else if (str_eq(name, "route-string"))
-            g.usb_route = be32(val);
-        else if (str_eq(name, "lun"))
-            g.usb_lun = be32(val);
-    } else if (kind == kPcie1 && str_eq(name, "max-link-speed")) {
-        g.pcie1_speed = pcie_link_speed_cell(val, len);
-    } else if (kind == kEth && len == 6u &&
-               (str_eq(name, "local-mac-address") || str_eq(name, "mac-address"))) {
-        /* The firmware patches the board MAC in here on every Pi 5 / CM5 EEPROM, including
-         * releases without the GET_BOARD_MAC_ADDRESS mailbox tag. First one found wins. */
-        if (!g.have_eth_mac) {
-            mem_copy(g.eth_mac, val, sizeof(g.eth_mac));
-            g.have_eth_mac = true;
-        }
-    }
+    if (kind == kChosen && str_eq(name, "bootargs")) parse_bootargs(val, len);
 }
 
 /* Bounds-checked walk of a flattened device tree (devicetree.org spec v17). */
@@ -285,18 +186,6 @@ const char *walk_fdt(const uint8_t *b, uint32_t size) noexcept {
                 kind = kRoot;
             else if (parent == kRoot && str_eq(n, "chosen"))
                 kind = kChosen;
-            else if (parent == kChosen && str_eq(n, "bootloader"))
-                kind = kBootloader;
-            else if (parent == kBootloader && str_eq(n, "usb"))
-                kind = kBootloaderUsb;
-            else if (parent == kChosen && str_eq(n, "power"))
-                kind = kPower;
-            else if (parent == kRoot && str_eq(n, "axi"))
-                kind = kAxi;
-            else if (parent == kAxi && str_eq(n, "pcie@1000110000"))
-                kind = kPcie1;
-            else if (str_eq(n, "ethernet@100000")) /* /axi/pcie@1000120000/rp1/ethernet@100000 */
-                kind = kEth;
             kinds[depth++] = kind;
         } else if (tok == kFdtEndNode) {
             if (depth == 0u) return "unbalanced FDT node end";
@@ -330,14 +219,14 @@ const char *walk_fdt(const uint8_t *b, uint32_t size) noexcept {
 
 } // namespace
 
-/* The FDT lies below the EL2 stub in DRAM that XNU never manages (Stage-1 checks this), so nothing
+/* The FDT lies in DRAM that XNU never manages (the boot stage checks this), so nothing
  * has overwritten it; it is read through an uncached mapping with aligned 32-bit loads. */
 const char *copy_firmware_fdt(uint8_t *&copy, uint32_t &length) noexcept {
     IORegistryEntry *chosen = kpi_IOBSDRegistryEntryForDeviceTree(const_cast<char *>("/chosen"));
     if (!chosen) return "IODeviceTree:/chosen not found";
     OSObject *prop = kpi_IORegistryEntry_copyProperty(chosen, "firmware-fdt");
     kpi_OSObject_release(reinterpret_cast<const OSObject *>(chosen));
-    if (!prop) return "no /chosen firmware-fdt (kernel image packed without Stage-1 FDT handover)";
+    if (!prop) return "no /chosen firmware-fdt ";
     const char *why = nullptr;
     uint64_t pa = 0;
     uint64_t size = 0;
@@ -354,7 +243,7 @@ const char *copy_firmware_fdt(uint8_t *&copy, uint32_t &length) noexcept {
     }
     kpi_OSObject_release(prop);
     if (why) return why;
-    if (pa == 0u) return "the firmware handed over no valid FDT in x0 (Stage-1 left firmware-fdt empty)";
+    if (pa == 0u) return "the boot stage recorded none";
     if (!firmware::range_valid(pa, size)) return "firmware-fdt range is invalid";
 
     const uint64_t page_base = pa & ~(static_cast<uint64_t>(kHostPageSize) - 1u);
@@ -533,17 +422,6 @@ void boot_uuid_thread(void *arg) noexcept {
 
 } // namespace
 
-// PCI matching can precede bootdev::init. Read a bounded copy of the firmware FDT without touching the
-// root selection state.
-unsigned usb_interrupts() noexcept {
-    uint8_t *copy = nullptr;
-    uint32_t size = 0;
-    if (copy_firmware_fdt(copy, size)) return 0;
-    const unsigned mask = rp1::usbInterrupts(firmware::Tree{copy, size});
-    release_firmware_fdt(copy, size);
-    return mask;
-}
-
 void init() noexcept {
     mem_zero(&g, sizeof(g));
     int enabled_arg = 1;
@@ -558,50 +436,16 @@ void init() noexcept {
     if (why) {
         klog("[RAVYN-BOOT] firmware device tree unavailable: %s\n", why);
     }
-    if (auto *pe = kpi_IOService_getPlatform()) {
-        if (g.have_rsts) kpi_IORegistryEntry_setPropU64(pe, "Pi5ResetStatus", g.rsts, 32u);
-        if (g.have_power_reset) kpi_IORegistryEntry_setPropU64(pe, "Pi5PowerReset", g.power_reset, 32u);
-    }
-    klog("[RAVYN-BOOT] last reset: PM_RSTS=0x%x (%s) power_reset=0x%x (%s)\n", g.rsts,
-         g.have_rsts ? "from firmware" : "not given", g.power_reset,
-         g.have_power_reset ? "from firmware" : "not given");
-    if (g.have_boot_mode) {
-        switch (g.boot_mode) {
-        case kBootModeSd:
-            g.transport = Transport::Sd;
-            break;
-        case kBootModeUsbMsd:
-            g.transport = Transport::Usb;
-            break;
-        case kBootModeNvme:
-            g.transport = Transport::Nvme;
-            break;
-        default:
-            g.transport = Transport::Other;
-            break;
-        }
-        klog("[RAVYN-BOOT] firmware booted from %s (boot-mode %u), boot partition %u\n",
-             boot_mode_name(g.boot_mode), g.boot_mode, g.have_partition ? g.partition : 0u);
-    } else if (g.fdt_ok) {
-        klog("[RAVYN-BOOT] firmware device tree has no /chosen/bootloader boot-mode\n");
-    }
-    if (g.have_usb) {
-        klog("[RAVYN-BOOT] firmware USB boot device: usb-version %u, root-hub-port %u, route 0x%x, "
-             "lun %u\n",
-             g.usb_version, g.usb_port, g.usb_route, g.usb_lun);
-    }
     if (g.record_malformed) {
-        klog("[RAVYN-BOOT] cmdline.txt root=PARTUUID= is not a GPT partition GUID; ignored\n");
+        klog("[RAVYN-BOOT] root=PARTUUID= is not a GPT partition GUID; ignored\n");
     }
     if (g.recorded) {
         g.matching_installed = install_root_matching();
-        klog("[RAVYN-BOOT] startup partition recorded on the boot partition: PARTUUID=%s -> %s\n", g.text,
+        klog("[RAVYN-BOOT] startup partition recorded by the firmware: PARTUUID=%s -> %s\n", g.text,
              g.matching_installed ? "root-matching installed (rd= is not used)" : "NOT installed");
         if (!g.matching_installed) g.recorded = false;
     } else {
-        klog("[RAVYN-BOOT] no startup partition recorded (cmdline.txt root=PARTUUID=); using rd= "
-             "with %s disks published first\n",
-             transport_name(g.transport));
+        klog("[RAVYN-BOOT] no startup partition recorded by the firmware; root follows root-matching or rd=\n");
     }
 }
 
@@ -613,20 +457,6 @@ bool has_recorded_root() noexcept {
     return g.recorded;
 }
 
-Transport boot_transport() noexcept {
-    return g.transport;
-}
-
-uint32_t pcie1_link_speed() noexcept {
-    return g.pcie1_speed;
-}
-
-bool ethernet_mac(uint8_t out_mac[6]) noexcept {
-    if (!out_mac || !g.fdt_ok || !g.have_eth_mac) return false;
-    mem_copy(out_mac, g.eth_mac, sizeof(g.eth_mac));
-    return true;
-}
-
 bool entry_is_recorded_root(const uint8_t *e) noexcept {
     return g.recorded && storage::gpt::apfs(e) && bytes_eq(e + 16, g.gpt, 16u);
 }
@@ -636,13 +466,9 @@ bool publish_before_root(Transport transport, bool has_apfs, bool holds_recorded
     if (!g.enabled) return true;
     bool early = false;
     const char *why = nullptr;
-    const bool known =
-        g.transport == Transport::Sd || g.transport == Transport::Usb || g.transport == Transport::Nvme;
     if (g.recorded) {
         if (!holds_recorded_root) {
             why = "does not hold the recorded startup partition";
-        } else if (known && transport != g.transport) {
-            why = "holds a copy of the startup partition but the firmware booted from another transport";
         } else {
             early = true;
             why = "holds the recorded startup partition";
@@ -654,12 +480,9 @@ bool publish_before_root(Transport transport, bool has_apfs, bool holds_recorded
         }
     } else if (!has_apfs) {
         why = "has no Apple APFS partition";
-    } else if (known && transport != g.transport) {
-        why = "is not on the firmware boot transport";
     } else {
         early = true;
-        why = known ? "has an Apple APFS partition on the firmware boot transport"
-                    : "has an Apple APFS partition (boot transport unknown)";
+        why = "has an Apple APFS partition";
     }
     klog("[RAVYN-BOOT] %s disk %s %s -> %s\n", transport_name(transport), who ? who : "", why,
          early ? "startup disk, published now" : "published after root");

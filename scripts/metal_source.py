@@ -1,18 +1,16 @@
-"""Which sources a MalumRock3aMetal.bundle was built from.
+"""Which sources a MalumMetal.bundle was built from.
 
-build-rock3a-metal-bundle.py writes the fingerprint of its inputs into SOURCE.txt next to the bundle's
-CDHASHES.txt; ./rock3a-image installs a bundle only if that matches the checked-out sources. Without it the
-image took whatever bundle lay in build/rock3a-metal, and on 2026-12-25 a fresh image shipped the
-mali45 plug-in (2026-12-22) under sources that build mali77.
+build-metal-bundle.py writes the fingerprint of its inputs into SOURCE.txt next to the bundle's
+CDHASHES.txt; ./system-image installs a bundle only if that matches the checked-out sources.
 """
 import hashlib
 from pathlib import Path
 
 # Everything the bundle and the archives it links (libmfcpu, libmfmali, libmalum_nir, LLVM) come from
 # inside the repository; Mesa and LLVM themselves are pinned by the two build scripts.
-INPUTS = ('malum-metal', 'malum-air2v3d/runtime', 'scripts/build-rock3a-metal-bundle.py',
-          'scripts/build-rock3a-mfcpu.py', 'scripts/build-rock3a-mali-darwin.py',
-          'scripts/build-rock3a-mesa.py', 'scripts/build-rock3a-llvm-darwin.py')
+INPUTS = ('malum-metal', 'scripts/build-metal-bundle.py',
+          'scripts/build-mfcpu.py', 'scripts/build-mali-darwin.py',
+          'scripts/build-mesa.py', 'scripts/build-llvm-darwin.py')
 RECORD = 'SOURCE.txt'
 
 

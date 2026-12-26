@@ -1,5 +1,5 @@
 // Preserve Malum's IOTimeSyncClockManager registration independently of HDMI.
-#include "eth_rp1_macb.hpp"
+#include "eth.hpp"
 #include "link_state.hpp"
 #include "vma2_kpi.hpp"
 
@@ -85,8 +85,8 @@ void register_timesync_ethernet_stub(bool initial_link_up) noexcept {
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     const bool ok =
-        g_eth_ctrl_meta.init("RavynPi5EtherCtrl", &kpi_gMetaClass_IOService, kProvInstanceSize, alloc_null) &&
-        g_eth_if_meta.init("RavynPi5EthernetStub", &kpi_gMetaClass_IOEthernetInterface, kEthInstanceSize,
+        g_eth_ctrl_meta.init("MalumEtherCtrl", &kpi_gMetaClass_IOService, kProvInstanceSize, alloc_null) &&
+        g_eth_if_meta.init("MalumEthernetStub", &kpi_gMetaClass_IOEthernetInterface, kEthInstanceSize,
                            alloc_null);
     if (mod) kpi_OSMetaClass_postModLoad(mod);
     if (!ok) return;
@@ -109,7 +109,7 @@ void register_timesync_ethernet_stub(bool initial_link_up) noexcept {
     kpi_OSMetaClass_instanceConstructed(g_eth_ctrl_meta.as_meta());
     if (!kpi_IOService_init(ctrl, nullptr)) return;
     kpi_IORegistryEntry_setName(ctrl, "ethernet", nullptr);
-    kpi_IORegistryEntry_setPropStr(ctrl, "IOClass", "RavynPi5EtherCtrl");
+    kpi_IORegistryEntry_setPropStr(ctrl, "IOClass", "MalumEtherCtrl");
     if (have_mac) (void)set_mac_property(ctrl, mac);
     kpi_IORegistryEntry_setPropBool(ctrl, "IOBuiltin", true);
     const auto initial = link::registry_link_props(initial_link_up, 1000u);
@@ -155,7 +155,7 @@ void register_timesync_ethernet_stub(bool initial_link_up) noexcept {
     kpi_OSMetaClass_instanceConstructed(g_eth_if_meta.as_meta());
     if (!kpi_IOService_init(eth, nullptr)) return;
     kpi_IORegistryEntry_setName(eth, "en0", nullptr);
-    kpi_IORegistryEntry_setPropStr(eth, "IOClass", "RavynPi5EthernetStub");
+    kpi_IORegistryEntry_setPropStr(eth, "IOClass", "MalumEthernetStub");
     kpi_IORegistryEntry_setPropStr(eth, "BSD Name", "en0");
     kpi_IORegistryEntry_setPropStr(eth, "IOInterfaceNamePrefix", eth_if_getNamePrefix(eth));
     kpi_IORegistryEntry_setPropU64(eth, "IOInterfaceUnit", 0ULL, 32u);

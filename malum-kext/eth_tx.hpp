@@ -1,5 +1,5 @@
 #pragma once
-/* Pure RP1 Cadence GEM TX ring, bounce-pool, page-boundary splitter, and per-reason
+/* Pure Cadence GEM TX ring, bounce-pool, page-boundary splitter, and per-reason
  * submit/reclaim/hardware-error counter logic shared by eth_rp1_macb.cpp and host tests. */
 
 #include <stddef.h>

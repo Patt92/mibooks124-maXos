@@ -1,4 +1,4 @@
-/* Texture swizzle cases shared by tests/mfcs/swz_capture.m (Apple's output) and test_mfcs
+/* Texture swizzle cases shared by tests/graphics/mfcs/swz_capture.m (Apple's output) and test_mfcs
  * test_swizzle (V3D). */
 #ifndef SWZ_CASES_H
 #define SWZ_CASES_H

@@ -1,4 +1,4 @@
-/* Metal device and encoders for the Raspberry Pi 5 VideoCore VII GPU.
+/* Metal device, resources and encoders. plugin/cpu/CpuDevice.m builds the plug-in from this file.
  * WindowServer and applications share the device and resource implementations.
  * Application shaders enter through the AIR compiler.
  */
@@ -1190,7 +1190,7 @@ static int gPresentLogLines = 0;
     } while (0)
 
 /* Query active logical display size (DisplayWidth/DisplayHeight and canvas-width/canvas-height)
- * published by RavynPi5MobileFramebuffer (AppleCLCD2) so live System Settings -> Displays switches
+ * published by MalumMobileFramebuffer (malum-kext/display/framebuffer.cpp) so live System Settings -> Displays switches
  * (1280x720, 1440x900, 1600x900, 1024x768, 800x600, 640x480, HiDPI scaled canvases, ...) are
  * accepted immediately by malum_present_rank() and scaled onto the physical HDMI framebuffer. */
 static mach_port_t gMalumMfbSvc = 0;
@@ -1220,7 +1220,7 @@ static void malum_refresh_display_size(int force) {
     if (!gMalumMfbSvc) {
         if (gMalumMfbTried >= 8) return;
         ++gMalumMfbTried;
-        void *m = IOServiceMatching("RavynPi5MobileFramebuffer");
+        void *m = IOServiceMatching("MalumMobileFramebuffer");
         if (m) gMalumMfbSvc = IOServiceGetMatchingService(0u, m);
         if (!gMalumMfbSvc) {
             m = IOServiceMatching("IOMobileFramebuffer");
@@ -4695,7 +4695,7 @@ static BOOL rv_buf_gpu(MalumV3DBuffer *b, uint32_t *handle, uint32_t *va) {
     if (!b->_contents || !b->_length) return NO;
     rv_mir_lock();
 #ifdef MALUM_HOST_BUFFER_ADOPT
-    /* ROCK 3A (rock3a/cpu/cpu_bo.h): its back end reads host memory in place, so a no-copy buffer needs no
+    /* CPU back end (plugin/cpu/cpu_bo.h): it reads host memory in place, so a no-copy buffer needs no
      * mirror and no copy per pass. Not owned: -dealloc gives the handle back with MALUM_HOST_BUFFER_DISOWN. */
     if (!b->_mirHandle && !b->_boHandle && b->_isNoCopy && !b->_iosurface && gDev.conn) {
         unsigned ah = 0, ava = 0;
@@ -7207,7 +7207,7 @@ fail:
 @end
 
 /* -[MTLBlitCommandEncoder generateMipmapsForTexture:] on the GPU. Level l is made from level
- * l - 1 by kernel pectin_generate_mip (malum-air2v3d/runtime/mfcs_mip.metal: each texel the bilinear
+ * l - 1 by kernel pectin_generate_mip (malum-metal/air/mfcs_mip.metal: each texel the bilinear
  * sample of the level above at its normalised centre, sRGB formats filtered in linear space -
  * bit-exact with what Apple's GPUs compute, tests/graphics/mfcs/mip_capture.m). Its AIR is built in
  * (mfcs_mip_air.h) and mfcs translates it like any application kernel; each level is one
@@ -7221,7 +7221,7 @@ fail:
 #include "mfcs_mip3d_air.h"
 #include "mfcs_fill_buffer_air.h"
 #include "mfcs_copy_bytes_air.h"
-/* The plug-in's built-in kernels (malum-air2v3d/runtime/mfcs_*.metal, AIR built in): translated once
+/* The plug-in's built-in kernels (malum-metal/air/mfcs_*.metal, AIR built in): translated once
  * by mfcs and run through the compute encoder like an application kernel. */
 enum { RV_BUILTIN_MIP = 0, RV_BUILTIN_FILL = 1, RV_BUILTIN_COPY = 2, RV_BUILTIN_MIP3D = 3, RV_BUILTIN_COUNT };
 static const struct {
@@ -7391,7 +7391,7 @@ static void rv_blit_tex_wrote(MalumV3DTexture *t, int host, BOOL done) {
     if (gIsWindowServer && t->_viewOf && t->_viewOf->_contents) rv_cs_mark(t->_viewOf->_contents, 0);
 }
 /* 'rows' rows of 'rowBytes' bytes from src+sOff (sPitch apart) to dst+dOff (dPitch apart) by
- * kernel pectin_copy_bytes (malum-air2v3d/runtime/mfcs_copy_bytes.metal; on Apple's GPU it writes the same
+ * kernel pectin_copy_bytes (malum-metal/air/mfcs_copy_bytes.metal; on Apple's GPU it writes the same
  * bytes as Apple's blits, tests/graphics/mfcs/copy_check.m): each side bound at the word of its first byte,
  * one thread per destination word, dispatches of at most 65535 threadgroups per dimension (the
  * CSD's limit) and 2 GiB of rows. YES if it ran; NO with why, or with the command buffer's error. */
@@ -7506,7 +7506,7 @@ static BOOL rv_blit_copy_rows(MalumV3DCommandBuffer *cb, MalumV3DBuffer *dst, NS
         }
     }
 }
-/* -fillBuffer:range:value: on V3D: kernel pectin_fill_buffer (malum-air2v3d/runtime/mfcs_fill_buffer.metal;
+/* -fillBuffer:range:value: on V3D: kernel pectin_fill_buffer (malum-metal/air/mfcs_fill_buffer.metal;
  * on Apple's GPU it writes the same bytes as Apple's fillBuffer, tests/graphics/mfcs/fill_check.m). The
  * buffer is bound at the word holding the range's first byte; one thread per 4-byte word, the
  * partly covered first and last words written only in the range's bytes. A host-memory buffer
@@ -13612,7 +13612,7 @@ typedef struct {
         gIsWindowServer = 1;
         /* 2z5: one background compile at a time in WindowServer, set before its first pipeline (a
          * compile uses up to three threads: fragment, coordinate and vertex shader, at utility
-         * QoS); the Pi 5 has four cores and WindowServer's frames need theirs. 2z4 compiled on four
+         * QoS); WindowServer's frames need their cores. 2z4 compiled on four
          * threads at once. */
         mfrp_set_compile_threads(1);
     } else {
@@ -14954,7 +14954,7 @@ static void rv_ws_air_make(MalumV3DRenderPipelineState *pso) {
         pso->_rvAirState = -1;
     } else {
         /* 2z5: the AIR is translated on the compile thread, not here (fixed_frag_lph_cpf takes
-         * seconds per specialisation on the Pi; 2z4 did it on WindowServer's thread at pipeline
+         * seconds per specialisation; 2z4 did it on WindowServer's thread at pipeline
          * creation). Pipelines with the same description are one mfrp pipeline. */
         w->d.defer_translation = 1;
         struct mfrp_pipeline *mp = mfrp_pipeline_create(&w->d, err, sizeof(err));

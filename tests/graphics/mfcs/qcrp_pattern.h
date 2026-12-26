@@ -1,5 +1,5 @@
 /* qcrp_pattern.h - contents of the targets and textures of Core Animation's render pipeline
- * replays (tests/mfcs/qcrp_capture.m writes Apple's results for them, test_mfcs test_qc_render
+ * replays (tests/graphics/mfcs/qcrp_capture.m writes Apple's results for them, test_mfcs test_qc_render
  * generates the same inputs). 8-bit formats get every byte value, half and float formats values
  * in [-0.25, 1.75) (extended range, negative included); each texture slot has its own pattern. */
 #ifndef QCRP_PATTERN_H

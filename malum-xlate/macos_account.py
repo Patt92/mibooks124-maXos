@@ -68,7 +68,7 @@ def load_record(path: Path) -> dict:
     rec = plistlib.loads(path.read_bytes())
     check_name(rec["name"][0])
     if rec.get("uid") != [str(UID)] or not re.fullmatch(r"[0-9A-F-]{36}", rec["generateduid"][0]):
-        raise ValueError(f"{path} is not an account record from malum_install.py")
+        raise ValueError(f"{path} is not an account record from macos_account.py")
     return rec
 
 
@@ -120,8 +120,7 @@ def install(data: Path, system: Path, account: Path, kcpassword_file: Path | Non
     _root_file(data / "private/var/db/.AppleSetupDone", b"", 0o644)
 
     # The login window keeps macOS's default list of users (no SHOWFULLNAME: that shows name and password
-    # fields instead). The Pi set it because the user picker crashed SecurityAgent there; the ROCK 3A shows
-    # the picker.
+    # fields instead).
     if kcpassword_file:
         login = data / "Library/Preferences/com.apple.loginwindow.plist"
         prefs = plistlib.loads(login.read_bytes()) if login.exists() else {}

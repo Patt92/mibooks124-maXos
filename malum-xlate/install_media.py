@@ -4,8 +4,8 @@ The release pins (URL, size, archive and manifest SHA-256, decrypted image SHA-2
 Pectin (github.com/Cosmo/pectin, 093ac1c and 639afea) by Cosmo; used with permission.
 
 Runs on a stock macOS Python 3.9. AEA images are decrypted with /usr/bin/aea; the HPKE key unwrap
-uses /usr/bin/openssl for ECDH and AES, so the cryptography package is not needed. The device
-trees and base images also download on Linux, with urllib.
+uses /usr/bin/openssl for ECDH and AES, so the cryptography package is not needed. Downloads also
+work on Linux, with urllib.
 """
 from __future__ import annotations
 
@@ -86,14 +86,6 @@ def check_ipsw(path: Path, release: dict | None = None) -> Path:
     if not verified(path, r["digest"], "IPSW"):
         raise MediaError(f"{path} has the wrong SHA-256. It was left in place; delete it or pick another copy")
     return path
-FIRMWARE_URL = "https://raw.githubusercontent.com/raspberrypi/firmware/65b6a5a78b5b8e9e9f1832ade0bb8749bca72c98/boot/"
-DTBS = {
-    "bcm2712-rpi-5-b.dtb": "5dc2627ac581eb9f82366bc28011e1e70a7da41a63a10ecca908ab2719766945",
-    "bcm2712d0-rpi-5-b.dtb": "5a44e1041339a04a037f4ee60213a586c6105cf23153b20398f880ec7e535d11",
-    "bcm2712-rpi-500.dtb": "8854aa3bd4d56803df588d7164ef9dace390e2e0f7222c40c45a7adc321090fb",
-    "bcm2712-rpi-cm5-cm5io.dtb": "a60798b1cbf0ba8ef206d499f10eacb004b63e9f5f181a64681349dd1e36ce83",
-    "bcm2712-rpi-cm5l-cm5io.dtb": "ff79a7889a5ede71d177e09caa0b5a0665dfc552eed83a3e93fec179f398874c",
-}
 P256_SPKI_PREFIX = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
 OPENSSL = "/usr/bin/openssl" if Path("/usr/bin/openssl").exists() else "openssl"
 CHUNK = 4 << 20
@@ -107,7 +99,7 @@ class MediaError(Exception):
         self.code = code
 
 
-STEP = "media"  # the step name progress events carry; malum_install.py sets it per step
+STEP = "media"  # the step name progress events carry
 
 
 class Meter:
@@ -478,31 +470,6 @@ def extract_images(ipsw: Path, images: Path, release: dict | None = None) -> dic
                       f"the AEA archive was authenticated, recorded {got}{note}", flush=True)
             result[name] = want or got
     return result
-
-
-def fetch_dtbs(directory: Path) -> list:
-    directory.mkdir(parents=True, exist_ok=True)
-    for name, sha in DTBS.items():
-        out, part = directory / name, directory / (name + ".part")
-        if verified(out, "sha256:" + sha, name):
-            continue
-        part.unlink(missing_ok=True)
-        try:
-            fetch(FIRMWARE_URL + name, part, None, name)
-        except MediaError as error:
-            part.unlink(missing_ok=True)
-            raise MediaError(f"could not fetch {name}: {error}") from None
-        if not verified(part, "sha256:" + sha, name):
-            part.unlink(missing_ok=True)
-            raise MediaError(f"{name} from {FIRMWARE_URL} doesn't match its pinned SHA-256")
-        publish(part, out, "sha256:" + sha)
-    return sorted(DTBS)
-
-
-def dtbs_cached(directory: Path) -> bool:
-    return all(_stamp(directory / name).is_file() and (directory / name).is_file() and
-               json.loads(_stamp(directory / name).read_text()) ==
-               _identity(directory / name, "sha256:" + sha) for name, sha in DTBS.items())
 
 
 def stamped(path: Path, digest: str) -> bool:
