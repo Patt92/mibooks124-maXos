@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 import zipfile
 from xml.parsers.expat import ExpatError
 from pathlib import Path
@@ -109,7 +110,7 @@ def validate_settings(cfg: dict) -> None:
         raise ConfigError('Ungültige Zeitzone, z. B. Europe/Berlin')
     if cfg['language'] and not re.fullmatch(r'[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?', cfg['language']):
         raise ConfigError('Ungültige Sprache, z. B. de-DE oder en-US (leer: Englisch, wie macOS ab Werk)')
-    for field in ('ipsw', 'out'):
+    for field in ('ipsw', 'out', 'googlebookos'):
         if not cfg[field].strip():
             raise ConfigError(f'{field}: leerer Pfad')
     out = path_of(cfg['out'])
@@ -317,6 +318,7 @@ def configure(path: Path) -> None:
                                cfg['power']['sleep'])
     cfg['power']['screensaver'] = yn('Bildschirmschoner nach 20 Minuten (Aerial-Video)?',
                                      cfg['power']['screensaver'])
+    cfg['root_partuuid'] = cfg['root_partuuid'] or str(uuid.uuid4()).upper()  # of the macOS partition on the stick
     cfg = merge(defaults(), cfg)
     validate_settings(cfg)
     summary(cfg)
@@ -389,7 +391,7 @@ def check(cfg: dict, bundle: Path | None, boot: Path) -> int:
     if not cfg['graphics']['metal'] and bundle:
         print('Hinweis: Der Image-Schritt wählt vorhandene Bundles unabhängig vom Metal-Schalter aus.')
     if not cfg['root_partuuid']:
-        issues.append('root_partuuid fehlt: GPT-GUID der macOS-Partition.')
+        issues.append('root_partuuid fehlt: ./system-image configure vergibt eine.')
     foreign = sorted(p.name for p in boot.glob('*') if p.name not in ('MALUM.EFI', 'INFO.TXT', 'SHA256SUMS', '.keep'))
     if foreign:
         issues.append(f'images/boot enthält fremde Dateien: {", ".join(foreign)}. Keine wurde entfernt.')

@@ -13,8 +13,10 @@ struct SmemItem {
 
 template <class Mem, class Lock> class Smem {
   public:
-    /* Finds the partition shared by the application cores (host 0) and remote. */
-    bool open(const Mem &mem, uint32_t size, const Lock &lock, uint16_t remote) noexcept {
+    static constexpr uint32_t kGlobal = 0xfffefffeu;
+
+    /* Finds the partition shared by the application cores (host 0) and remote, or with kGlobal the one for all processors. */
+    bool open(const Mem &mem, uint32_t size, const Lock &lock, uint32_t remote) noexcept {
         mem_ = &mem;
         lock_ = &lock;
         part_ = 0u;
@@ -26,7 +28,7 @@ template <class Mem, class Lock> class Smem {
         for (uint32_t i = 0; i < count; ++i) {
             const uint32_t e = table + 32u + i * kTableEntry;
             const uint32_t off = mem.rd32(e), len = mem.rd32(e + 4u), hosts = mem.rd32(e + 12u);
-            if (hosts != (static_cast<uint32_t>(remote) << 16) && hosts != remote) continue;
+            if (hosts != remote && (remote == kGlobal || hosts != remote << 16)) continue;
             if ((off & 7u) || len < kHeader || off >= size || len > size - off) return false;
             if (mem.rd32(off) != kPartMagic || mem.rd32(off + 4u) != hosts || mem.rd32(off + 8u) != len) return false;
             part_ = off;
@@ -35,6 +37,11 @@ template <class Mem, class Lock> class Smem {
             return line_ != 0u && (line_ & (line_ - 1u)) == 0u && line_ <= 4096u;
         }
         return false;
+    }
+
+    /* Whether offset is a word of this partition behind its header. */
+    bool contains(uint32_t offset) const noexcept {
+        return part_ && !(offset & 3u) && offset >= part_ + kHeader && offset < part_ + part_size_;
     }
 
     SmemItem get(uint16_t item) const noexcept {

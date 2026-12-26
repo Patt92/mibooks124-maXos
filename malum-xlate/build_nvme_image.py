@@ -456,9 +456,9 @@ def provision_data(data: Path, ssh_key: str | None, ip: ipaddress.IPv4Interface 
     root_file(disabled_path, plistlib.dumps(disabled))
     # Creates the en0 network service (DHCP) on first boot, as Setup Assistant would; a no-op once it exists
     script = "/usr/sbin/networksetup -detectnewhardware"
-    if hostname:
-        script += "".join(f"; /usr/sbin/scutil --set {key} {hostname}"
-                          for key in ("ComputerName", "LocalHostName", "HostName"))
+    if hostname:  # only while macOS has no name yet, so that a later change stays
+        names = "".join(f"; /usr/sbin/scutil --set {key} {hostname}" for key in ("ComputerName", "LocalHostName", "HostName"))
+        script += f"; /usr/sbin/scutil --get HostName >/dev/null 2>&1 || {{ :{names}; }}"
     if timezone:
         script += f"; /usr/sbin/systemsetup -settimezone {timezone}"
     if ntp_server:

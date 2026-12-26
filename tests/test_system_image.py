@@ -200,9 +200,9 @@ class TestConfig(unittest.TestCase):
 class TestBootArgs(unittest.TestCase):
     def test_display_follows_the_profile(self) -> None:
         cfg = image.defaults()
-        self.assertEqual(image.boot_args(cfg), "malum_mibooks=1 mibooks_gui=1")
+        self.assertEqual(image.boot_args(cfg), f"{image.BOARD.BOOT_ARGS} mibooks_gui=1")
         cfg["graphics"]["display"] = False
-        self.assertEqual(image.boot_args(cfg), "malum_mibooks=1")
+        self.assertEqual(image.boot_args(cfg), image.BOARD.BOOT_ARGS)
 
     def test_extracted_ipsw_data_is_reused_only_for_its_own_release(self) -> None:
         tmp = tempfile.TemporaryDirectory()

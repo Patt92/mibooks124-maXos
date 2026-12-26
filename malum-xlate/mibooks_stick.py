@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-r"""Add macOS to the GooglebookOS stick of the Mi Book S: the APFS and iSC partitions of a raw macOS image go into the
-free space behind the existing partitions, and malum.efi becomes \MALUM.EFI on the stick's ESP.
+r"""Put macOS next to GooglebookOS on a stick for the Mi Book S: the APFS and iSC partitions of a raw macOS image go
+behind the GooglebookOS partitions, and malum.efi becomes \MALUM.EFI on the ESP.
 
-Without --write nothing is changed: the tool identifies the stick and prints the plan. The existing partitions are
+create_image() (./system-image stick) writes a new image file for a stick, with the launcher and the boot menu entry. This
+program adds macOS to a stick that already runs GooglebookOS. Without --write nothing is changed: the tool identifies the stick and prints the plan. The existing partitions are
 neither moved nor written, except for that one file. Order: back up both partition tables, copy and verify the data,
 extend the GPT to the whole stick, copy malum.efi last.
 """
@@ -12,11 +13,13 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import uuid
 from pathlib import Path
 
+import build_efi
 import gpt
 
 ALIGN = 2048  # sectors, 1 MiB
@@ -24,6 +27,18 @@ CHUNK = 8 << 20
 APFS_TYPE = "7C3457EF-0000-11AA-AA11-00306543ECAC"
 ISC_TYPE = "69646961-6700-11AA-AA11-00306543ECAC"
 ESP_LABEL, ESP_INDEX = b"A51ESP     ", 4
+MENU_ID = "--id malum-probe"  # as on the first stick, so that both have the same menu
+# Starts Malum once by itself while /MALUM-ONCE exists; malum.efi removes that file first.
+MENU_ONCE = """
+search --no-floppy --set=malum --file /A51-IMAGE.txt
+if [ -f ($malum)/MALUM-ONCE ]; then set default=malum-probe; set timeout=3; fi
+"""
+MENU_ENTRY = f"""
+menuentry '7. macOS (Malum)' {MENU_ID} {{
+    search --no-floppy --set=root --file /A51-IMAGE.txt
+    chainloader /MALUM-EL2LAUNCH.EFI
+}}
+"""
 
 
 class StickError(Exception):
@@ -101,7 +116,8 @@ def copy(src, dst, src_lba: int, dst_lba: int, count: int, label: str) -> str:
 
 
 def digest_range(f, lba: int, count: int, label: str) -> str:
-    os.posix_fadvise(f.fileno(), lba * gpt.SECTOR, count * gpt.SECTOR, os.POSIX_FADV_DONTNEED)
+    if hasattr(os, "posix_fadvise"):  # read what is on the medium, not the page cache
+        os.posix_fadvise(f.fileno(), lba * gpt.SECTOR, count * gpt.SECTOR, os.POSIX_FADV_DONTNEED)
     digest, left = hashlib.sha256(), count * gpt.SECTOR
     f.seek(lba * gpt.SECTOR)
     done = 0
@@ -116,12 +132,13 @@ def digest_range(f, lba: int, count: int, label: str) -> str:
     return digest.hexdigest()
 
 
-def write_stick(src, dst, source: dict, new: list[dict], sectors: int, disk: str, backup: Path) -> None:
-    dst.seek(0)
-    head = dst.read(34 * gpt.SECTOR)
-    dst.seek((sectors - 33) * gpt.SECTOR)
-    with backup.open("xb") as f:  # never replace an older backup
-        f.write(head + dst.read(33 * gpt.SECTOR))
+def write_stick(src, dst, source: dict, new: list[dict], sectors: int, disk: str, backup: Path | None) -> None:
+    if backup:
+        dst.seek(0)
+        head = dst.read(34 * gpt.SECTOR)
+        dst.seek((sectors - 33) * gpt.SECTOR)
+        with backup.open("xb") as f:  # never replace an older backup
+            f.write(head + dst.read(33 * gpt.SECTOR))
     for key, part in (("apfs", new[-2]), ("isc", new[-1])):
         old, count = source[key], part["last_lba"] - part["first_lba"] + 1
         want = copy(src, dst, old["first_lba"], part["first_lba"], count, f"writing {part['name']}")
@@ -132,7 +149,7 @@ def write_stick(src, dst, source: dict, new: list[dict], sectors: int, disk: str
     os.fsync(dst.fileno())
     if [(p["guid"], p["first_lba"], p["last_lba"]) for p in gpt.partitions(dst)] != [
             (p["guid"], p["first_lba"], p["last_lba"]) for p in new]:
-        raise StickError(f"the new partition table reads back differently; restore it from {backup}")
+        raise StickError(f"the new partition table reads back differently; restore it from {backup or 'a new copy'}")
 
 
 def usb_disk(listing: dict, device: str) -> dict:
@@ -161,13 +178,59 @@ def check_device(device: Path) -> int:
     return int(info["size"]) // gpt.SECTOR
 
 
-def install_efi(device: Path, esp: dict, efi: Path) -> None:
-    image = f"{device}@@{esp['first_lba'] * gpt.SECTOR}"
-    env = {**os.environ, "MTOOLS_SKIP_CHECK": "1"}
-    subprocess.run(["mcopy", "-o", "-i", image, str(efi), "::/MALUM.EFI"], check=True, env=env)
-    back = subprocess.run(["mtype", "-i", image, "::/MALUM.EFI"], check=True, env=env, capture_output=True).stdout
-    if back != efi.read_bytes():
-        raise StickError("MALUM.EFI reads back differently")
+def esp_read(device: Path, esp: dict, name: str) -> bytes:
+    return subprocess.run(["mtype", "-i", f"{device}@@{esp['first_lba'] * gpt.SECTOR}", f"::{name}"], check=True,
+                          env={**os.environ, "MTOOLS_SKIP_CHECK": "1"}, capture_output=True).stdout
+
+
+def esp_write(device: Path, esp: dict, name: str, data: bytes) -> None:
+    subprocess.run(["mcopy", "-o", "-i", f"{device}@@{esp['first_lba'] * gpt.SECTOR}", "-", f"::{name}"], check=True,
+                   env={**os.environ, "MTOOLS_SKIP_CHECK": "1"}, input=data)
+    if esp_read(device, esp, name) != data:
+        raise StickError(f"{name} reads back differently")
+
+
+def with_malum(menu: bytes) -> bytes:
+    """GooglebookOS' grub.cfg with the Malum entry and the one-time start; its default and entries stay."""
+    text, line = menu.decode().rstrip("\n") + "\n", "set default=0\n"
+    if text.count(line) != 1:
+        raise StickError("unknown grub.cfg: no single 'set default=0'")
+    if MENU_ONCE not in text:
+        text = text.replace(line, line + MENU_ONCE)
+    return (text if MENU_ID in text else text + MENU_ENTRY).encode()
+
+
+def create_image(base: Path, image: Path, efi: Path, root_guid: str, out: Path) -> None:
+    """A new image file for a stick: GooglebookOS from base, macOS from image, and menu entry 7."""
+    if root_guid.upper().encode() not in efi.read_bytes():
+        raise StickError(f"{efi.name} was not built for root_partuuid {root_guid}; run ./system-image boot again")
+    part = out.with_name(out.name + ".part")
+    for path in (out, part):
+        if path.exists():
+            raise StickError(f"{path} exists; delete it first")
+    try:
+        with base.open("rb") as f, image.open("rb") as src:
+            source, present = source_partitions(src), gpt.entries(f)
+            identify(f, base.stat().st_size // gpt.SECTOR, present)
+            guids = {"apfs": root_guid, "isc": str(uuid.uuid4())}
+            last = plan(present, source, 1 << 40, guids)[-1]["last_lba"]
+            sectors, disk = -(-(last + 34) // ALIGN) * ALIGN, gpt.disk_guid(f)
+            shutil.copyfile(base, part)
+            os.truncate(part, sectors * gpt.SECTOR)
+            with part.open("r+b") as dst:
+                write_stick(src, dst, source, plan(present, source, sectors, guids), sectors, disk, None)
+        esp = present[ESP_INDEX - 1]
+        launcher = build_efi.patch_launcher(esp_read(part, esp, "/A51/a51-el2launch.efi"))
+        menu = esp_read(part, esp, "/EFI/BOOT/grub.cfg")
+        if MENU_ID.encode() in menu:
+            raise StickError(f"{base.name} already has a Malum menu entry; use the original GooglebookOS image")
+        esp_write(part, esp, "/MALUM-EL2LAUNCH.EFI", launcher)
+        esp_write(part, esp, "/MALUM.EFI", efi.read_bytes())
+        esp_write(part, esp, "/EFI/BOOT/grub.cfg", with_malum(menu))
+        part.rename(out)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
 
 
 def main() -> int:
@@ -201,7 +264,7 @@ def main() -> int:
                 print("plan only, nothing written; add --write to do it")
                 return 0
             write_stick(src, dst, source, new, sectors, disk, args.backup)
-        install_efi(args.device, present[ESP_INDEX - 1], args.efi)
+        esp_write(args.device, present[ESP_INDEX - 1], "/MALUM.EFI", args.efi.read_bytes())
         os.sync()
     except (StickError, ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f"STOP: {exc}", file=sys.stderr)

@@ -14,6 +14,7 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "malum-xlate"))
@@ -348,6 +349,47 @@ class TestStick(unittest.TestCase):
             self.assertEqual(self.dst.read(size), self.src.read(size))
         with self.assertRaisesRegex(stick.StickError, "already has"):
             stick.plan(after, source, 40000, self.GUIDS)
+
+    @unittest.skipUnless(shutil.which("mformat"), "needs mtools")
+    def test_new_stick_image(self) -> None:
+        esp = {**self.old[3], "first_lba": 4096, "last_lba": 4096 + 70000 - 1}
+        old = [*self.old[:3], esp, {**self.old[4], "first_lba": 80000, "last_lba": 80099}]
+        self.disk(self.tmp / "base", 82000, old)
+        fat = f"{self.tmp / 'base'}@@{4096 * 512}"
+        subprocess.run(["mformat", "-F", "-c", "1", "-T", "70000", "-h", "16", "-s", "63", "-v", "A51ESP", "-i", fat, "::"], check=True)
+        subprocess.run(["mmd", "-i", fat, "::/A51", "::/EFI", "::/EFI/BOOT"], check=True)
+        launcher = b"x" + efi.utf16z(efi.OLD_PATH)
+        stick.esp_write(self.tmp / "base", esp, "/A51/a51-el2launch.efi", launcher)
+        stick.esp_write(self.tmp / "base", esp, "/EFI/BOOT/grub.cfg", b"set default=0\nmenuentry '6. Reboot' { reboot }\n")
+        base = (self.tmp / "base").read_bytes()
+        (self.tmp / "malum.efi").write_bytes(b"MZ" + self.GUIDS["apfs"].encode())
+        out = self.tmp / "new.img"
+        make = lambda guid: stick.create_image(self.tmp / "base", self.tmp / "image", self.tmp / "malum.efi", guid, out)  # noqa: E731
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(stick.StickError, "not built for"):
+                make(str(uuid.UUID(int=9)))
+            with self.assertRaisesRegex(ValueError, "SHA-256 differs"):
+                make(self.GUIDS["apfs"])
+            self.assertEqual([p.name for p in self.tmp.glob("new*")], [])  # nothing half-finished stays
+            with mock.patch.object(efi, "LAUNCHER_SHA256", hashlib.sha256(launcher).hexdigest()),                     mock.patch.object(efi.patch_launcher, "__defaults__", (hashlib.sha256(launcher).hexdigest(),)):
+                make(self.GUIDS["apfs"])
+                with self.assertRaisesRegex(stick.StickError, "exists"):
+                    make(self.GUIDS["apfs"])
+        self.assertEqual((self.tmp / "base").read_bytes(), base)
+        with out.open("rb") as f:
+            parts = gpt.entries(f)
+        self.assertEqual(parts[:5], old)
+        self.assertEqual((parts[5]["guid"], parts[5]["type"], parts[6]["type"]), (self.GUIDS["apfs"], stick.APFS_TYPE, stick.ISC_TYPE))
+        self.assertEqual(out.stat().st_size % (1 << 20), 0)
+        self.assertGreaterEqual(out.stat().st_size // 512, parts[6]["last_lba"] + 34)  # room for the second table
+        self.assertIn(efi.utf16z(efi.NEW_PATH), stick.esp_read(out, esp, "/MALUM-EL2LAUNCH.EFI"))
+        self.assertEqual(stick.esp_read(out, esp, "/MALUM.EFI"), (self.tmp / "malum.efi").read_bytes())
+        menu = stick.esp_read(out, esp, "/EFI/BOOT/grub.cfg").decode()
+        self.assertTrue(menu.startswith("set default=0\n") and menu.count("menuentry") == 2 and menu.count("menuentry '7. macOS") == 1)
+        self.assertLess(menu.index("MALUM-ONCE"), menu.index("menuentry"))
+        self.assertEqual(stick.with_malum(menu.encode()).decode(), menu)  # a second time changes nothing
+        with self.assertRaisesRegex(stick.StickError, "grub.cfg"):
+            stick.with_malum(b"menuentry x {}")
 
     def test_refuses_other_disks(self) -> None:
         with self.assertRaisesRegex(stick.StickError, "wrong device"):

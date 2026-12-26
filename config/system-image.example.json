@@ -3,6 +3,7 @@
   "ipsw": "downloads/UniversalMac_27.3.1_26C91_Restore.ipsw",
   "out": "images/mibooks.img",
   "size": "48g",
+  "googlebookos": "downloads/a51.img",
   "root_partuuid": "",
   "extra_cdhashes": "",
   "hostname": "mibooks124",

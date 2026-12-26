@@ -136,6 +136,7 @@ extern "C" int malum_before_find_bsd_root(char *rootName, unsigned int rootNameS
                  s_active ? "SC8180X" : "not an SC8180X, no drivers");
         }
         if (s_active) {
+            klog("[MIBOOKS] modem thread%s\n", sc8180x_modem::start() ? "+" : "-");
             bootdev::init();
             int clock = 1; /* malum_clk=0 keeps the firmware's clocks */
             (void)kpi_PE_parse_boot_argn("malum_clk", &clock, sizeof(clock));
@@ -155,7 +156,7 @@ extern "C" int malum_before_find_bsd_root(char *rootName, unsigned int rootNameS
         if (rootName && rootNameSize) bootdev::publish_boot_uuid(bootdev::root_resolved(rootName));
         usb_stor::root_device_resolved();
         klog("[MIBOOKS] network thread%s\n", eth::register_ethernet() ? "+" : "-");
-        klog("[MIBOOKS] modem thread%s\n", sc8180x_modem::start() ? "+" : "-");
+        sc8180x_modem::publish();
     }
     return status;
 }

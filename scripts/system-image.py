@@ -20,6 +20,7 @@ import hashlib
 import importlib.util
 import os
 import plistlib
+import shutil
 import subprocess as sp
 import sys
 from pathlib import Path
@@ -42,6 +43,7 @@ import boards  # noqa: E402
 import extract_ipsw  # noqa: E402
 import kernel_builds as kb  # noqa: E402
 import macos_account  # noqa: E402
+import mibooks_stick  # noqa: E402
 sys.path.insert(0, str(ROOT / "scripts"))
 import system_config as profiles  # noqa: E402
 import metal_source  # noqa: E402
@@ -214,9 +216,28 @@ def build_image(cfg: dict) -> None:
     if (bundle := metal_bundle()):
         cmd += ["--metal-bundle", bundle]
     run(cmd, sudo=True)
-    # Not for dd: MALUM.EFI looks for root_partuuid, and this image has a partition GUID of its own.
-    print(f"\nImage: {out}\nCopy it to the stick with malum-xlate/mibooks_stick.py --root-guid "
-          f"{cfg['root_partuuid'] or '<root_partuuid>'} (docs/MIBOOKS.md, Building).")
+    print(f"\nmacOS: {out}\nNot for dd yet: ./system-image stick puts it next to GooglebookOS in one image.")
+
+
+def stick_path(cfg: dict) -> Path:
+    out = path_of(cfg["out"])
+    return out.with_name(out.stem + "-stick.img")
+
+
+def build_stick(cfg: dict) -> None:
+    base, macos, efi = path_of(cfg["googlebookos"]), path_of(cfg["out"]), BOOT / "MALUM.EFI"
+    for path, hint in ((base, "the GooglebookOS image (profile: googlebookos)"), (macos, "run ./system-image image on a Mac"),
+                       (efi, "run ./system-image boot")):
+        if not path.is_file():
+            raise SystemExit(f"{path} is missing: {hint}")
+    if not shutil.which("mcopy"):
+        raise SystemExit("mtools is missing (Mac: brew install mtools)")
+    out = stick_path(cfg)
+    try:
+        mibooks_stick.create_image(base, macos, efi, cfg["root_partuuid"], out)
+    except (mibooks_stick.StickError, ValueError, OSError, sp.CalledProcessError) as error:
+        raise SystemExit(f"STOP: {error}") from None
+    print(f"\nStick image, ready for dd: {out} ({out.stat().st_size / 1e9:.1f} GB)")
 
 
 def main() -> int:
@@ -226,8 +247,9 @@ def main() -> int:
     commands.add_parser("configure", help="Profil im Terminal bearbeiten")
     commands.add_parser("check", help="Profil, Werkzeuge und Platz prüfen (kein Build)")
     commands.add_parser("boot", help="images/boot/MALUM.EFI bauen")
-    commands.add_parser("image", help="bestehender Mac-Image-Schritt (siehe bekannte Einschränkungen)")
-    commands.add_parser("all", help="bestehender BOOT- und Image-Ablauf")
+    commands.add_parser("image", help="macOS-Image bauen (nur Mac)")
+    commands.add_parser("stick", help="fertiges Stick-Image bauen: GooglebookOS und macOS")
+    commands.add_parser("all", help="boot, image und stick nacheinander (nur Mac)")
     args = ap.parse_args()
     try:
         if args.command == "configure":
@@ -246,9 +268,12 @@ def main() -> int:
         build_boot(cfg)
     elif args.command == "image":
         build_image(cfg)
+    elif args.command == "stick":
+        build_stick(cfg)
     else:
         build_boot(cfg)
         build_image(cfg)
+        build_stick(cfg)
     return 0
 
 

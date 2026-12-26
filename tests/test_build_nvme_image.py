@@ -55,8 +55,8 @@ class TestProvisionDataHost(unittest.TestCase):
             [
                 "/bin/sh",
                 "-c",
-                "/usr/sbin/networksetup -detectnewhardware; /usr/sbin/scutil --set ComputerName malum; "
-                "/usr/sbin/scutil --set LocalHostName malum; /usr/sbin/scutil --set HostName malum; "
+                "/usr/sbin/networksetup -detectnewhardware; /usr/sbin/scutil --get HostName >/dev/null 2>&1 || { :; /usr/sbin/scutil --set ComputerName malum; "
+                "/usr/sbin/scutil --set LocalHostName malum; /usr/sbin/scutil --set HostName malum; }; "
                 "/usr/sbin/systemsetup -settimezone America/Chicago; "
                 "/usr/sbin/systemsetup -setnetworktimeserver time.apple.com; "
                 "/usr/sbin/systemsetup -setusingnetworktime on",
@@ -152,8 +152,8 @@ class TestProvisionData(unittest.TestCase):
         self.assertTrue(daemon["RunAtLoad"])
         netsetup = plistlib.loads((self.data / "Library/LaunchDaemons/local.malum.netsetup.plist").read_bytes())
         self.assertEqual(netsetup["ProgramArguments"], ["/bin/sh", "-c",
-                         "/usr/sbin/networksetup -detectnewhardware; /usr/sbin/scutil --set ComputerName malum; "
-                         "/usr/sbin/scutil --set LocalHostName malum; /usr/sbin/scutil --set HostName malum; "
+                         "/usr/sbin/networksetup -detectnewhardware; /usr/sbin/scutil --get HostName >/dev/null 2>&1 || { :; /usr/sbin/scutil --set ComputerName malum; "
+                         "/usr/sbin/scutil --set LocalHostName malum; /usr/sbin/scutil --set HostName malum; }; "
                          "/usr/sbin/systemsetup -settimezone America/Chicago"])
 
     def test_keeps_existing_overrides_and_skips_optional_parts(self) -> None:

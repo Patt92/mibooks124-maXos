@@ -130,17 +130,9 @@ setting GICR_IGROUPR0 back through the gdb stub revives it. On hardware with DS 
 
 ### Building kernel and macOS image
 
-Everything reads config/system-image.json (another profile: ./system-image --config FILE ...). It is not in Git because it may hold a
-password; copy it to the Mac by hand, or start there from config/system-image.example.json. There is no dtb setting on this device.
-
-1. ./system-image check names what is missing.
-2. ./system-image boot (Linux or Mac) writes images/boot/MALUM.EFI for the partition in root_partuuid.
-3. ./system-image image (Apple silicon Mac only) writes the file in "out" and stops if it exists. It takes account, hostname, language, SSH
-   and services from the profile. For this device the step has only been checked for its options, not run on a Mac.
-4. mibooks_stick.py copies macOS onto the stick; --root-guid must be the profile's root_partuuid. Do not write the image with dd: its
-   partition has a GUID of its own, which MALUM.EFI does not look for, and it has no launcher.
-
-To update only the kernel, step 2 and a new \MALUM.EFI on the stick are enough.
+Step by step: [INSTALL.md](../INSTALL.md). Everything reads config/system-image.json, which is not in Git because it may hold a password.
+./system-image stick combines the GooglebookOS image, the macOS image and MALUM.EFI into one file for dd. The macOS image alone does not boot:
+its partition has a GUID of its own, which MALUM.EFI does not look for, and it has no launcher.
 
 ### macOS on the stick
 
@@ -458,17 +450,26 @@ measured before XNU mounts the stick. Under macOS, random places: 64 MB/s at 16 
 The Wi-Fi firmware runs on the modem processor. a51-qebspil.efi starts that processor before either system, for GRUB entry 7 as well,
 because both use the same launcher (\qebspil.log on the ESP). Linux only attaches ("attached to EFI-started PAS 4").
 
-Steps, each needs the one before:
+On 2026-12-26 the firmware reported ready under macOS (WLAN.HL.3.2.0.c8-00423, chip 0x30224, as under Linux). What it took:
 
-1. Shared memory, GLINK and QRTR (malum-kext/qcom/, mibooks/modem_sc8180x.cpp): lists the modem's services in dmesg as [MODEM].
-   Host-tested against a simulated modem; not yet run on the device.
-2. The services the modem expects from this side: file server (tqftpserv, delivers wlanmdsp.mbn), storage (rmtfs), and
-   the list of protection domains (pd-mapper; wlan_pd is in modemuw.jsn). GooglebookOS runs all three.
-3. WLFW over QMI (service 69): hands over memory and board data, starts the firmware.
-4. Copy engine rings at 0x18800000 with SMMU stream 0x640, then HTC, WMI and HTT (reference: Linux ath10k_snoc).
-5. Scan, WPA2 and an interface towards macOS.
+- Contact within about a minute. The modem starts at ExitBootServices and gave up at 74 s of the system counter when nobody answered; the driver now
+  attaches before the USB controllers start.
+- The state words (SMP2P) in both directions. Without ours the modem opens no channel.
+- Remote storage at once, with empty partitions as in GooglebookOS, and the service locator. Both are in the driver (malum-kext/qcom/qmi.hpp).
+- The file server for wlanmdsp.mbn (4.3 MB in 1.8 s) and the WLFW exchange, in malum-wlan/malum-modemd.pl.
+
+Reading the partitions of other processors in shared memory seems to reset the chip: it restarted by itself during a dump of all 2 MiB.
+
+Still missing: copy engine rings at 0x18800000 with SMMU stream 0x640, then HTC, WMI and HTT (reference: Linux ath10k_snoc), then scan, WPA2 and an
+interface towards macOS.
 
 The firmware files stay outside Git: build/wlan-firmware/, copied from the device's own GooglebookOS.
+
+### Starting Malum once by itself
+
+GRUB starts entry 7 while \MALUM-ONCE exists on the ESP; malum.efi removes the file before anything else. GooglebookOS stays the default. Tested in QEMU
+with the stick's own GRUB on a FAT image, and on the device on 2026-12-26. The menu before the change is grub.cfg.before-once. A panic returns to the menu after three
+minutes, and a kernel whose scheduler stands still for five minutes is reset by EL2 (not yet seen on the device).
 
 ## Phases
 

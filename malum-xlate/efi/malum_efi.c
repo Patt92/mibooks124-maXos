@@ -135,6 +135,16 @@ static void write_reports(void) {
     report_reset_log(log);
 }
 
+/* GRUB starts Malum by itself while this file exists (malum-xlate/mibooks_stick.py). Removed first, so it counts once even if
+ * this start fails. */
+static void forget_once(void) {
+    efi_file *root = report_volume(g_st->boot), *file = 0;
+    if (!root) return;
+    if (!EFI_IS_ERROR(root->open(root, &file, L"MALUM-ONCE", EFI_FILE_READ | EFI_FILE_WRITE, 0)))
+        print(EFI_IS_ERROR(file->remove(file)) ? L"MALUM-ONCE could not be removed\r\n" : L"started once, next time the default\r\n");
+    root->close(root);
+}
+
 efi_status efi_main(efi_handle image, efi_system_table *st) {
     static const efi_guid loaded_guid = {
         0x5b1b31a1, 0x9562, 0x11d2, {0x8e, 0x3f, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
@@ -146,6 +156,7 @@ efi_status efi_main(efi_handle image, efi_system_table *st) {
 
     g_st = st;
     print(L"\r\nMalum EFI entry, Mi Book S 12.4\r\n");
+    forget_once();
     print_hex(L"CurrentEL  ", (READ_REG("CurrentEL") >> 2) & 3);
     print_hex(L"MIDR       ", READ_REG("midr_el1"));
     print_hex(L"MPIDR      ", READ_REG("mpidr_el1"));

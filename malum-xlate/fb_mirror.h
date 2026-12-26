@@ -114,6 +114,17 @@ static volatile uint32_t *drawn_at(volatile uint32_t *drawn, uint64_t width, uin
 }
 _Static_assert(BOARD_SHADOW_SIZE / 64 + BOARD_SHADOW_MAX_ROWS * 4 <= BOARD_DRAWN_SIZE, "hash area too small");
 
+static inline uint64_t psci_smc4(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3);
+
+/* XNU's scheduler has not run for five minutes: back to the boot menu, so that nobody has to be at the device. */
+static void board_check_beat(uint64_t started) {
+    const uint64_t last = g_xnu_beat > started ? g_xnu_beat : started;
+    if (board_ticks() - last < 300 * BOARD_CNTFRQ_HZ) return;
+    static const char text[] = "XNU stands still, reset\n";
+    board_log_text(text, sizeof(text) - 1);
+    psci_smc4(0x84000009ULL, 0, 0, 0);
+}
+
 /* Runs on BOARD_MIRROR_CPU until board_take_panel(). malum.efi checked the sizes. */
 static void fb_mirror(void) {
     /* Redraw only changed pieces of 16 pixels, a few times per second. Every access here is a single uncached word, so a
@@ -122,10 +133,12 @@ static void fb_mirror(void) {
     const volatile struct board_bootinfo *b = board_info();
     const uint64_t shadow = b->shadow, w = b->shadow_width, h = b->shadow_height, scale = b->scale;
     const uint64_t fb = b->fb, stride = b->stride, panel_w = b->width;
+    const uint64_t started = board_ticks();
     int first = 1;
     g_mirror_active = 1;
     while (!g_mirror_stop) {
         const uint64_t start = board_ticks();
+        board_check_beat(started);
         if (g_mirror_hide) { /* XNU's display driver owns the panel */
             __asm__ volatile("dsb sy");
             g_mirror_hidden = 1;
