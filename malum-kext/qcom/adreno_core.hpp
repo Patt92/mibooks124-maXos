@@ -3,7 +3,7 @@
  * values: Linux v6.12 drivers/gpu/drm/msm/adreno (a6xx_gmu.c, a6xx_hfi.c, a6xx_gpu.c), gpucc-sm8150.c, and the registers of this device while Linux
  * ran the GPU (2026-12-26). First tried step by step with malum-kext/tools/adreno/gpu-bringup.pl.
  *
- * Not locked: the caller serializes everything. The GPU is not coherent with the CPU's caches; the driver's own memory is not cached. */
+ * Not locked: the caller serializes everything. The driver's own memory is not cached. */
 
 #include "malum_platform.hpp"
 #include "qcom/adreno_packets.hpp"

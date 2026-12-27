@@ -273,6 +273,7 @@ void kpi_nanoseconds_to_absolutetime(uint64_t nanoseconds, uint64_t *result);
 int kpi_processor_info(void *processor, int flavor, void *host, int *info, uint32_t *count);
 void *kpi_cpu_to_processor(int cpu);
 int kpi_ml_get_cpu_count(void);
+void kpi_sched_perfcontrol_update_recommended_cores(uint32_t cores);
 extern int kpi_hz;
 int kpi_IOFindBSDRoot(char *rootName, unsigned int rootNameSize, uint32_t *rootDev, uint32_t *flags);
 int kpi_OSKextLoadKextWithIdentifier(const char *kext_id);

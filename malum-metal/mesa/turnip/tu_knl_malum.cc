@@ -2,8 +2,9 @@
  * selectors). Copied into Mesa's src/freedreno/vulkan by scripts/build-turnip.py. Structure after Mesa's tu_knl_kgsl.cc (MIT, Google).
  *
  * The kernel runs a submission to its end before it returns, so a fence is reached as soon as it has a number, and a semaphore or fence of Vulkan is a
- * flag in this process. The GPU does not see the CPU's caches: memory of the coherent type is mapped uncached, memory of the cached type is
- * the process' own and flushed by Turnip (tu_bo_sync_cache), and memory of the caller (VkImportMemoryHostPointerInfoEXT) is flushed by the caller. */
+ * flag in this process. Memory of the coherent type is mapped uncached. Memory of the cached type is the process' own and flushed by Turnip
+ * (tu_bo_sync_cache). Memory of the caller (VkImportMemoryHostPointerInfoEXT) is flushed by the caller unless tu_malum_coherent says that the GPU looks
+ * into the CPU's caches. */
 
 #include <IOKit/IOKitLib.h>
 #include <pthread.h>
@@ -42,6 +43,8 @@ static pthread_cond_t sync_changed = PTHREAD_COND_INITIALIZER;
 /* Where a failure is told besides Vulkan's own channels; set by the program that links this driver. */
 extern "C" void (*tu_malum_report)(const char *message);
 void (*tu_malum_report)(const char *message);
+extern "C" bool tu_malum_coherent;
+bool tu_malum_coherent; /* the GPU looks into the CPU's caches for memory given to it; set when the device is opened */
 
 /* What lies where in the GPU's address space, to name the memory of a refused access. */
 static struct {
@@ -239,7 +242,8 @@ malum_bo_init(struct tu_device *dev, struct vk_object_base *base, struct tu_bo *
          return result;
       }
       /* The kernel's zeroes may still be in the CPU's caches. */
-      util_flush_inval_range(host, size);
+      if (!tu_malum_coherent)
+         util_flush_inval_range(host, size);
       note_area(handle, iova, size, writable, name);
       *out_bo = malum_new_bo(dev, base, handle, iova, host, size, TU_MALUM_PROCESS, name);
       return VK_SUCCESS;
@@ -518,6 +522,7 @@ tu_knl_malum_load(struct tu_instance *instance)
    uint32_t count = 6;
    if (!open || IOConnectCallScalarMethod(malum_gpu, SEL_STATE, NULL, 0, state, &count) != KERN_SUCCESS || !state[0])
       return VK_ERROR_INCOMPATIBLE_DRIVER;
+   tu_malum_coherent = state[0] & 2;
 
    struct tu_physical_device *device = static_cast<struct tu_physical_device *>(
       vk_zalloc(&instance->vk.alloc, sizeof(*device), 8, VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE));

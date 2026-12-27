@@ -73,6 +73,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     # Per-CPU idle accounting (PROCESSOR_CPU_LOAD_INFO) for CPU DVFS governor
     ("kpi_processor_info", "_processor_info"),
     ("kpi_cpu_to_processor", "_cpu_to_processor"),
+    ("kpi_sched_perfcontrol_update_recommended_cores", "_sched_perfcontrol_update_recommended_cores"),
     ("kpi_ml_get_cpu_count", "_ml_get_cpu_count"),
     ("kpi_hz", "_hz"),
     ("kpi_IOFindBSDRoot", "_IOFindBSDRoot"),

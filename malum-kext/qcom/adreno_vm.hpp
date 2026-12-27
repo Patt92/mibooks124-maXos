@@ -15,8 +15,10 @@ inline constexpr uint64_t kKernelBase = 0x100000000ULL;
 inline constexpr uint64_t kWindow = 0x200000000ULL, kWindowSize = 0x80000000ULL;
 inline constexpr uint32_t kWindowPages = static_cast<uint32_t>(kWindowSize / kPage);
 
-/* Entry bits: valid page, unprivileged access, read-only, outer shareable, accessed, not global. Attribute 0 is memory that is not cached. */
-inline constexpr uint64_t kTable = 3u, kLeaf = 3u | 1u << 6 | 2u << 8 | 1u << 10 | 1u << 11, kReadOnly = 1u << 7, kAddress = 0x0000fffffffff000ULL;
+/* Entry bits: valid page, unprivileged access, read-only, accessed, not global. Attribute 0 is memory that is not cached, outer shareable. Attribute 1,
+ * inner shareable, is cached memory: the GPU's accesses then look into the CPU's caches (Linux v6.18 a6xx_catalog.c, ADRENO_QUIRK_HAS_CACHED_COHERENT
+ * for chip 6.8.0.1, and io-pgtable-arm.c for IOMMU_CACHE). */
+inline constexpr uint64_t kTable = 3u, kLeaf = 3u | 1u << 6 | 1u << 10 | 1u << 11, kUncached = 2u << 8, kCoherent = 1u << 2 | 3u << 8, kReadOnly = 1u << 7, kAddress = 0x0000fffffffff000ULL;
 
 template <class Pages> class Space {
   public:
@@ -72,10 +74,10 @@ template <class Pages> class Space {
         return true;
     }
 
-    bool map(uint64_t at, uint64_t phys, bool writable) noexcept {
+    bool map(uint64_t at, uint64_t phys, bool writable, bool coherent = false) noexcept {
         volatile uint64_t *entry = leaf(at, true);
         if (!entry || (phys & ~kAddress)) return false;
-        *entry = phys | kLeaf | (writable ? 0u : kReadOnly);
+        *entry = phys | kLeaf | (coherent ? kCoherent : kUncached) | (writable ? 0u : kReadOnly);
         return true;
     }
     void unmap(uint64_t at) noexcept {

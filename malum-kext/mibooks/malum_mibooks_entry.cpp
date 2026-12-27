@@ -5,6 +5,7 @@
 #include "audio_sc8180x.hpp"
 #include "bluetooth_sc8180x.hpp"
 #include "boot_device.hpp"
+#include "core_choice.hpp"
 #include "cpufreq_sc8180x.hpp"
 #include "eth.hpp"
 #include "modem_sc8180x.hpp"
@@ -120,6 +121,62 @@ void heat_thread(void *) {
         kpi_IOSleep(1000u);
     }
 }
+
+
+/* Makes XNU prefer the fast cores (core_choice.hpp). A thread that stays misplaced for three samples is moved: the slow cores are
+ * taken out of use for a millisecond, which sends their threads through the choice again. */
+void core_thread(void *) {
+    using namespace ravyn;
+    using namespace ravyn::core_choice;
+    constexpr uint32_t kSampleMs = 10u, kReportMs = 300000u;
+    const int found = kpi_ml_get_cpu_count();
+    const unsigned count = found > 0 ? static_cast<unsigned>(found) : 0u;
+    const uint32_t fast = fast_cores(count), all = fast != 0u ? all_cores(count) : 0u, slow = all & ~fast;
+    const auto field = [](const void *object, uint32_t offset) {
+        return reinterpret_cast<uint64_t>(object) + offset;
+    };
+    const auto map = [&field](const void *set, uint32_t offset) {
+        return static_cast<uint32_t>(__atomic_load_n(reinterpret_cast<const uint64_t *>(field(set, offset)), __ATOMIC_RELAXED));
+    };
+    const void *cores[kMaxCores] = {};
+    void *set = nullptr;
+    for (unsigned i = 0; fast != 0u && i < count; ++i) {
+        cores[i] = kpi_cpu_to_processor(static_cast<int>(i));
+        void *const its_set = cores[i] ? *reinterpret_cast<void *const *>(field(cores[i], kProcessorSet)) : nullptr;
+        if (its_set == nullptr || (set != nullptr && its_set != set)) {
+            klog("[MIBOOKS-CORES] core %u is in no or another processor set, choice unchanged\n", i);
+            kpi_IOExitThread();
+        }
+        set = its_set;
+    }
+    for (unsigned tries = 0; set != nullptr && map(set, kRecommended) != all; ++tries) {
+        if (tries == 300u) set = nullptr;
+        else kpi_IOSleep(100u);
+    }
+    if (set == nullptr) {
+        klog("[MIBOOKS-CORES] %u cores, not all in use, choice unchanged\n", count);
+        kpi_IOExitThread();
+    }
+    __atomic_store_n(reinterpret_cast<uint64_t *>(field(set, kPreferred)), static_cast<uint64_t>(fast), __ATOMIC_RELAXED);
+    __atomic_store_n(reinterpret_cast<uint64_t *>(field(set, kAvoided)), static_cast<uint64_t>(slow), __ATOMIC_RELAXED);
+    klog("[MIBOOKS-CORES] prefers cores 0x%x over 0x%x\n", fast, slow);
+    uint32_t in_a_row = 0u, moves = 0u;
+    for (uint32_t ms = kSampleMs;; ms += kSampleMs) {
+        kpi_IOSleep(kSampleMs);
+        Sample s{map(set, kIdle), map(set, kRunning), {}};
+        for (unsigned i = 0; i < count; ++i)
+            s.priority[i] = __atomic_load_n(reinterpret_cast<const int32_t *>(field(cores[i], kProcessorPriority)), __ATOMIC_RELAXED);
+        in_a_row = misplaced(s, fast, slow) ? in_a_row + 1u : 0u;
+        if (in_a_row == 3u) {
+            kpi_sched_perfcontrol_update_recommended_cores(fast);
+            kpi_IOSleep(1u);
+            kpi_sched_perfcontrol_update_recommended_cores(all);
+            in_a_row = 0u;
+            ++moves;
+        }
+        if (ms % kReportMs == 0u) klog("[MIBOOKS-CORES] moved threads to fast cores %u times\n", moves);
+    }
+}
 } // namespace
 
 extern "C" int malum_before_find_bsd_root(char *rootName, unsigned int rootNameSize, uint32_t *rootDev,
@@ -151,6 +208,9 @@ extern "C" int malum_before_find_bsd_root(char *rootName, unsigned int rootNameS
                 raise_clocks();
                 (void)kpi_IOCreateThread(heat_thread, nullptr);
             }
+            int choice = 1; /* malum_cores=0 leaves XNU to treat all cores as equal */
+            (void)kpi_PE_parse_boot_argn("malum_cores", &choice, sizeof(choice));
+            if (choice != 0) (void)kpi_IOCreateThread(core_thread, nullptr);
             // The root disk is on USB here, so the controllers start before IOFindBSDRoot.
             klog("[MIBOOKS] usb%s\n", xhci::register_usb() ? "+" : "-");
             int gui = 0;

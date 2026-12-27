@@ -26,10 +26,11 @@ FB_WIDTH, FB_HEIGHT, FB_STRIDE = 1280, 800, 1280 * 4
 CPU_FLAGS = ("-mcpu=cortex-a55",)  # runs on both core types
 CPU_COUNT = 8
 # XNU's core numbers. It takes all cores for equal and prefers low numbers, so the fast ones (4-6) come first; malum_el2 starts
-# it on core 4 (BOARD_BOOT_CPU). Core 7 stays in EL2 for the console (fb_mirror.h).
-CPU_ORDER = (4, 5, 6, 0, 1, 2, 3, 7)
-XNU_CORES = 7
+# it on core 4 (BOARD_BOOT_CPU). Core 7 draws the boot console in EL2 until XNU starts it (fb_mirror.h).
+CPU_ORDER = (4, 5, 6, 7, 0, 1, 2, 3)
+XNU_CORES = 8
 CPU_MAX_HZ = 2_995_200_000
+WATCHDOG_PA = 0x17C1_0000  # live.dts watchdog@17c10000; started and fed in EL2 (fb_mirror.h)
 TIMEBASE_HZ = 19_200_000
 
 VTIMER_INTID = 16 + 3  # live.dts timer: secure 17, non-secure 18, virtual 19, hypervisor 16; not the 27 of Arm's assignment

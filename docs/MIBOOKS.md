@@ -8,7 +8,7 @@ build is 27.3.1 (26C91). See [Build and flash](../INSTALL.md) for the complete i
 
 | Subsystem | Observed on the tablet | Limits |
 |---|---|---|
-| CPU and memory | XNU runs on seven cores and reports 7.39 GiB of RAM. | One core stays in EL2. XNU treats the two CPU clusters as one performance level. |
+| CPU and memory | XNU runs on all eight cores and reports 7.39 GiB of RAM. | XNU counts the two CPU clusters as one performance level; the driver makes it prefer the fast cores. |
 | Storage | macOS mounts its APFS root from USB, including through a USB 3 hub. | The deployment target is external USB storage. Keep backups. Until 2026-12-27 the driver did not report the stick's write cache; a restart then lost writes and damaged a volume. |
 | Display | The login window and desktop run on the internal panel. | 2560 × 1600 pixels, shown as 1280 × 800 at scale 2. A system that has saved the earlier mode needs Scale 2 in /Library/Preferences/com.apple.windowserver.displays.plist. Metal render passes and compute functions run on the Adreno 680 (experimental, see below). |
 | Keyboard and touchpad | Keyboard input, pointer movement, click and right-click work. | The touchpad presents as a mouse. Scroll behavior still needs device validation. |
@@ -45,8 +45,10 @@ a way to restore it from another system.
   enabled. The EFI handoff prepares the execution state expected by Malum. XNU memory starts at
   `0xa0000000`. The range `[0xffa74000, 0x100200000)` stays reserved for firmware and scratch
   pages. EFI checks the memory map at boot.
-- **SMP and interrupts.** Physical cores 4–6 precede 0–3 in XNU's CPU order. Core 7 mirrors the
-  console. The board uses GICv3, a 19.2 MHz timer and virtual timer interrupt 19. The
+- **SMP and interrupts.** Physical cores 4–7 (fast) precede 0–3 in XNU's CPU order. Core 7 draws
+  the boot console until XNU starts it. From then on the chip's watchdog restarts the tablet when XNU's
+  scheduler stands still for 31 seconds. [core_choice.hpp](../malum-kext/mibooks/core_choice.hpp) makes XNU
+  prefer the fast cores; the boot argument `malum_cores=0` turns that off. The board uses GICv3, a 19.2 MHz timer and virtual timer interrupt 19. The
   [EL1 patcher](../malum-xlate/inject_el1_shim.py) repeats broadcast TLB invalidations with an
   intervening barrier for Kryo erratum 1286807.
 - **USB.** The [board drivers](../malum-kext/mibooks/) use the Type-C and keyboard DWC3 controllers

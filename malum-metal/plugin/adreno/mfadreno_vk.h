@@ -93,6 +93,7 @@ void mfadreno_cache_store(const uint8_t key[MFADRENO_KEY_BYTES], const struct mf
 /* Memory (mfadreno_mem.c); the caller holds mfadreno_lock. */
 void mfadreno_lock(void);
 void mfadreno_unlock(void);
+/* Before the GPU reads and after it has written; costs nothing where the GPU looks into the CPU's caches. */
 void mfadreno_cache_flush(const void *p, size_t bytes);
 struct mfadreno_import {
     VkBuffer buffer;       /* over all of the object */

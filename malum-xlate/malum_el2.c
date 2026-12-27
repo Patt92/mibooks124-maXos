@@ -1,7 +1,7 @@
 /* malum_el2.c — EL2 stage for macOS vma2 kernels on GICv3 boards.
  *
  * HCR_EL2.VM stays 0: no stage 2, XNU owns its 16 KiB tables. EL2 starts the cores through the firmware's PSCI, answers the
- * hypervisor calls XNU makes, and keeps one core for the framebuffer console (fb_mirror.h). Board facts: board.h. */
+ * hypervisor calls XNU makes, and lets one core draw the boot console until XNU wants it (fb_mirror.h). Board facts: board.h. */
 #include <stdint.h>
 
 /* GICv3 routes SGIs and finds redistributors by affinity, so XNU sees the real core number (VMPIDR = cpu << shift) and the Apple
@@ -274,7 +274,7 @@ void el2_handle_sync(TrapFrame *tf) {
                 el2_flush_xnu_smp_handoff();
                 uint64_t psci_mpidr = target << BOARD_AFF_SHIFT; /* Aff1 = core */
                 uint64_t rc = 0;
-                if (target != 0) /* core 0 is on already and waits in el2_secondary_main */
+                if (target != 0 && !(target == BOARD_MIRROR_CPU && g_mirror_active)) /* these are on already, in el2_secondary_main */
                     rc = psci_smc4(0xc4000003ULL, psci_mpidr, (uint64_t)(uintptr_t)el2_secondary_trampoline, target);
                 uart_puts("[EL2 SMP] smc PSCI_CPU_ON rc="); uart_hex(rc); uart_puts("\n");
                 __asm__ volatile("sev" ::: "memory");
@@ -297,6 +297,7 @@ void el2_handle_sync(TrapFrame *tf) {
             tf->x[0] = 0ULL;
         } else if (fid == BOARD_HVC_BEAT) {
             g_xnu_beat = board_ticks();
+            board_watchdog_beat();
             tf->x[0] = 0ULL;
             tf->x[1] = g_sync_traps; /* read by the kext's speed report */
         } else if (fid == BOARD_HVC_TRAPS) {
@@ -343,6 +344,7 @@ void el2_handle_sync(TrapFrame *tf) {
              * must actually reach firmware. On success neither call returns. */
             uart_puts(fid == 0x84000008ULL ? "[EL2] PSCI SYSTEM_OFF\n" : "[EL2] PSCI SYSTEM_RESET\n");
             if (board_show_panic()) fid = 0x84000009ULL; /* back to the boot menu */
+            board_watchdog_stop();
             uart_flush();
             uint64_t rc = psci_smc4(fid, 0ULL, 0ULL, 0ULL);
             uart_puts("[EL2] PSCI rc=");
@@ -391,8 +393,8 @@ extern void enter_el1_kernel(uint64_t entry_pa, uint64_t x0_arg);
 void el2_secondary_main(uint64_t cpu_id) {
     if (cpu_id >= MAX_CPUS) { for (;;) __asm__ volatile("wfe"); }
     if (cpu_id == BOARD_MIRROR_CPU && board_info()->shadow) {
-        fb_mirror();
-        for (;;) __asm__ volatile("wfe");
+        fb_mirror(&g_cpu_entry[cpu_id]);
+        while (g_mirror_stop) __asm__ volatile("wfe");
     }
     while (g_cpu_entry[cpu_id] == 0) {
         __asm__ volatile("wfe" ::: "memory");

@@ -119,6 +119,20 @@ int main(int argc, char **argv) {
     show("own memory", &r);
     printf("%d submissions: %.0f us on average, %.0f us at most\n", rounds, sum / rounds, worst);
 
+    /* imported memory without a flush on either side, with the old value in the CPU's cache */
+    if (before[0] & 2) {
+        volatile uint32_t *seen = data.host;
+        for (uint32_t i = 0; i < 2000 && !failures; ++i) {
+            const uint32_t word = i * 1237u % (uint32_t)(data.bytes / 4);
+            seen[word] = ~i;
+            const uint32_t *end = write_word(code.host, data.at + word * 4u, i);
+            end = write_word((uint32_t *)end, data.at + (word ^ 1u) * 4u, i + 7u);
+            __asm__ volatile("dsb sy" ::: "memory");
+            CHECK(run(a, code.at, (uint32_t)(end - code.host), &r) == KERN_SUCCESS && r.done && seen[word] == i && seen[word ^ 1u] == i + 7u);
+        }
+        puts(failures ? "coherent: no" : "coherent: 2000 submissions without a flush");
+    }
+
     /* memory the CPU writes past its caches: no flush on either side */
     const uint64_t want[2] = {1u << 20, 1};
     uint64_t made[4] = {0};

@@ -63,7 +63,9 @@ IDLE_DAEMONS = ("com.apple.icloud.searchpartyd", "com.apple.mobileactivationd", 
 # Only what cannot work here or serves no app. The lists were longer for a board with 3.7 GiB; agents of Calendar, Reminders, Messages,
 # Photos, Shortcuts, iCloud, sharing, Spotlight and the desktop picture (com.apple.wallpaper.agent) belong to macOS's own apps and stay on.
 IDLE_AGENTS = ("com.apple.intelligenceflowd", "com.apple.intelligenceplatformd",
-               "com.apple.ap.promotedcontentd", "com.apple.ap.adprivacyd")
+               "com.apple.ap.promotedcontentd", "com.apple.ap.adprivacyd",
+               # Checks Apple's own spare parts through mobileactivationd, which is off here: the About pane of System Settings waits for it forever.
+               "com.apple.mobilerepaird")
 
 
 def run(*cmd: str) -> str:

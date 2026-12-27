@@ -2,14 +2,14 @@
  * itself: qcom/adreno_core.hpp. Boot-arg malum_gpu=1; the firmware comes from /usr/local/malum/gpu-firmware once the system volume is there.
  *
  * Selectors (tools/adreno/adreno-test.c shows their use):
- *   0 state   ()                          -> ready, GMU firmware, MHz, submissions, failures, recoveries
+ *   0 state   ()                          -> ready (bit 0; bit 1: imported memory is coherent with the CPU's caches), GMU firmware, MHz, submissions, failures, recoveries
  *   1 import  (address, bytes, writable)  -> handle, GPU address, bytes: whole 4 KiB pages of the caller's memory
  *   2 release (handle)
  *   4 create  (bytes, writable)           -> handle, GPU address, address for the caller, bytes: new memory the CPU writes past its caches
  *   3 run     (struct: Commands[1..256])  -> done, microseconds, status, hardware fault, protection, translation fault, its address
  * Every client object has its own translation tables, so its commands reach only memory it imported itself; that is why any process may open it. The
- * microcode refuses to change the tables from a program's commands. Memory is wired while imported. The GPU is not coherent with the CPU's caches:
- * the caller cleans and invalidates its memory. All calls share one lock; a run is bounded by Core::run. */
+ * microcode refuses to change the tables from a program's commands. Memory is wired while imported. The GPU looks into
+ * the CPU's caches for it, so nobody cleans or invalidates them. All calls share one lock; a run is bounded by Core::run. */
 
 #include "gpu_driver_sc8180x.hpp"
 #include "display/metal_device.hpp"
@@ -190,7 +190,7 @@ bool attach(Import &m, Program &p, task_t task, uint64_t address, uint64_t bytes
         const uint64_t phys = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(m.memory, offset, &length, 0u);
         if (!phys || (phys & (adreno::kPage - 1u)) || length < adreno::kPage) return refuse("physical pages");
         for (uint64_t in = 0; in + adreno::kPage <= length && offset < bytes; in += adreno::kPage, offset += adreno::kPage)
-            if (!p.space.map(m.at + offset, phys + in, writable)) return refuse("translation table");
+            if (!p.space.map(m.at + offset, phys + in, writable, address != 0u)) return refuse("translation table");
     }
     platform::dsb_sy();
     return true;
@@ -279,7 +279,7 @@ IOReturn external(void *self, uint32_t selector, IOExternalMethodArguments *args
     Driver &d = *s_driver;
     platform::ScopedIoLock guard(d.lock);
     if (selector == 0u) {
-        const uint64_t v[] = {d.ready, d.core.gmu_version(), d.mhz, d.runs, d.failures, d.recoveries};
+        const uint64_t v[] = {d.ready ? 3u : 0u, d.core.gmu_version(), d.mhz, d.runs, d.failures, d.recoveries};
         for (uint32_t i = 0; i < 6u; ++i) out[i] = v[i];
         return kIOReturnSuccess;
     }

@@ -102,6 +102,7 @@ class KernelBuild:
     # advanced past that page.
     page_release: tuple[int, int] = (0, 0)
     mfb_site: tuple[int, int] = (0, 0)
+    pset_choice: int = 0  # PSET_CHOICE in choose_processor()
     entry: int = 0
     reset_data: int = 0
     boot_args_kva: int = 0
@@ -116,6 +117,10 @@ class KernelBuild:
         if not all(values.values()):
             raise ValueError(f"kernel_builds: EL2 addresses missing for {self.build}")
         return [f"-D{name}={value:#x}ULL" for name, value in values.items()]
+
+# choose_processor() reads the idle, recommended and avoided cores of a processor set here; malum-kext/mibooks/core_choice.hpp
+# relies on these offsets: ldr x10, [x0, #0x48]; ldr x11, [x0, #0x70]; and; ldr x11, [x0, #0x3cb0]; bic; ldr x8, [x8, #0x3cb0]; and
+PSET_CHOICE = (0xF940240A, 0xF940380B, 0x8A0A016A, 0xF95E580B, 0x8A2B014A, 0xF95E5908, 0x8A080128)
 
 
 def _patch(label, va, expect, *words, skip=0, kind="exact"):
@@ -189,6 +194,7 @@ B26B131 = KernelBuild(
     fairplay_text=(0xFFFFFE0008C5B0D0, 0xFFFFFE0008DF73F4),
     fairplay_data=(0xFFFFFE000AD18210, 0xFFFFFE000AD24328),
     mfb_cached_size=0x1BF0, mfb_site=(0xFFFFFE00086AC5F8, 0xB95BF000),
+    pset_choice=0xFFFFFE0009F60460,
     entry=0xFFFFFE0009ED0480, reset_data=0xFFFFFE0007890000, boot_args_kva=0xFFFFFE00078A4C40,
     boot_pt=0xFFFFFE00078A8000, cpu_ttep=0xFFFFFE0007930000,
     uuid="270f6ac51add918968b9c5f940464907",
@@ -269,6 +275,7 @@ B26C62 = KernelBuild(
     # The Legacy instance grew from <= 0x2000 to 0x23a0 bytes; every 26B131 access of +0x1bf0 that
     # matches 26C62 code uses +0x21b0.
     mfb_cached_size=0x21B0, mfb_site=(0xFFFFFE00086D18EC, 0xB961B000),
+    pset_choice=0xFFFFFE0009F99164,
     entry=0xFFFFFE0009F08480, reset_data=0xFFFFFE000789C000, boot_args_kva=0xFFFFFE00078B0C48,
     boot_pt=0xFFFFFE00078B4000, cpu_ttep=0xFFFFFE000793C000,
     uuid="7ac4bf2a6a3bda69d700f5070fc5f9a2",
@@ -409,6 +416,8 @@ def verify(data: bytes, build: KernelBuild) -> list[str]:
     for patch in build.vm_pages:
         if word(data, patch.va) != patch.expect:
             problems.append(f"{patch.label} at {patch.va:#x} changed")
+    if any(word(data, build.pset_choice + 4 * i) != insn for i, insn in enumerate(PSET_CHOICE)):
+        problems.append(f"choose_processor at {build.pset_choice:#x} changed")
     for va, orig in build.gicv3_group0:
         if word(data, va) != orig:
             problems.append(f"GICv3 Group 0 write at {va:#x} changed")

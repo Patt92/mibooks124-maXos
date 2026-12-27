@@ -29,6 +29,7 @@ Kernel drivers, freestanding C++20 (`-ffreestanding -nostdlib -Wall -Wextra -Wer
 |---|---|---|
 | `malum_bootdev` | `1` | 0 turns off startup disk selection. |
 | `malum_clk` | `1` | 0 keeps the clocks the firmware set (Mi Book S). |
+| `malum_cores` | `1` | 0 lets XNU treat fast and slow cores as equal (Mi Book S). |
 | `malum_eth` | `1` | 0 leaves the USB network adapter unused. |
 | `malum_gpu` | `0` | 1 starts the Adreno 680 driver, reached through the service MalumAccelerator (Mi Book S). Needs its firmware in /usr/local/malum/gpu-firmware. |
 | `malum_gpu_port` | `0` | 1 creates /dev/malum-gpu for bring-up tools (root, experimental, Mi Book S). Ignored with `malum_gpu=1`. |

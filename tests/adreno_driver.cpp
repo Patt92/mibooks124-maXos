@@ -45,6 +45,8 @@ static void spaces() {
     const uint64_t a = s.reserve(3), b = s.reserve(5), c = s.reserve(2);
     CHECK(a == kWindow && b == a + 3 * kPage && c == b + 5 * kPage);
     CHECK(s.map(b, 0x1234567000u, true) && (pages.walk(s.root(), b) & kAddress) == 0x1234567000u);
+    CHECK((pages.walk(s.root(), b) & (3u << 8 | 7u << 2)) == kUncached);
+    CHECK(s.map(b, 0x1234567000u, true, true) && (pages.walk(s.root(), b) & (3u << 8 | 7u << 2)) == kCoherent);
     s.unmap(b);
     CHECK(pages.walk(s.root(), b) == 0u);
     CHECK(s.unreserve(b, 5) && s.reserve(6) == c + 2 * kPage && s.reserve(5) == b); /* the gap is used again, by what fits */

@@ -18,8 +18,10 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 void mfadreno_lock(void) { pthread_mutex_lock(&lock); }
 void mfadreno_unlock(void) { pthread_mutex_unlock(&lock); }
 
+extern bool tu_malum_coherent; /* malum-metal/mesa/turnip/tu_knl_malum.cc */
 void mfadreno_cache_flush(const void *p, size_t bytes) {
     __asm__ volatile("dsb sy" ::: "memory");
+    if (tu_malum_coherent) return;
     for (uintptr_t a = (uintptr_t)p & ~(uintptr_t)63, end = (uintptr_t)p + bytes; a < end; a += 64) __asm__ volatile("dc civac, %0" ::"r"(a) : "memory");
     __asm__ volatile("dsb sy" ::: "memory");
 }

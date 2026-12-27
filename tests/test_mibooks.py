@@ -104,7 +104,7 @@ class TestLayout(unittest.TestCase):
         text = (ROOT / "malum-xlate/boards/mibooks.h").read_text()
         header = {name: int(value, 16) for name, value in re.findall(r"#define BOARD_(\w+) (0x[0-9a-f]+)", text)}
         self.assertEqual(header, {name: getattr(board_mibooks, name) for name in header})
-        self.assertEqual(len(header), 21)
+        self.assertEqual(len(header), 22)
 
     def test_areas_are_disjoint_and_in_free_ram(self) -> None:
         b = board_mibooks
@@ -190,10 +190,10 @@ class TestDeviceTree(unittest.TestCase):
                 dt.children[f"{cpus}/cpu{i}"] = []
         common.patch_devicetree(dt, board_mibooks)
         regs = [struct.unpack("<I", dt.get(f"{cpus}/cpu{i}", "reg"))[0] for i in range(8)]
-        self.assertEqual(regs, [0x400, 0x500, 0x600, 0, 0x100, 0x200, 0x300, 0x700])
+        self.assertEqual(regs, [0x400, 0x500, 0x600, 0x700, 0, 0x100, 0x200, 0x300])
         header = (ROOT / "malum-xlate/boards/mibooks.h").read_text()
         self.assertIn(f"#define BOARD_BOOT_CPU {regs[0] >> 8} ", header)
-        self.assertIn(f"#define BOARD_MIRROR_CPU {regs[-1] >> 8} ", header)
+        self.assertIn(f"#define BOARD_MIRROR_CPU {regs[3] >> 8} ", header)
         gic = struct.unpack("<6Q", dt.get("/device-tree/arm-io/gic", "reg"))
         base = board_mibooks.ARM_IO_BASE
         self.assertEqual([base + gic[0], base + gic[2], base + gic[4]],
@@ -453,7 +453,7 @@ class TestUsbHost(unittest.TestCase):
             subprocess.run([cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "malum-kext"),
                             str(ROOT / "tests/mibooks_usb_driver.cpp"), "-o", exe], check=True)
             cases = subprocess.run([exe], capture_output=True, text=True, check=True).stdout.split()
-            self.assertEqual(len(cases), 15)
+            self.assertEqual(len(cases), 16)
             for case in cases:
                 with self.subTest(case=case):
                     run = subprocess.run([exe, case], capture_output=True, text=True, check=False)

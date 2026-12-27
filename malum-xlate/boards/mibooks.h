@@ -3,7 +3,8 @@
 #define BOARD_CORES 8
 #define BOARD_AFF_SHIFT 8
 #define BOARD_BOOT_CPU 4 /* XNU starts on a fast core (CPU_ORDER); firmware's core 0 joins later */
-#define BOARD_MIRROR_CPU 7 /* stays in EL2 when a kernel runs */
+#define BOARD_MIRROR_CPU 7 /* draws the boot console until XNU starts this core */
+#define BOARD_WATCHDOG_PA 0x17c10000
 #define BOARD_CNTFRQ_HZ 19200000ULL
 
 #define BOARD_ZERO_PAGE_PA 0x100000000 /* zeroed stand-ins for the VM's device and config pages */

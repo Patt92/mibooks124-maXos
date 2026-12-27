@@ -1,4 +1,5 @@
 // Host driver for malum-kext/mibooks/usb_sc8180x.hpp (run by tests/test_mibooks.py).
+#include "mibooks/core_choice.hpp"
 #include "mibooks/cpufreq_sc8180x.hpp"
 #include "mibooks/usb_sc8180x.hpp"
 #include "usb_protocol.hpp"
@@ -296,6 +297,20 @@ int heat() {
     return 0;
 }
 
+int cores() {
+    namespace cc = ravyn::core_choice;
+    CHECK(cc::fast_cores(7u) == 0x7u && cc::fast_cores(8u) == 0xfu && cc::all_cores(7u) == 0x7fu);
+    CHECK(cc::fast_cores(4u) == 0u && cc::fast_cores(0u) == 0u && cc::fast_cores(9u) == 0u);
+    constexpr uint32_t fast = 0x7u, slow = 0x78u;
+    CHECK(!cc::misplaced({0x7fu, 0u, {}}, fast, slow));
+    CHECK(!cc::misplaced({0x7eu, 0x01u, {31}}, fast, slow)); /* already on a fast core */
+    CHECK(cc::misplaced({0x77u, 0x08u, {0, 0, 0, 4}}, fast, slow)); /* a fast core is free */
+    CHECK(!cc::misplaced({0x70u, 0x0fu, {31, 31, 47, 31}}, fast, slow)); /* fast cores busy with equals */
+    CHECK(cc::misplaced({0x70u, 0x0fu, {31, 4, 47, 31}}, fast, slow)); /* one has background work */
+    CHECK(!cc::misplaced({0x70u, 0x0fu, {31, 31, 47, 4}}, fast, slow));
+    return 0;
+}
+
 struct Case {
     const char *name;
     int (*run)();
@@ -314,7 +329,7 @@ const Case kCases[] = {{"power_left_on", power_left_on},
                        {"phy_start", phy_start},
                        {"phy_failures", phy_failures},
                        {"clocks", clocks},
-                       {"heat", heat}};
+                       {"heat", heat}, {"cores", cores},};
 } // namespace
 
 int main(int argc, char **argv) {

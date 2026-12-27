@@ -16,6 +16,30 @@ static inline uint64_t board_ticks(void) {
 
 static volatile uint64_t g_xnu_beat;
 static volatile uint32_t g_mirror_hide, g_mirror_hidden;
+static volatile uint32_t g_mirror_left; /* the core works for XNU now; text only goes to the log and the strip's memory */
+
+/* The chip's watchdog (Linux v6.18 drivers/watchdog/qcom-wdt.c, KPSS layout) restarts the machine when XNU's scheduler no longer
+ * runs, so that nobody has to be at the device. It counts the 32 kHz sleep clock in 20 bits. */
+static volatile uint32_t g_watchdog_on;
+static inline volatile uint32_t *board_watchdog(uint32_t offset) {
+    return (volatile uint32_t *)(uintptr_t)(BOARD_WATCHDOG_PA + offset);
+}
+static void board_watchdog_beat(void) {
+    if (g_watchdog_on) *board_watchdog(0x04) = 1;
+}
+static void board_watchdog_start(void) {
+    *board_watchdog(0x08) = 0;
+    *board_watchdog(0x10) = 0xf8000; /* 31 s: the first interrupt, which nobody takes */
+    *board_watchdog(0x14) = 0xfa000; /* then the reset */
+    *board_watchdog(0x04) = 1;
+    *board_watchdog(0x08) = 1;
+    g_watchdog_on = 1;
+}
+static void board_watchdog_stop(void) {
+    g_watchdog_on = 0;
+    *board_watchdog(0x08) = 0;
+    __asm__ volatile("dsb sy");
+}
 
 /* One text row of the strip, in shadow coordinates. Row 0 holds the life signs, the others form a ring. */
 static void board_strip_row(uint32_t row, const char *text, uint32_t len, uint32_t color) {
@@ -116,7 +140,7 @@ _Static_assert(BOARD_SHADOW_SIZE / 64 + BOARD_SHADOW_MAX_ROWS * 4 <= BOARD_DRAWN
 
 static inline uint64_t psci_smc4(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3);
 
-/* XNU's scheduler has not run for five minutes: back to the boot menu, so that nobody has to be at the device. */
+/* XNU's scheduler has not run for five minutes: back to the boot menu. The watchdog takes over when this core leaves. */
 static void board_check_beat(uint64_t started) {
     const uint64_t last = g_xnu_beat > started ? g_xnu_beat : started;
     if (board_ticks() - last < 300 * BOARD_CNTFRQ_HZ) return;
@@ -125,8 +149,8 @@ static void board_check_beat(uint64_t started) {
     psci_smc4(0x84000009ULL, 0, 0, 0);
 }
 
-/* Runs on BOARD_MIRROR_CPU until board_take_panel(). malum.efi checked the sizes. */
-static void fb_mirror(void) {
+/* Runs on BOARD_MIRROR_CPU until board_take_panel(), or until XNU starts this core (*entry). malum.efi checked the sizes. */
+static void fb_mirror(const volatile uint64_t *entry) {
     /* Redraw only changed pieces of 16 pixels, a few times per second. Every access here is a single uncached word, so a
      * full redraw takes seconds and loads the memory bus. */
     volatile uint32_t *drawn = (volatile uint32_t *)BOARD_DRAWN_PA;
@@ -136,7 +160,7 @@ static void fb_mirror(void) {
     const uint64_t started = board_ticks();
     int first = 1;
     g_mirror_active = 1;
-    while (!g_mirror_stop) {
+    while (!g_mirror_stop && !*entry) {
         const uint64_t start = board_ticks();
         board_check_beat(started);
         if (g_mirror_hide) { /* XNU's display driver owns the panel */
@@ -148,7 +172,7 @@ static void fb_mirror(void) {
         }
         g_mirror_hidden = 0;
         board_strip_beat();
-        for (uint64_t y = 0; y < h && !g_mirror_stop && !g_mirror_hide; ++y) {
+        for (uint64_t y = 0; y < h && !g_mirror_stop && !*entry && !g_mirror_hide; ++y) {
             const volatile uint32_t *row = (const volatile uint32_t *)(shadow + y * w * 4);
             for (uint64_t from = 0; from < w; from += 16) {
                 static uint32_t s_px[16];
@@ -176,18 +200,23 @@ static void fb_mirror(void) {
             }
         }
         first = g_mirror_hide != 0;
-        while (!g_mirror_stop && board_ticks() - start < BOARD_CNTFRQ_HZ / 4)
+        while (!g_mirror_stop && !*entry && board_ticks() - start < BOARD_CNTFRQ_HZ / 4)
             __asm__ volatile("yield");
     }
     __asm__ volatile("dsb sy");
-    g_mirror_active = 0;
+    if (g_mirror_stop) {
+        g_mirror_active = 0;
+        return;
+    }
+    board_watchdog_start();
+    g_mirror_left = 1;
 }
 
 /* Hide or show the console. True once the mirror core has stopped drawing, or when it shall draw again. */
 static int board_mirror_show(int show) {
     const uint64_t start = board_ticks();
     g_mirror_hide = !show;
-    if (show || !g_mirror_active) return 1;
+    if (show || !g_mirror_active || g_mirror_left) return 1;
     while (!g_mirror_hidden && board_ticks() - start < BOARD_CNTFRQ_HZ / 10) {
     }
     return g_mirror_hidden != 0;
@@ -197,7 +226,7 @@ static int board_mirror_show(int show) {
 static void board_take_panel(void) {
     const uint64_t start = board_ticks();
     g_mirror_stop = 1;
-    while (g_mirror_active && board_ticks() - start < 2 * BOARD_CNTFRQ_HZ) {
+    while (g_mirror_active && !g_mirror_left && board_ticks() - start < 2 * BOARD_CNTFRQ_HZ) {
     }
     g_mirror_active = 0;
     g_con_ready = 0;
@@ -214,6 +243,7 @@ static int board_show_panic(void) {
             log[at + 4] == 'c' && log[at + 5] == '(')
             break;
     }
+    board_watchdog_stop();
     board_take_panel();
     const uint32_t columns = (uint32_t)(board_info()->height / (8 * board_info()->scale));
     const uint32_t rows = (uint32_t)(board_info()->width / (10 * board_info()->scale));
