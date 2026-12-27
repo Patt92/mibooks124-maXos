@@ -188,6 +188,13 @@ struct Sense {
     bool becoming_ready() const noexcept { return key == 2 && asc == 4 && ascq == 1; }
 };
 
+// What a refused SYNCHRONIZE CACHE means. Only ILLEGAL REQUEST says that the device has no such command, and so nothing
+// to write back; everything else leaves data in its cache, and calling that success costs the file system its order.
+enum class FlushRefusal : uint8_t { unsupported, done, again, error };
+constexpr FlushRefusal flush_refusal(const Sense &s) noexcept {
+    return s.key == 5 ? FlushRefusal::unsupported : s.key == 1 ? FlushRefusal::done : s.key == 2 || s.key == 6 ? FlushRefusal::again : FlushRefusal::error;
+}
+
 // TEST UNIT READY state of one probing LUN. The xHCI worker owns it until
 // publication or detach. Never sleep here: both host controllers and every
 // HID endpoint share that worker, so a slow disk only reschedules itself.

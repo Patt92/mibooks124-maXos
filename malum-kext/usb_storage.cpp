@@ -54,6 +54,10 @@ struct Medium : Geometry {
     } issued[8]; // the latest commands, by tag
     bool use_rw16;
     bool needs_reset; // host and device may disagree about the BOT phase
+    bool dirty;       // written since the last flush
+    bool no_flush;    // the device does not know the command
+    uint64_t last_write_us;
+    uint32_t flushes;
 };
 
 // Waiters can outlive a disk. Only the Medium subobject changes on reuse.
@@ -181,6 +185,10 @@ bool rw_chunk_locked(UsbDiskCtx &d, bool is_write, uint64_t lba, uint32_t blks) 
         const auto result = command_locked(d, command, !is_write, d.bounce, blks * d.block_size);
         d.issued[d.next_tag % 8u] = {start, lba, static_cast<uint32_t>(now_usec() - start), blks, is_write};
         if (result.ok()) {
+            if (is_write) {
+                d.dirty = true;
+                d.last_write_us = now_usec();
+            }
             if (attempt != 0u && d.retry_ok_logs < 48u) {
                 ++d.retry_ok_logs;
                 klog("[RAVYN-USB] BLKRETRY ok %s lba=%llu blks=%u try=%u\n", is_write ? "WRITE" : "READ", lba,
@@ -261,8 +269,41 @@ storage::Media describe_usb(void *self) noexcept {
         disk != nullptr,
         disk != nullptr,
         !disk || !disk->builtin,
-        false,
+        /* A write cache. Sticks have one even if they do not say so, and what macOS believes to be written it does not flush: a restart lost the last
+         * writes of a Samsung stick, among them ten blocks of a volume's object map, and macOS did not start any more (2026-12-27). */
+        disk != nullptr,
     };
+}
+
+/* Has the device write its cache to the flash. */
+bool flush_locked(UsbDiskCtx &d) noexcept {
+    if (d.no_flush) return true;
+    for (uint32_t attempt = 0u; attempt < kBlockIoAttempts; ++attempt) {
+        if (!resynchronize_locked(d)) return false;
+        const uint64_t start = now_usec();
+        const auto result = command_locked(d, bot::flush, false);
+        auto refusal = result.ok() ? bot::FlushRefusal::done : bot::FlushRefusal::again;
+        bot::Sense why{};
+        if (result.failure == bot::Failure::device) {
+            uint8_t sense[18]{};
+            if (command_locked(d, bot::sense, true, sense, sizeof(sense)).ok()) why = bot::Sense::current(sense, sizeof(sense));
+            refusal = bot::flush_refusal(why);
+        } else if (!result.ok()) {
+            d.needs_reset = true;
+        }
+        if (refusal == bot::FlushRefusal::done) {
+            d.dirty = false;
+            if (++d.flushes == 1u || (d.flushes & 4095u) == 0u)
+                klog("[RAVYN-USB] cache flush #%u took %llu us\n", d.flushes, now_usec() - start);
+            return true;
+        }
+        klog("[RAVYN-USB] %04x:%04x cache flush refused, phase=%u sense=%x/%02x/%02x try=%u\n", d.cfg.vid, d.cfg.pid,
+             static_cast<uint32_t>(result.failure), why.key, why.asc, why.ascq, attempt);
+        if (refusal == bot::FlushRefusal::unsupported) return d.no_flush = true;
+        if (refusal == bot::FlushRefusal::error) return false;
+        kpi_IOSleep(50u);
+    }
+    return false;
 }
 
 IOReturn usb_blk_doSynchronizeCache(void *self) noexcept {
@@ -270,14 +311,22 @@ IOReturn usb_blk_doSynchronizeCache(void *self) noexcept {
     if (!d) return kIOReturnNotReady;
     platform::ScopedFairLock guard(d->lock);
     if (disk_from_self(self) != d) return kIOReturnNotReady;
-    if (!resynchronize_locked(*d)) return kIOReturnIOError;
-    const auto result = command_locked(*d, bot::flush, false);
-    if (result.ok() || result.failure == bot::Failure::device)
-        return kIOReturnSuccess; // CHECK CONDITION: unsupported
-    klog("[RAVYN-USB] %04x:%04x cache flush failed, phase=%u\n", d->cfg.vid, d->cfg.pid,
-         static_cast<uint32_t>(result.failure));
-    d->needs_reset = true;
-    return kIOReturnIOError;
+    return flush_locked(*d) ? kIOReturnSuccess : kIOReturnIOError;
+}
+
+/* Flushes a disk that has been quiet for a moment, so that little is lost when somebody holds the power button. */
+inline constexpr uint64_t kQuietUs = 400000u;
+void idle_flush_thread(void *) noexcept {
+    for (;;) {
+        kpi_IOSleep(200u);
+        bool failed = false;
+        for (auto &d : g_disks) {
+            if (!__atomic_load_n(&d.blk_obj, __ATOMIC_ACQUIRE) || !d.dirty) continue;
+            platform::ScopedFairLock guard(d.lock);
+            if (d.dirty && d.cfg.connected() && now_usec() - d.last_write_us >= kQuietUs && !flush_locked(d)) failed = true;
+        }
+        if (failed) kpi_IOSleep(10000u);
+    }
 }
 
 IOReturn usb_blk_doAsyncReadWrite(void *self, IOMemoryDescriptor *buffer, uint64_t block, uint64_t nblks,
@@ -331,6 +380,7 @@ bool ensure_meta() noexcept {
     storage::BlockService<describe_usb, usb_blk_doSynchronizeCache, kIOReturnSuccess>::install(g_blk_vptr);
     set_vslot(g_blk_vptr, kpi::kSlotBlkDoAsyncReadWrite, usb_blk_doAsyncReadWrite);
     g_meta_ready = true;
+    if (!kpi_IOCreateThread(idle_flush_thread, nullptr)) klog("[RAVYN-USB] no thread for idle flushes\n");
     return true;
 }
 

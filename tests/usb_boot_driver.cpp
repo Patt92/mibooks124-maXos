@@ -707,6 +707,9 @@ void test_usb_bot() {
     d = {};
     d.data_in = false;
     assert(d.run(flush, 0) == Failure::none && d.calls == 2 && d.request[12] == 0);
+    static_assert(flush_refusal({5, 0x20, 0}) == FlushRefusal::unsupported && flush_refusal({6, 0x29, 0}) == FlushRefusal::again &&
+                  flush_refusal({2, 4, 1}) == FlushRefusal::again && flush_refusal({1, 0, 0}) == FlushRefusal::done &&
+                  flush_refusal({3, 0x0c, 0}) == FlushRefusal::error && flush_refusal({}) == FlushRefusal::error);
     d = {};
     d.command_stalls = 1;
     assert(d.run() == Failure::command && d.calls == 1 && d.clears_out == 1);
