@@ -49,7 +49,7 @@ BOARDS = {
     "mibooks": {  # Xiaomi Mi Book S 12.4 (SC8180X, docs/MIBOOKS.md)
         "flags": ["-mcpu=cortex-a55", '-DMALUM_PANEL_HEADER="mibooks/panel_sc8180x.hpp"'],
         "sources": ["usb_ecm.cpp", "present_sc8180x.cpp", "xhci_host_sc8180x.cpp", "modem_sc8180x.cpp", "adsp_sc8180x.cpp", "audio_sc8180x.cpp",
-                    "wlan_sc8180x.cpp", "gpu_sc8180x.cpp", "gpu_driver_sc8180x.cpp", "malum_mibooks_entry.cpp"],
+                    "wlan_sc8180x.cpp", "bluetooth_sc8180x.cpp", "gpu_sc8180x.cpp", "gpu_driver_sc8180x.cpp", "malum_mibooks_entry.cpp"],
     },
 }
 BOARD_SOURCES = {name: SHARED_SOURCES + [f"{name}/{src}" for src in board["sources"]] for name, board in BOARDS.items()}
@@ -437,6 +437,8 @@ def main() -> None:
     vmm_target_va = gen_vma2_kpi.find_sysctl_hv_vmm_present(ref, kc_syms)
     if struct.unpack_from("<I", kc, vmm_target_va - VIRT_BASE)[0] not in (0xD503237F, 0xD503245F):
         raise RuntimeError("kernelcache already carries an older suite; inject into a fresh vma2_arm64_e.img")
+    if "malum_vmm_present" in syms:
+        struct.pack_into("<I", kc, vmm_target_va - VIRT_BASE, enc_b(vmm_target_va, syms["malum_vmm_present"]))
 
     args.kc_out.write_bytes(kc)
     print(

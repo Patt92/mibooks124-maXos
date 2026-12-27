@@ -30,6 +30,8 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_cdevsw_add", "_cdevsw_add"),
     ("kpi_devfs_make_node", "_devfs_make_node"),
     ("kpi_uiomove", "_uiomove"),
+    ("kpi_selrecord", "_selrecord"),
+    ("kpi_selwakeup", "_selwakeup"),
     ("kpi_vnode_open", "_vnode_open"),
     ("kpi_vnode_close", "_vnode_close"),
     ("kpi_vn_rdwr", "_vn_rdwr"),

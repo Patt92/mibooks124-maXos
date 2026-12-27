@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>local.malum.bluetooth</string>
+<key>RunAtLoad</key><true/>
+<key>StandardOutPath</key><string>/private/var/log/malum-bluetooth.log</string>
+<key>StandardErrorPath</key><string>/private/var/log/malum-bluetooth.log</string>
+<key>ProgramArguments</key><array>
+<string>/bin/sh</string>
+<string>-c</string>
+<string>launchctl setenv BT_HCI_TRANSPORT H4:POSIX:/dev/cu.BLTH &amp;&amp; exec launchctl kickstart -k system/com.apple.bluetoothd</string>
+</array>
+</dict></plist>

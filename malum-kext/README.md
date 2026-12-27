@@ -35,6 +35,7 @@ Kernel drivers, freestanding C++20 (`-ffreestanding -nostdlib -Wall -Wextra -Wer
 | `malum_mibooks` | `0` | 1 runs the Mi Book S drivers. |
 | `malum_modem` | `1` | 0 leaves the modem processor alone (Mi Book S). |
 | `malum_adsp` | `1` | 0 leaves the audio processor alone (Mi Book S). |
+| `malum_bluetooth` | `1` | 0 leaves the Bluetooth chip alone (Mi Book S). |
 | `malum_audio` | `1` | 0: no speakers and microphones for macOS; the audio processor is left to programs (Mi Book S). |
 | `malum_nvme` | `1` | 0 turns the NVMe driver off. |
 | `malum_nvme_hmb_mb` | `128` | Cap in MiB for the NVMe host memory buffer, 0 turns it off. |

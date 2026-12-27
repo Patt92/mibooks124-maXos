@@ -5,7 +5,7 @@ from boards import common
 
 NAME = "mibooks"
 PRODUCT_NAME, SOC_NAME, DRAM_TYPE = "Xiaomi Mi Book S 12.4", "Qualcomm SC8180X", b"LPDDR4X"  # live.dts and /proc/iomem, 2026-12-25
-BOOT_ARGS, DISPLAY_ARG = "malum_mibooks=1", "mibooks_gui=1"
+BOOT_ARGS, DISPLAY_ARG = "malum_mibooks=1 bt-transport-override=1", "mibooks_gui=1"
 
 # RAM for XNU: up to the end of DRAM, with one hole. The UEFI memory map (GetMemoryMap at ExitBootServices, 2026-12-25)
 # has firmware memory at 0xffa76000-0xffffdfff; everything else here is free. malum.efi checks it again on every boot. The hole

@@ -219,6 +219,9 @@ struct uio;
 int kpi_cdevsw_add(int index, const void *cdevsw);
 void *kpi_devfs_make_node(int dev, int block, uint32_t uid, uint32_t gid, int mode, const char *fmt, ...);
 int kpi_uiomove(void *address, int size, uio *u);
+/* XNU bsd/sys/select.h; info: struct selinfo, zeroed before first use */
+void kpi_selrecord(void *process, void *info, void *wait);
+void kpi_selwakeup(void *info);
 /* XNU bsd/sys/vnode.h, bsd/sys/kauth.h */
 struct vnode;
 struct vfs_context;

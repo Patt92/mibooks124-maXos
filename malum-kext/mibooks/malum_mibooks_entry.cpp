@@ -3,6 +3,7 @@
 
 #include "adsp_sc8180x.hpp"
 #include "audio_sc8180x.hpp"
+#include "bluetooth_sc8180x.hpp"
 #include "boot_device.hpp"
 #include "cpufreq_sc8180x.hpp"
 #include "eth.hpp"
@@ -165,6 +166,7 @@ extern "C" int malum_before_find_bsd_root(char *rootName, unsigned int rootNameS
         sc8180x_modem::publish();
         sc8180x_adsp::publish();
         klog("[MIBOOKS] audio thread%s\n", sc8180x_audio::start() ? "+" : "-");
+        klog("[MIBOOKS] /dev/malum-bt%s\n", sc8180x_bluetooth::publish() ? "+" : "-");
         klog("[MIBOOKS] /dev/malum-wlan%s\n", sc8180x_wlan::publish() ? "+" : "-");
         if (sc8180x_adreno::start()) klog("[MIBOOKS] GPU thread+\n");
         else if (sc8180x_gpu::publish()) klog("[MIBOOKS] /dev/malum-gpu+ (experimental)\n");

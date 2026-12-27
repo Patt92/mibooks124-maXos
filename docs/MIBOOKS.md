@@ -12,6 +12,7 @@ build is 27.3.1 (26C91). See [Build and flash](../INSTALL.md) for the complete i
 | Storage | macOS mounts its APFS root from USB, including through a USB 3 hub. | The deployment target is external USB storage. Keep backups. |
 | Display | The login window and desktop run on the internal panel. | Fixed 1280 × 800 desktop. Metal render passes run on the Adreno 680 (experimental, see below), compute on the CPU. |
 | Keyboard and touchpad | Keyboard input, pointer movement, click and right-click work. | The touchpad presents as a mouse. Scroll behavior still needs device validation. |
+| Bluetooth | macOS starts the chip and hears devices nearby ([malum-bluetooth](../malum-bluetooth/README.md)). | Pairing not tried yet. |
 | Sound | macOS lists the built-in speakers and the microphones, each with volume and mute. Confirmed by ear on 2026-12-27. | No headphone jack. See below. |
 | Power | The driver reads temperature sensors and adjusts core clocks. | Leave sleep disabled. Reliable resume has not been demonstrated. |
 | Networking | Optional USB Ethernet and built-in Wi-Fi have carried IP traffic. | Wi-Fi needs extra files. Neither interface is required to boot or log in locally. |
