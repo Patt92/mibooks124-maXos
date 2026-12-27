@@ -9,11 +9,11 @@ build is 27.3.1 (26C91). See [Build and flash](../INSTALL.md) for the complete i
 | Subsystem | Observed on the tablet | Limits |
 |---|---|---|
 | CPU and memory | XNU runs on seven cores and reports 7.39 GiB of RAM. | One core stays in EL2. XNU treats the two CPU clusters as one performance level. |
-| Storage | macOS mounts its APFS root from USB, including through a USB 3 hub. | The deployment target is external USB storage. Keep backups. |
-| Display | The login window and desktop run on the internal panel. | Fixed 1280 × 800 desktop. Metal render passes run on the Adreno 680 (experimental, see below), compute on the CPU. |
+| Storage | macOS mounts its APFS root from USB, including through a USB 3 hub. | The deployment target is external USB storage. Keep backups. Until 2026-12-27 the driver did not report the stick's write cache; a restart then lost writes and damaged a volume. |
+| Display | The login window and desktop run on the internal panel. | 2560 × 1600 pixels, shown as 1280 × 800 at scale 2. A system that has saved the earlier mode needs Scale 2 in /Library/Preferences/com.apple.windowserver.displays.plist. Metal render passes and compute functions run on the Adreno 680 (experimental, see below). |
 | Keyboard and touchpad | Keyboard input, pointer movement, click and right-click work. | The touchpad presents as a mouse. Scroll behavior still needs device validation. |
-| Bluetooth | macOS starts the chip and hears devices nearby ([malum-bluetooth](../malum-bluetooth/README.md)). | Pairing not tried yet. |
-| Sound | macOS lists the built-in speakers and the microphones, each with volume and mute. Confirmed by ear on 2026-12-27. | No headphone jack. See below. |
+| Bluetooth | Headphones pair and play, with volume ([malum-bluetooth](../malum-bluetooth/README.md)). Confirmed by ear on 2026-12-27. | Their microphone (hands-free mode) does not work; an app that asks for it silences them. |
+| Sound | macOS lists the built-in speakers and the microphones, each with volume and mute. Confirmed by ear on 2026-12-27. | The headphone jack is off (boot argument malum_jack=1, silent so far). See below. |
 | Power | The driver reads temperature sensors and adjusts core clocks. | Leave sleep disabled. Reliable resume has not been demonstrated. |
 | Networking | Optional USB Ethernet and built-in Wi-Fi have carried IP traffic. | Wi-Fi needs extra files. Neither interface is required to boot or log in locally. |
 
@@ -147,12 +147,18 @@ to the CPU.
 - **Isolation:** every client has its own translation tables. After a hang (2 s) the GPU is restarted.
 - **Turnip:** `scripts/build-turnip.py --sdk build/MacOSX.sdk --tests` builds Mesa's Vulkan driver on
   [tu_knl_malum.cc](../malum-metal/mesa/turnip/tu_knl_malum.cc) and two programs for the device, `adreno-test` and `turnip-test`.
-- **Metal:** [mfadreno.h](../malum-metal/plugin/adreno/mfadreno.h). A pass becomes one Turnip submission: AIR, NIR, ir3. What it refuses (compute, 4x
+- **Metal:** [mfadreno.h](../malum-metal/plugin/adreno/mfadreno.h). A pass becomes one Turnip submission: AIR, NIR, ir3. What it refuses (4x
   multisampling, layers, cube and array textures, depth or stencil kept in memory) is drawn by the CPU. The file /private/var/db/malum_gpu_off
   turns the GPU off for programs started afterwards. A colour target whose row pitch the GPU cannot use is drawn into an image of the driver and
   copied back.
+- **Compute:** [mfcpu_gpu_kernel.c](../malum-metal/plugin/cpu/mfcpu_gpu_kernel.c). There is one GPU program per threadgroup size. A thread makes it at the
+  first dispatch while the CPU goes on computing; later programs come from the cache. Dispatches below 4096 threads and functions with linked functions stay on
+  the CPU. With the letter K in /private/tmp/malum_gpu_knobs the CPU computes every dispatch again and differences are logged.
 - **Program cache:** finished programs lie in the user's cache directory, malum-adreno. The largest QuartzCore function takes 6 to 27 s to compile
   once per build of the bundle and a few ms from then on.
+- **To the panel:** the GPU's 2D engine turns, converts and scales WindowServer's frame ([adreno_blit.hpp](../malum-kext/qcom/adreno_blit.hpp),
+  [present_sc8180x.cpp](../malum-kext/mibooks/present_sc8180x.cpp)), 1.6 ms for 2560 x 1600; the CPU adds the pointer. All 17 modes macOS offers for the
+  desktop were shown on 2026-12-27, those of another shape with black borders. tests/adreno/blit_test.cpp checks the colours on the device.
 - **Finding wrong pixels:** with the letter C in /private/tmp/malum_gpu_knobs every draw is made on GPU and CPU, and one that differs is written to
   /private/tmp/mfdraw-PID-N.bin. scripts/build-adreno-replay.py builds the program that repeats such a file on the device and names the first
   shader value that differs (replay FILE probe).

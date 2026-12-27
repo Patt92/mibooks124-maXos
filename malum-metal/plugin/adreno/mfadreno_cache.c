@@ -25,8 +25,8 @@ struct header {
 static struct mfcpu_cache_dir dir;
 static void find_dir(void) { mfcpu_cache_open(&dir, "malum-adreno", mfadreno_compiler_id); }
 
-static void hash_function(struct blake3_hasher *h, const void *code, size_t size, const char *name, const struct mf_air_constants *constants,
-                          const struct mfrp_linked_function *linked, unsigned linked_count) {
+void mfadreno_cache_function(struct blake3_hasher *h, const void *code, size_t size, const char *name, const struct mf_air_constants *constants,
+                             const struct mfrp_linked_function *linked, unsigned linked_count) {
     mfcpu_cache_hash(h, code, size);
     mfcpu_cache_hash(h, name, name ? strlen(name) : 0);
     mfcpu_cache_hash(h, constants, sizeof(*constants));
@@ -37,18 +37,23 @@ static void hash_function(struct blake3_hasher *h, const void *code, size_t size
     }
 }
 
+bool mfadreno_cache_begin(struct mesa_blake3 *h) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, find_dir);
+    if (!dir.path[0]) return false;
+    _mesa_blake3_init(h);
+    _mesa_blake3_update(h, mfadreno_compiler_id, sizeof(mfadreno_compiler_id)); /* the key also names the functions to Vulkan */
+    return true;
+}
+
 static void add(struct blake3_hasher *h, uint32_t v) { _mesa_blake3_update(h, &v, sizeof(v)); }
 
 bool mfadreno_cache_key(const struct mfrp_pipeline_desc *d, const struct mf_air_constants *vs_fc, const struct mf_air_constants *fs_fc,
                         uint8_t key[MFADRENO_KEY_BYTES]) {
-    static pthread_once_t once = PTHREAD_ONCE_INIT;
-    pthread_once(&once, find_dir);
-    if (!dir.path[0]) return false;
     struct mesa_blake3 h;
-    _mesa_blake3_init(&h);
-    _mesa_blake3_update(&h, mfadreno_compiler_id, sizeof(mfadreno_compiler_id)); /* the key also names the functions to Vulkan */
-    hash_function(&h, d->vs_bitcode, d->vs_size, d->vs_name, vs_fc, d->vs_linked, d->vs_linked_count);
-    hash_function(&h, d->fs_bitcode, d->fs_size, d->fs_name, fs_fc, d->fs_linked, d->fs_linked_count);
+    if (!mfadreno_cache_begin(&h)) return false;
+    mfadreno_cache_function(&h, d->vs_bitcode, d->vs_size, d->vs_name, vs_fc, d->vs_linked, d->vs_linked_count);
+    mfadreno_cache_function(&h, d->fs_bitcode, d->fs_size, d->fs_name, fs_fc, d->fs_linked, d->fs_linked_count);
     /* one by one: the structures have padding */
     for (unsigned i = 0; i < MFRP_MAX_RTS; ++i) {
         const struct mfrp_color_desc *c = &d->color[i];

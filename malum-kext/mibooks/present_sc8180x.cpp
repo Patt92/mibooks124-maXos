@@ -1,14 +1,18 @@
-/* Presentation back end of the display service on the Mi Book S: composes WindowServer's frame on the CPU and copies
- * what changed to UEFI's framebuffer. Implements display/present_service.hpp.
+/* Presentation back end of the display service on the Mi Book S: brings WindowServer's frame to UEFI's framebuffer. Implements
+ * display/present_service.hpp. The GPU turns, converts and scales the frame, about 1.5 ms in which the CPU sleeps; the CPU adds the pointer. Without the
+ * GPU (before it runs, after a failure) the CPU does it all, but only for frames of the panel's size.
  *
  * EL2's console (malum-xlate/fb_mirror.h) draws on the same panel. The first frame asks it to stop, restore_console()
  * lets it continue, and a panic takes the panel back in any case. */
 
 #include "malum_platform.hpp"
+#include "gpu_driver_sc8180x.hpp"
+#include "pointer_sc8180x.hpp"
 #include "present_sc8180x.hpp"
 #include "display/metal_device.hpp"
 #include "display/present_service.hpp"
 #include "display/surface.hpp"
+#include "qcom/adreno_vm.hpp"
 
 namespace ravyn::display::present {
 namespace {
@@ -17,12 +21,143 @@ constexpr uint32_t kFrameUs = 16667u;
 constexpr uint32_t kWriteCombine = 0x400u; /* kIOMapWriteCombineCache */
 
 Composer *composer = nullptr;
-uint32_t *pixels[2]{};
-int front = -1; /* the buffer whose content the panel shows; -1: the console */
+uint32_t *frame = nullptr; /* what the panel shows, once there is a frame */
+uint64_t *seen = nullptr;  /* WindowServer's last one */
 uint8_t *panel = nullptr;
 uint32_t panel_stride = 0u;
 IOSurfaceRoot *root = nullptr;
-uint64_t last_frame_us = 0u;
+uint64_t last_frame_us = 0u, panel_phys = 0u;
+bool taken = false; /* the panel is WindowServer's, the console is off */
+
+/* ---- by the GPU ---- */
+namespace adreno = qcom::adreno;
+/* A surface of WindowServer's, known to the GPU. It swaps between a few, so they stay mapped. */
+struct Held {
+    IOSurface *surface;
+    IOMemoryMap *mapping;
+    adreno::Image image;
+    uint64_t used;
+};
+constexpr uint32_t kBelowBytes = 1u << 20; /* 128 rows of the panel's stride */
+struct {
+    bool tried, usable;
+    Held held[4];
+    Held *shown; /* its picture is on the panel */
+    Area place;  /* there */
+    uint64_t panel, below_at, code_at, clock;
+    uint8_t *below; /* what lies under the pointer */
+    platform::UncachedDmaRegion code;
+} gpu{};
+
+bool prepare_gpu() noexcept {
+    if (gpu.tried || !sc8180x_adreno::ready()) return gpu.usable;
+    gpu.tried = true;
+    const uint64_t size = (uint64_t{panel_stride} * kPanelHeight + adreno::kPage - 1u) & ~(adreno::kPage - 1u);
+    gpu.panel = sc8180x_adreno::import_physical(panel_phys, size);
+    gpu.below = static_cast<uint8_t *>(kpi_IOMallocData(kBelowBytes));
+    if (gpu.below) {
+        mem_zero(gpu.below, kBelowBytes);
+        cpu_cache_clean_inv(gpu.below, kBelowBytes);
+        gpu.below_at = sc8180x_adreno::import(gpu.below, kBelowBytes, true);
+    }
+    if (gpu.code.alloc(kHostPageSize, kHostPageSize)) gpu.code_at = sc8180x_adreno::import_physical(gpu.code.phys, kHostPageSize);
+    gpu.usable = gpu.panel && gpu.below_at && gpu.code_at && uint64_t{panel_stride} * side <= kBelowBytes;
+    klog("[MALUM-GUI] frames by the GPU%s\n", gpu.usable ? "+" : "-");
+    return gpu.usable;
+}
+void let_go(Held &h) noexcept {
+    sc8180x_adreno::release(h.image.at);
+    release(h.mapping);
+    release(h.surface);
+    if (gpu.shown == &h) gpu.shown = nullptr;
+    h = {};
+}
+Held *hold(uint32_t id, task_t task) noexcept {
+    IOSurface *surface = kpi_IOSurfaceRoot_lookupSurface(root, id, task);
+    if (!surface) return nullptr;
+    Held *slot = nullptr;
+    for (Held &h : gpu.held) {
+        if (h.surface == surface) { /* held, so no other surface can have its address */
+            release(surface);
+            h.used = ++gpu.clock;
+            return &h;
+        }
+        if (&h != gpu.shown && (!slot || h.used < slot->used)) slot = &h;
+    }
+    let_go(*slot);
+    Source s; /* releases what the slot does not take over */
+    if (s.map(surface, false, true) || (s.image.pitch & 63u)) return nullptr;
+    const uint64_t size = (s.image.bytes + adreno::kPage - 1u) & ~(adreno::kPage - 1u);
+    const uint64_t at = sc8180x_adreno::import(s.image.pixels, size, false);
+    if (!at) return nullptr;
+    *slot = {s.surface, s.mapping, {at, s.image.pitch, s.image.width, s.image.height, s.format == rgha}, ++gpu.clock};
+    s.surface = nullptr;
+    s.mapping = nullptr;
+    return slot;
+}
+/* kIOReturnNotReady: the CPU has to do it. */
+IOReturn show_by_gpu(task_t task, const Request &r, scanout::Image pointer) noexcept {
+    if (!prepare_gpu()) return kIOReturnNotReady;
+    Held *h = r.desktop ? hold(r.desktop, task) : gpu.shown;
+    if (!h) return kIOReturnNotReady;
+    if (r.desktop && r.width) {
+        if (r.width > kpi_IOSurface_getWidth(h->surface) || r.height > kpi_IOSurface_getHeight(h->surface)) return kIOReturnBadArgument;
+        h->image.width = r.width;
+        h->image.height = r.height;
+    }
+    const Area whole{0u, 0u, kPanelWidth, kPanelHeight}, old = gpu.place;
+    if (r.desktop) gpu.place = r.whole() ? whole : turned(r.to);
+    const Area place = gpu.place;
+    /* The borders, when the picture has moved or the CPU or the console has drawn. */
+    if (r.desktop && (!gpu.shown || old.left != place.left || old.top != place.top || old.right != place.right || old.bottom != place.bottom))
+        for (const Area &a : adreno::without(whole, place).part) blacken(a, panel, panel_stride);
+    const Area before = turned(composer->rect);
+    if (r.cursor_changed && !composer->take_pointer(r.pointer, pointer)) return kIOReturnBadArgument;
+    const Area spot = turned(composer->rect);
+    const uint32_t left = spot.left & ~15u;
+    const adreno::Image to_panel{gpu.panel, panel_stride, kPanelWidth, kPanelHeight, false};
+    /* The memory for the spot, as a part of a second panel. */
+    const adreno::Image to_below{gpu.below_at - uint64_t{spot.top} * panel_stride - left * 4u, panel_stride, kPanelWidth, kPanelHeight, false};
+    const auto run = [&](const auto &areas) noexcept {
+        adreno::Blitter blit(gpu.code.as<volatile uint32_t>(), gpu.code_at + kHostPageSize - 64u);
+        areas(blit);
+        const uint32_t count = blit.finish();
+        platform::dsb_sy();
+        return sc8180x_adreno::run(gpu.code_at, count);
+    };
+    const uint32_t rows = spot.empty() ? 0u : spot.bottom - spot.top;
+    if (rows && (spot.left < place.left || spot.top < place.top || spot.right > place.right || spot.bottom > place.bottom))
+        for (uint32_t row = 0; row < rows; ++row) { /* partly on a border, which the GPU leaves as it is */
+            mem_zero(gpu.below + row * panel_stride, side * 4u + 64u);
+            cpu_cache_clean_inv(gpu.below + row * panel_stride, side * 4u + 64u);
+        }
+    bool good = run([&](adreno::Blitter &blit) noexcept {
+        if (!spot.empty()) {
+            blit.images(h->image, to_below, place, true);
+            blit.area(spot);
+        }
+        if (!r.desktop) return;
+        blit.images(h->image, to_panel, place, true);
+        for (const Area &a : adreno::without(place, spot).part) blit.area(a);
+    });
+    if (good && !spot.empty()) {
+        for (uint32_t row = 0; row < rows; ++row) cpu_cache_clean_inv(gpu.below + row * panel_stride, side * 4u + 64u);
+        draw_pointer(composer->bitmap, side, composer->rect, spot, gpu.below + (spot.left - left) * 4u, panel, panel_stride);
+    }
+    /* Where the pointer was. */
+    for (const Area &a : adreno::without(before, spot).part)
+        for (const Area &border : adreno::without(a, place).part)
+            if (!a.empty()) blacken(border, panel, panel_stride);
+    if (good && !r.desktop && !before.empty())
+        good = run([&](adreno::Blitter &blit) noexcept {
+            blit.images(h->image, to_panel, place, true);
+            for (const Area &a : adreno::without(before, spot).part) blit.area(a);
+        });
+    if (!good) return kIOReturnNotReady;
+    gpu.shown = h;
+    composer->forget_frame();
+    return kIOReturnSuccess;
+}
 
 bool console_visible(bool visible) noexcept {
     register uint64_t x0 __asm__("x0") = 0x7777000bULL; /* BOARD_HVC_PANEL */
@@ -54,6 +189,7 @@ bool map_panel() noexcept {
         return false;
     }
     panel = reinterpret_cast<uint8_t *>(address);
+    panel_phys = info.fb;
     panel_stride = static_cast<uint32_t>(info.stride);
     return true;
 }
@@ -81,10 +217,10 @@ const char *prepare() noexcept {
     release(matching);
     if (!root) return "IOSurfaceRoot missing";
     composer = static_cast<Composer *>(kpi_IOMallocData(sizeof(Composer)));
-    for (auto &p : pixels)
-        p = static_cast<uint32_t *>(kpi_IOMallocData(bytes));
-    if (!composer || !pixels[0] || !pixels[1]) return "no memory for the frames";
-    if ((reinterpret_cast<uintptr_t>(pixels[0]) | reinterpret_cast<uintptr_t>(pixels[1])) & 7u) return "unaligned frames";
+    frame = static_cast<uint32_t *>(kpi_IOMallocData(bytes));
+    seen = static_cast<uint64_t *>(kpi_IOMallocData(bytes * 2u));
+    if (!composer || !frame || !seen) return "no memory for the frames";
+    if ((reinterpret_cast<uintptr_t>(frame) | reinterpret_cast<uintptr_t>(seen)) & 7u) return "unaligned frames";
     mem_zero(composer, sizeof(Composer));
     return map_panel() ? nullptr : "no panel";
 }
@@ -97,40 +233,47 @@ bool linked() noexcept {
 
 bool restore_console() noexcept {
     if (!composer) return false;
-    front = -1;
-    composer->rect = {};
-    composer->has_frame = false;
+    composer->forget();
+    for (Held &h : gpu.held)
+        if (h.surface) let_go(h);
+    taken = false;
     return console_visible(true);
 }
 
 IOReturn submit(task_t task, const Request &r) noexcept {
     if (!task || task != kpi_current_task() || !root || !composer || !panel) return kIOReturnNotPrivileged;
-    if (!r.desktop && !composer->has_frame) return kIOReturnNotReady;
+    const uint64_t start = now_usec();
     Source base, mouse;
-    if (r.desktop)
-        if (auto rc = base.map(kpi_IOSurfaceRoot_lookupSurface(root, r.desktop, task), false, true)) return rc;
     if (r.cursor_changed && r.pointer.surface)
         if (auto rc = mouse.map(kpi_IOSurfaceRoot_lookupSurface(root, r.pointer.surface, task), true, true)) return rc;
+    if (!taken && !console_visible(false)) return kIOReturnOffline;
+    taken = true;
 
-    const uint64_t start = now_usec();
-    const int next = front == 0 ? 1 : 0;
-    const uint32_t *shown = front < 0 ? nullptr : pixels[front];
-    if (!composer->compose(r, base.image, base.format, mouse.image, shown, pixels[next])) return kIOReturnBadArgument;
-    const uint64_t composed = now_usec();
-    if (!shown && !console_visible(false)) return kIOReturnOffline;
-    const uint32_t tiles = show(pixels[next], shown, panel, panel_stride);
+    IOReturn rc = show_by_gpu(task, r, mouse.image);
+    const bool by_gpu = rc != kIOReturnNotReady;
+    if (!by_gpu) {
+        gpu.shown = nullptr; /* the CPU's frame may be newer */
+        if (!r.desktop && !composer->has_frame) return kIOReturnNotReady;
+        if (r.desktop && !r.whole()) return kIOReturnUnsupported;
+        if (r.desktop)
+            if (auto failed = base.map(kpi_IOSurfaceRoot_lookupSurface(root, r.desktop, task), false, true)) return failed;
+        if (!composer->compose(r, base.image, base.format, mouse.image, frame, seen)) return kIOReturnBadArgument;
+        (void)show(frame, composer->tiles.changed, panel, panel_stride);
+        rc = kIOReturnSuccess;
+    }
     platform::dsb_sy();
-    front = next;
 
     static uint32_t s_frames = 0u;
     const uint64_t end = now_usec();
     if (++s_frames <= 4u || !(s_frames & 1023u))
-        klog("[MALUM-GUI] frame %u: compose %llu us, panel %llu us, %u tiles\n", s_frames, composed - start,
-             end - composed, tiles);
-    /* WindowServer relies on the display for its pace; without a vertical blank interrupt the clock has to do. */
-    if (end - last_frame_us < kFrameUs) kpi_IOSleep(static_cast<uint32_t>((kFrameUs - (end - last_frame_us)) / 1000u));
-    last_frame_us = now_usec();
-    return kIOReturnSuccess;
+        klog("[MALUM-GUI] frame %u: %llu us by the %s, %s\n", s_frames, end - start, by_gpu ? "GPU" : "CPU", r.desktop ? "desktop" : "pointer");
+    /* WindowServer relies on the display for its pace; without a vertical blank interrupt the clock has to do. The pointer's swaps come from a thread
+     * with a pace of its own; sleeping here for them would hold up the next frame. */
+    if (r.desktop) {
+        if (end - last_frame_us < kFrameUs) kpi_IOSleep(static_cast<uint32_t>((kFrameUs - (end - last_frame_us)) / 1000u));
+        last_frame_us = now_usec();
+    }
+    return rc;
 }
 
 bool start_display() noexcept {

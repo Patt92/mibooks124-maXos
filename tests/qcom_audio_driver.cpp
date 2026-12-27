@@ -200,6 +200,39 @@ static void test_codec() {
     CHECK((m.codec[0xa31] & 0x20) && (m.codec[0xa41] & 0x20) && m.codec[0xa34] == 28 && m.codec[0xa44] == 28);
     CHECK(codec.listen(false) && !(m.codec[0x218] & 1) && !(m.codec[0x622] & 0xc0) && !(m.codec[0xa31] & 0x20) && !(m.codec[0xa41] & 0x20));
 }
+static void test_headphones() {
+    Machine m;
+    Slim slim;
+    bring_up(slim, m);
+    prepare(m);
+    Wcd934x<Slim, Sleep> codec;
+    CHECK(codec.start(slim, 0xce, 0xcf));
+    /* What GooglebookOS shows with the sound off, and with sound on the headphones in the mode Class-H Hi-Fi (2026-12-27). */
+    static const struct {
+        uint16_t reg;
+        uint8_t idle, on;
+    } kRecorded[] = {{0x609, 0, 0xf8},  {0x6c7, 0xaa, 0x0a}, {0x6d4, 0xe0, 0xe1}, {0x6d7, 0xe0, 0xe1}, {0x6d3, 0x80, 0x84}, {0x6d6, 0x80, 0x84}, {0x6dd, 0xa8, 0xad},
+                     {0x71e, 0, 1},     {0xb55, 4, 0x24},    {0xb69, 4, 0x24},    {0xb56, 8, 0x4c},    {0xb6a, 8, 0x4c},    {0xb5d, 0xfd, 0xfd}, {0xb60, 0, 0x14},
+                     {0xb74, 0, 0x14},  {0xb67, 0, 1},       {0xb7b, 0, 1},       {0xc01, 0, 1},       {0xc08, 1, 0},       {0xc09, 0, 0xc0},    {0xc0f, 7, 4},
+                     {0xd03, 0, 5},     {0xd05, 0, 6},       {0xd0f, 5, 0},       {0xd11, 6, 0},       {0xd8b, 0, 0x80},    {0xd90, 0, 0x80}};
+    for (const auto &r : kRecorded)
+        m.codec[r.reg] = r.idle;
+    m.codec[0x608] = 1;
+    CHECK(codec.to_headphones(false) && (m.codec[0xb55] & 0x10) && (m.codec[0xb69] & 0x10)); /* silent until the output stage is ready */
+    CHECK(codec.to_headphones(true) && m.codec[0x608] == 0xcd);
+    for (const auto &r : kRecorded)
+        if (m.codec[r.reg] != r.on) std::printf("register %x is %x\n", r.reg, m.codec[r.reg]), ++failures;
+    CHECK(codec.to_speakers(false) && !(m.codec[0x609] & 0xc0) && (m.codec[0xb55] & 0x10) && m.codec[0xd0f] == 0);
+    CHECK(codec.to_speakers(true) && m.codec[0x608] == 1 && m.codec[0x609] == 0 && m.codec[0xb55] == 4 && m.codec[0xc01] == 0);
+    CHECK(m.codec[0xd03] == 0 && m.codec[0xd0f] == 5 && m.codec[0xd11] == 6 && m.codec[0x6d4] == 0xe0);
+    /* The contact: each report counts once and turns the direction the codec looks for. */
+    using Jack = decltype(codec)::Jack;
+    codec.jack_start();
+    CHECK(m.codec[0x40a] == 0xf2 && m.codec[0x462] == 0 && m.codec[0x614] == 0x85 && codec.jack() == Jack::same);
+    m.codec[0x412] = 1;
+    CHECK(codec.jack() == Jack::taken && m.codec[0x614] == 0xa5 && m.codec[0x41a] == 1);
+    CHECK(codec.jack() == Jack::empty && m.codec[0x614] == 0x85);
+}
 static void test_missing_amplifiers() {
     Machine m;
     Slim slim;
@@ -292,6 +325,7 @@ int main() {
     test_messages();
     test_silence();
     test_codec();
+    test_headphones();
     test_missing_amplifiers();
     test_samples();
     std::puts(failures ? "FAILED" : "ALL PASS");

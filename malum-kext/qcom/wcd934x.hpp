@@ -76,6 +76,102 @@ template <class Bus, class Wait> class Wcd934x {
         update(0x218u, 1u, 1u);
         return bus_->good();
     }
+    /* The jack's contact works the other way round than the codec thinks: a plug counts as its removal. Its setting for that (0x10 in 0x614) gave
+     * no reports; GooglebookOS too turns the meaning round in software. The codec reports one direction at a time, chosen by 0x20, and only with
+     * 0x462 cleared (tried on the tablet, 2026-12-27). */
+    void jack_start() noexcept {
+        for (const Setting &s : kJack)
+            set(s.reg, s.value);
+    }
+    enum class Jack : uint8_t { same, empty, taken };
+    Jack jack() noexcept {
+        if (!(get(0x412u) & 1u)) return Jack::same;
+        const uint8_t was = get(0x614u);
+        set(0x614u, static_cast<uint8_t>(was ^ 0x20u));
+        set(0x41au, 1u);
+        return was & 0x20u ? Jack::empty : Jack::taken;
+    }
+    /* The way of the sound, in two steps with at least 20 ms in between, which the output stage needs. Class H for best quality; values: recording
+     * of GooglebookOS playing to the headphones (2026-12-27), order: wcd934x.c and wcd-clsh-v2.c. */
+    bool to_headphones(bool second) noexcept {
+        if (second) {
+            for (const Setting &s : kHeadphoneTest)
+                update(s.reg, s.value, s.value);
+            for (const uint16_t p : kHeadphonePath)
+                set(p, 0x24u);
+            update(0x6ccu, 0x80u, 0x80u);
+            update(0x73au, 2u, 2u);
+            return bus_->good();
+        }
+        speakers(false);
+        set(0xd03u, 5u);
+        set(0xd05u, 6u);
+        for (const uint16_t p : kHeadphonePath) {
+            set(p, 0x34u); /* clock on, mute */
+            set(static_cast<uint16_t>(p + 1u), 0x4cu);
+            set(static_cast<uint16_t>(p + 4u), kHeadphoneDb);
+            set(static_cast<uint16_t>(p + 8u), 0xfdu);
+            set(static_cast<uint16_t>(p + 0xbu), 0x14u);
+            set(static_cast<uint16_t>(p + 0x12u), 1u);
+        }
+        update(0xc0fu, 3u, 0u);
+        set(0xd8bu, 0x80u);
+        set(0xd90u, 0x80u);
+        update(0x71eu, 1u, 1u);
+        update(0x73au, 2u, 0u);
+        update(0xc01u, 1u, 1u);
+        update(0xc08u, 0xfu, 0u);
+        set(0xc09u, 0xc0u);
+        update(0x608u, 6u, 4u);
+        update(0x608u, 0x40u, 0x40u);
+        Wait::wait(600u);
+        set(0x6c7u, 0x0au);
+        Wait::wait(100u);
+        update(0x608u, 8u, 8u);
+        update(0x608u, 0x80u, 0x80u);
+        Wait::wait(500u);
+        update(0x609u, 0x0cu, 8u);
+        set(0x69bu, 0x82u);
+        update(0x6ddu, 7u, 5u);
+        set(0x69cu, 0x51u);
+        set(0x6d3u, 0x84u);
+        set(0x6d6u, 0x84u);
+        update(0x609u, 0x30u, 0x30u);
+        update(0x609u, 0xc0u, 0xc0u);
+        return bus_->good();
+    }
+    bool to_speakers(bool second) noexcept {
+        if (!second) {
+            for (const Setting &s : kHeadphoneTest)
+                update(s.reg, s.value, 0u);
+            for (const uint16_t p : kHeadphonePath)
+                set(p, 0x34u);
+            update(0x609u, 0xc0u, 0u);
+            return bus_->good();
+        }
+        update(0x609u, 0x3cu, 0u);
+        update(0xc01u, 1u, 0u);
+        update(0x608u, 0x80u, 0u);
+        Wait::wait(500u);
+        update(0x608u, 0x40u, 0u);
+        Wait::wait(600u);
+        update(0x608u, 0x0cu, 0u);
+        update(0x71eu, 1u, 0u);
+        for (const uint16_t p : kHeadphonePath) {
+            set(static_cast<uint16_t>(p + 1u), 8u);
+            set(static_cast<uint16_t>(p + 0xbu), 0u);
+            set(static_cast<uint16_t>(p + 0x12u), 0u);
+            set(p, 0x44u); /* clock off, reset */
+            set(p, 4u);
+        }
+        update(0xc0fu, 3u, 3u);
+        set(0xd8bu, 0u);
+        set(0xd90u, 0u);
+        set(0xd03u, 0u);
+        set(0xd05u, 0u);
+        speakers(true);
+        return bus_->good();
+    }
     const char *reason() const noexcept { return reason_; }
 
   private:
@@ -109,6 +205,11 @@ template <class Bus, class Wait> class Wcd934x {
     };
     static constexpr Port kPorts[] = {{7u, 1u, 0u, 1u}, {0x1fu, 2u, 0u, 0xfu}, {0x3fu, 0xcu, 0x1fu, 3u}, {7u, 6u, 0u, 1u}, {0x1fu, 0x12u, 0u, 0xfu}, {0x3fu, 0xdu, 0x1fu, 3u}};
 
+    /* Interpolators 7 and 8 take the sound of SLIMbus ports 16 and 17, or none. */
+    void speakers(bool on) noexcept {
+        set(0xd0fu, on ? 5u : 0u);
+        set(0xd11u, on ? 6u : 0u);
+    }
     bool stop_at(const char *where) noexcept {
         reason_ = where;
         return false;
@@ -279,7 +380,11 @@ template <class Bus, class Wait> class Wcd934x {
     }
 
     static constexpr uint16_t kDecimators[] = {0xa31u, 0xa41u};
-    static constexpr uint8_t kMicrophoneDb = 28u;
+    static constexpr uint16_t kHeadphonePath[] = {0xb55u, 0xb69u};                /* interpolators 1 and 2 */
+    static constexpr Setting kJack[] = {{0x462u, 0u},    {0x40au, 0xf2u}, {0x720u, 0x82u}, {0x721u, 6u},  {0x722u, 0xa6u},
+                                        {0x724u, 0u},    {0x656u, 0x30u}, {0x615u, 9u},    {0x614u, 5u}, {0x41au, 0xffu}, {0x614u, 0x85u}};
+    static constexpr Setting kHeadphoneTest[] = {{0x6d4u, 1u}, {0x6d7u, 1u}};     /* overcurrent detection */
+    static constexpr uint8_t kMicrophoneDb = 28u, kHeadphoneDb = 0x100u - 12u;
     static constexpr uint8_t kAll = 15u, kQuietest = 12u, kPlaying = 4u; /* gain of the output stage, the smaller the louder */
     Bus *bus_ = nullptr;
     uint8_t interface_ = 0u, codec_ = 0u, amp_[kAmps] = {}, number_ = 0u;

@@ -3,7 +3,7 @@
 
 Mesa's sources are pinned and patched as in build-mesa.py; on top come malum-metal/mesa/patches/turnip.patch and the kernel interface
 malum-metal/mesa/turnip/tu_knl_malum.cc. Output in build/adreno: lib/ (the archives in link order, turnip.link) and mesa/include.
-  build-turnip.py --sdk build/MacOSX.sdk [--tests]     --tests: also bin/adreno-test and bin/turnip-test for the device
+  build-turnip.py --sdk build/MacOSX.sdk [--tests]     --tests: also bin/adreno-test, bin/blit-test and bin/turnip-test for the device
 Tools: python3 -m venv build/pytools && build/pytools/bin/pip install meson ninja mako pyyaml packaging; glslang, flex, bison, LLVM with lld.
 """
 import argparse
@@ -102,12 +102,14 @@ def main() -> None:
     bindir.mkdir(exist_ok=True)
     system = ['-fuse-ld=lld', '-framework', 'IOKit', '-framework', 'CoreFoundation', '-Wl,-dead_strip']
     run(['clang', *TARGET, sdk, '-O2', '-Wall', ROOT / 'malum-kext/tools/adreno/adreno-test.c', *system, '-o', bindir / 'adreno-test'])
+    run(['clang++', *TARGET, sdk, '-O2', '-Wall', '-std=c++20', '-fno-exceptions', '-fno-rtti', f'-I{ROOT}/malum-kext', tests / 'blit_test.cpp', *system,
+         '-o', bindir / 'blit-test'])
     with tempfile.TemporaryDirectory(dir=OUT) as td:
         for stage in ('vert', 'frag'):
             run(['glslang', '-V', '--quiet', '--vn', f'turnip_test_{stage}', '-o', f'{td}/turnip_test_{stage}.h', tests / f'turnip_test.{stage}'])
         run(['clang', *TARGET, sdk, '-O2', '-Wall', f'-I{tree}/include', f'-I{td}', '-c', tests / 'turnip_test.c', '-o', f'{td}/turnip_test.o'])
         run(['clang++', *TARGET, sdk, '-stdlib=libc++', f'{td}/turnip_test.o', *link, *system, '-o', bindir / 'turnip-test'])
-    print(f'OK {bindir}/adreno-test and turnip-test')
+    print(f'OK {bindir}/adreno-test, blit-test and turnip-test')
 
 
 if __name__ == '__main__':

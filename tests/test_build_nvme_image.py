@@ -285,6 +285,26 @@ class TestServicesAndSleep(unittest.TestCase):
         self.assertTrue(bni.build_parser().parse_args(["--no-screensaver"]).no_screensaver)
         self.assertFalse(bni.build_parser().parse_args([]).no_screensaver)
 
+    def test_audiomxd_follows_the_owner_of_the_console(self) -> None:
+        with mock.patch("os.chown"), mock.patch("builtins.print"):
+            bni.audiomxd_with_user(self.data)
+        daemon = plistlib.loads((self.data / f"Library/LaunchDaemons/{bni.AUDIOMXD}.plist").read_bytes())
+        self.assertTrue(daemon["RunAtLoad"] and daemon["KeepAlive"])
+        tools, log, owner = (Path(self.tmp.name, n) for n in ("tools", "log", "owner"))
+        tools.mkdir()
+        for name, body in (("stat", f'cat "{owner}"'), ("launchctl", f'echo "$1" >> "{log}"; [ "$1" != print ]'),
+                           ("notifyutil", f'read -r uid; echo "$uid" > "{owner}"; echo changed')):
+            (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+            (tools / name).chmod(0o755)
+        shell, flag, script = daemon["ProgramArguments"]
+        for path in ("/usr/bin/stat", "/bin/launchctl", "/usr/bin/notifyutil"):
+            script = script.replace(path, str(tools / Path(path).name))
+        for before, after, wanted in (("0", "501", ["print", "enable", "bootstrap", "disable"]), ("501", "0", ["disable", "bootout"])):
+            owner.write_text(before)
+            log.unlink(missing_ok=True)
+            subprocess.run([shell, flag, script.replace("sleep 2", ":")], input=f"{after}\n", text=True, check=True)
+            self.assertEqual(log.read_text().split()[-len(wanted):], wanted)
+
     def test_settings_index_agent_waits_for_the_first_pass(self) -> None:
         with mock.patch("os.chown"), mock.patch("builtins.print"):
             bni.keep_settings_index(self.data)

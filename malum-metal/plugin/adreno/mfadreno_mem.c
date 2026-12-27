@@ -176,7 +176,7 @@ VkComponentMapping mfadreno_swizzle(uint32_t swizzle) {
 struct scratch {
     VkFormat format;
     uint32_t w, h, depth, levels, swizzle, serial;
-    bool attachment;
+    enum mfadreno_use use;
     VkDeviceMemory memory;
     uint64_t bytes;
     struct mfadreno_image im;
@@ -199,13 +199,13 @@ static VkImageAspectFlags aspect(VkFormat f) {
                                                 : VK_IMAGE_ASPECT_COLOR_BIT;
 }
 
-bool mfadreno_scratch_image(VkFormat format, uint32_t w, uint32_t h, uint32_t depth, uint32_t levels, uint32_t swizzle, bool attachment, uint32_t serial,
+bool mfadreno_scratch_image(VkFormat format, uint32_t w, uint32_t h, uint32_t depth, uint32_t levels, uint32_t swizzle, enum mfadreno_use use, uint32_t serial,
                             struct mfadreno_image *out) {
     struct scratch *slot = NULL;
     for (unsigned i = 0; i < MAX_IMAGES; ++i) {
         struct scratch *s = &images[i];
         if (s->format == format && s->w == w && s->h == h && s->depth == depth && s->levels == levels && s->swizzle == swizzle &&
-            s->attachment == attachment && s->serial != serial) {
+            s->use == use && s->serial != serial) {
             s->serial = serial;
             *out = s->im;
             return true;
@@ -223,17 +223,18 @@ bool mfadreno_scratch_image(VkFormat format, uint32_t w, uint32_t h, uint32_t de
     if (!slot) return false;
     const VkImageCreateInfo info = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = depth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D,
         .format = format, .extent = {w, h, depth}, .mipLevels = levels, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
-        .usage = !attachment                                   ? VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+        .usage = use == USE_STORED                             ? VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                 : use == USE_READ                             ? VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
                  : aspect(format) == VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT |
                                                                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
                                                                : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT};
-    struct scratch s = {format, w, h, depth, levels, swizzle, serial, attachment, VK_NULL_HANDLE, 0, {VK_NULL_HANDLE, VK_NULL_HANDLE}};
+    struct scratch s = {format, w, h, depth, levels, swizzle, serial, use, VK_NULL_HANDLE, 0, {VK_NULL_HANDLE, VK_NULL_HANDLE}};
     if (vk.CreateImage(vk.device, &info, NULL, &s.im.image) != VK_SUCCESS) return false;
     VkMemoryRequirements need;
     vk.GetImageMemoryRequirements(vk.device, s.im.image, &need);
     const VkMemoryAllocateInfo memory = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = need.size, .memoryTypeIndex = vk.local_type};
     const VkImageViewCreateInfo view = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = s.im.image,
-        .viewType = depth > 1 ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D, .format = format, .components = mfadreno_swizzle(attachment ? 0 : swizzle),
+        .viewType = depth > 1 ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D, .format = format, .components = mfadreno_swizzle(use == USE_READ ? swizzle : 0),
         .subresourceRange = {aspect(format), 0, levels, 0, 1}};
     if (vk.AllocateMemory(vk.device, &memory, NULL, &s.memory) != VK_SUCCESS || vk.BindImageMemory(vk.device, s.im.image, s.memory, 0) != VK_SUCCESS ||
         vk.CreateImageView(vk.device, &view, NULL, &s.im.view) != VK_SUCCESS) {

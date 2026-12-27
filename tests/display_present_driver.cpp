@@ -16,6 +16,14 @@ using namespace ravyn::display::present;
     } while (0)
 
 namespace {
+uint64_t seen[kWidth * kHeight + 1];
+uint32_t count(Tiles &t) { // and clears them
+    uint32_t n = 0;
+    for (auto &row : t.changed)
+        for (bool &m : row)
+            n += m, m = false;
+    return n;
+}
 void records() {
     uint32_t words[record_bytes / 4]{};
     Request r{};
@@ -29,6 +37,24 @@ void records() {
     words[0xac / 4] = 3;
     CHECK(!decode(words, sizeof words, r));
     words[0xac / 4] = 0;
+    words[0xb4 / 4] = 1280; // scaled: another size of the surface, the whole screen
+    words[0xb8 / 4] = 800;
+    CHECK(decode(words, sizeof words, r) && r.width == 1280 && r.height == 800);
+    words[0x114 / 4] = kWidth;
+    words[0x118 / 4] = kHeight;
+    CHECK(decode(words, sizeof words, r));
+    CHECK(r.whole());
+    words[0x10c / 4] = 100; // borders left and right, but nothing beyond the screen
+    CHECK(!decode(words, sizeof words, r));
+    words[0x114 / 4] = kWidth - 200;
+    CHECK(decode(words, sizeof words, r) && !r.whole() && r.to.x == 100 && r.to.y == 0 && r.to.width == int32_t(kWidth - 200));
+    words[0x114 / 4] = UINT32_MAX;
+    CHECK(!decode(words, sizeof words, r));
+    words[0x10c / 4] = 0;
+    words[0x114 / 4] = kWidth;
+    words[0x118 / 4] = kHeight;
+    words[0xb8 / 4] = 0;
+    CHECK(!decode(words, sizeof words, r));
     words[0xb4 / 4] = kWidth;
     words[0xb8 / 4] = kHeight;
     CHECK(decode(words, sizeof words, r));
@@ -142,19 +168,19 @@ void halves() {
         }
     a[kWidth * kHeight] = 0x1234;
     scanout::Image desktop{reinterpret_cast<uint8_t *>(source), kWidth, kHeight, pitch, sizeof source};
-    Request r{1, 1, false, {}};
-    CHECK(!c.compose(r, desktop, 0x34324241u, {}, nullptr, a) && !c.has_frame);
+    Request r{1, 1, 0, 0, {}, false, {}};
+    CHECK(!c.compose(r, desktop, 0x34324241u, {}, a, seen) && !c.has_frame);
     auto short_image = desktop;
     --short_image.bytes;
-    CHECK(!c.compose(r, short_image, rgha, {}, nullptr, a) && !c.has_frame);
+    CHECK(!c.compose(r, short_image, rgha, {}, a, seen) && !c.has_frame);
     auto narrow = desktop;
     narrow.pitch = kWidth * 8 - 2;
-    CHECK(!c.compose(r, narrow, rgha, {}, nullptr, a));
+    CHECK(!c.compose(r, narrow, rgha, {}, a, seen));
     auto odd = desktop;
     odd.pixels += 4;
     odd.bytes -= 8;
-    CHECK(!c.compose(r, odd, rgha, {}, nullptr, a));
-    CHECK(c.compose(r, desktop, rgha, {}, nullptr, a) && c.has_frame);
+    CHECK(!c.compose(r, odd, rgha, {}, a, seen));
+    CHECK(c.compose(r, desktop, rgha, {}, a, seen) && c.has_frame);
     const uint32_t blue_out[4] = {0, 0, 255, 255};
     for (uint32_t y = 0; y < kHeight; ++y)
         for (uint32_t x = 0; x < kWidth; ++x) {
@@ -162,44 +188,65 @@ void halves() {
             CHECK(a[y * kWidth + x] == (0xff000000u | red << 16 | 128u << 8 | blue_out[(x + y) & 3]));
         }
     CHECK(a[0] == 0xff008000u && a[kWidth - 1] == 0xffff80ffu && a[kWidth * kHeight] == 0x1234);
+    // The same frame again draws nothing; a changed pixel draws its tile, also the one under the cursor.
+    CHECK(count(c.tiles) == Tiles::across * Tiles::down);
+    CHECK(c.compose(r, desktop, rgha, {}, a, seen) && count(c.tiles) == 0);
+    source[(kHeight - 1) * (pitch / 2) + (kWidth - 1) * 4 + 1] = 0x3c00;
+    CHECK(c.compose(r, desktop, rgha, {}, a, seen) && count(c.tiles) == 1);
+    CHECK(a[kWidth * kHeight - 1] == (0xffffff00u | blue_out[(kWidth + kHeight - 2) & 3]));
+    uint32_t dot = 0xff112233;
+    scanout::Image pointer{reinterpret_cast<uint8_t *>(&dot), 1, 1, 4, 4};
+    r.cursor_changed = true;
+    r.pointer = {3, {0, 0, 1, 1}, {0, 0, 1, 1}};
+    CHECK(c.compose(r, desktop, rgha, pointer, a, seen) && count(c.tiles) == 1 && a[0] == dot);
+    r.cursor_changed = false;
+    source[1] = 0;
+    CHECK(c.compose(r, desktop, rgha, {}, a, seen) && count(c.tiles) == 1 && a[0] == dot);
+    r.cursor_changed = true;
+    r.pointer = {};
+    CHECK(c.compose(r, desktop, rgha, {}, a, seen) && count(c.tiles) == 1 && a[0] == 0xff000000u);
+    // After the console everything is drawn anew.
+    c.forget();
+    a[5] = 0;
+    CHECK(c.compose(r, desktop, rgha, {}, a, seen) && count(c.tiles) == Tiles::across * Tiles::down && a[5] != 0);
 }
 
 void compose() {
-    static uint32_t source[(kWidth + 2) * kHeight], a[kWidth * kHeight + 1], b[kWidth * kHeight + 1];
+    static uint32_t source[(kWidth + 2) * kHeight], a[kWidth * kHeight + 1];
     static Composer c{};
-    a[kWidth * kHeight] = b[kWidth * kHeight] = 0x1234;
+    a[kWidth * kHeight] = 0x1234;
     for (unsigned y = 0; y < kHeight; ++y)
         for (unsigned x = 0; x < kWidth; ++x)
             source[y * (kWidth + 2) + x] = (x + y) & 255;
     uint32_t arrow[4] = {0xffffffff, 0x80800000, 0x0, 0xff336699};
     scanout::Image desktop{reinterpret_cast<uint8_t *>(source), kWidth, kHeight, kStride + 8, sizeof source};
     scanout::Image pointer{reinterpret_cast<uint8_t *>(arrow), 2, 2, 8, sizeof arrow};
-    Request r{1, 0, true, {3, {0, 0, 2, 2}, {-1, -1, 2, 2}}};
-    CHECK(!c.compose(r, {}, bgra, pointer, nullptr, a));
+    Request r{1, 0, 0, 0, {}, true, {3, {0, 0, 2, 2}, {-1, -1, 2, 2}}};
+    CHECK(!c.compose(r, {}, bgra, pointer, a, seen));
     r.desktop = 1;
     auto short_image = desktop;
     --short_image.bytes;
-    CHECK(!c.compose(r, short_image, bgra, pointer, nullptr, a) && !c.has_frame);
-    CHECK(c.compose(r, desktop, bgra, pointer, nullptr, a));
+    CHECK(!c.compose(r, short_image, bgra, pointer, a, seen) && !c.has_frame);
+    CHECK(c.compose(r, desktop, bgra, pointer, a, seen));
     CHECK(a[0] == 0xff336699 && a[kWidth + 8] == 0xff000009);
     r.desktop = 0;
     r.pointer.destination = {20, 0, 2, 2};
-    CHECK(!c.compose(r, {}, bgra, pointer, a, a));
-    CHECK(c.compose(r, {}, bgra, pointer, a, b));
-    CHECK(b[0] == 0xff000000 && b[20] == 0xffffffff && b[21] == 0xff80000a);
-    CHECK(b[kWidth + 20] == 0xff000015 && b[kWidth + 21] == 0xff336699);
-    r.pointer.destination = {INT32_MIN, INT32_MAX, 129, 2};
-    CHECK(!c.compose(r, {}, bgra, pointer, b, a));
+    CHECK(count(c.tiles) == Tiles::across * Tiles::down);
+    CHECK(c.compose(r, {}, bgra, pointer, a, seen));
+    CHECK(a[0] == 0xff000000 && a[20] == 0xffffffff && a[21] == 0xff80000a);
+    CHECK(a[kWidth + 20] == 0xff000015 && a[kWidth + 21] == 0xff336699);
+    r.pointer.destination = {INT32_MIN, INT32_MAX, 513, 2};
+    CHECK(!c.compose(r, {}, bgra, pointer, a, seen));
     r.pointer.destination.width = 2;
-    CHECK(c.compose(r, {}, bgra, pointer, b, a) && a[20] == 0xff000014);
+    CHECK(c.compose(r, {}, bgra, pointer, a, seen) && a[20] == 0xff000014);
     r.pointer.destination = {kWidth - 1, kHeight - 1, 4, 4};
-    CHECK(c.compose(r, {}, bgra, pointer, a, b) && b[kWidth * kHeight - 1] == 0xffffffff);
+    CHECK(c.compose(r, {}, bgra, pointer, a, seen) && a[kWidth * kHeight - 1] == 0xffffffff);
     r.pointer = {};
-    CHECK(c.compose(r, {}, bgra, {}, b, a));
+    CHECK(c.compose(r, {}, bgra, {}, a, seen));
     for (unsigned y = 0; y < kHeight; ++y)
         for (unsigned x = 0; x < kWidth; ++x)
             CHECK(a[y * kWidth + x] == (0xff000000 | ((x + y) & 255)));
-    CHECK(a[kWidth * kHeight] == 0x1234 && b[kWidth * kHeight] == 0x1234);
+    CHECK(a[kWidth * kHeight] == 0x1234);
 }
 
 } // namespace

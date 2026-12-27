@@ -623,6 +623,9 @@ ravyn::IOAudioControl *kpi_IOAudioLevelControl_createVolumeControl(int32_t initi
 ravyn::IOAudioControl *kpi_IOAudioToggleControl_createMuteControl(bool initial, uint32_t channel, const char *channelName, uint32_t id, uint32_t usage);
 void kpi_IOAudioControl_setValueChangeHandler(ravyn::IOAudioControl *self,
                                               int (*handler)(ravyn::OSObject *, ravyn::IOAudioControl *, int32_t, int32_t), ravyn::OSObject *target);
+ravyn::IOReturn kpi_IOAudioControl_setValue(ravyn::IOAudioControl *self, int32_t value);
+ravyn::IOAudioControl *kpi_IOAudioSelectorControl_createOutputSelector(int32_t initial, uint32_t channel, const char *channelName, uint32_t id);
+ravyn::IOReturn kpi_IOAudioSelectorControl_addAvailableSelection(ravyn::IOAudioControl *self, int32_t value, const char *name);
 void kpi_IOAudioEngine_ctor(void *self, const ravyn::OSMetaClass *meta);
 void kpi_IOAudioEngine_dtor(void *self);
 void kpi_IOAudioEngine_free(void *self);

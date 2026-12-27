@@ -151,6 +151,28 @@ static VkResult create_layout(void) {
                                                .pushConstantRangeCount = 1, .pPushConstantRanges = &push};
     return vk.CreatePipelineLayout(vk.device, &layout, NULL, &vk.layout);
 }
+static VkResult create_kernel_layout(void) {
+    VkDescriptorSetLayoutBinding b[BIND_KERNEL_COUNT];
+    VkDescriptorBindingFlags flags[BIND_KERNEL_COUNT];
+    for (uint32_t i = 0; i < BIND_KERNEL_COUNT; ++i) {
+        b[i] = (VkDescriptorSetLayoutBinding){.binding = i, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+                                              .descriptorType = i < BIND_TEXTURE   ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                                                                : i < BIND_SAMPLER ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
+                                                                : i < BIND_STORE   ? VK_DESCRIPTOR_TYPE_SAMPLER
+                                                                                   : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
+        flags[i] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+    }
+    const VkDescriptorSetLayoutBindingFlagsCreateInfo extra = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
+                                                               .bindingCount = BIND_KERNEL_COUNT, .pBindingFlags = flags};
+    const VkDescriptorSetLayoutCreateInfo set = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .pNext = &extra,
+                                                 .bindingCount = BIND_KERNEL_COUNT, .pBindings = b};
+    const VkResult r = vk.CreateDescriptorSetLayout(vk.device, &set, NULL, &vk.kernel_set_layout);
+    if (r != VK_SUCCESS) return r;
+    const VkPushConstantRange push = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 2 * PUSH_STAGE};
+    const VkPipelineLayoutCreateInfo layout = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
+                                               .pSetLayouts = &vk.kernel_set_layout, .pushConstantRangeCount = 1, .pPushConstantRanges = &push};
+    return vk.CreatePipelineLayout(vk.device, &layout, NULL, &vk.kernel_layout);
+}
 
 static void report(const char *message) { mfcpu_log("GPU: %s", message); }
 
@@ -181,6 +203,7 @@ static void open_device(void) {
     if (r == VK_SUCCESS) step = "device", r = create_device();
     if (r == VK_SUCCESS) step = "memory types", r = memory_types() ? VK_SUCCESS : VK_ERROR_UNKNOWN;
     if (r == VK_SUCCESS) step = "layout", r = create_layout();
+    if (r == VK_SUCCESS) r = create_kernel_layout();
     if (r != VK_SUCCESS) {
         mfcpu_log("CPU: no Adreno GPU (%s: %d), drawing on the CPU", step, r);
         return;

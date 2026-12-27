@@ -11,13 +11,13 @@
     X(GetImageMemoryRequirements) X(AllocateMemory) X(FreeMemory) X(BindImageMemory) X(CreateImageView) X(DestroyImageView) X(CreateBuffer) \
     X(DestroyBuffer) X(BindBufferMemory) X(GetBufferMemoryRequirements) X(GetBufferDeviceAddress) X(MapMemory) X(CreateDescriptorSetLayout) \
     X(CreateDescriptorPool) X(ResetDescriptorPool) X(AllocateDescriptorSets) X(UpdateDescriptorSets) X(CreatePipelineLayout) \
-    X(CreateGraphicsPipelines) X(DestroyPipeline) X(CreatePipelineCache) X(DestroyPipelineCache) X(GetPipelineCacheData) X(CreateSampler) X(CreateCommandPool) \
+    X(CreateGraphicsPipelines) X(CreateComputePipelines) X(DestroyPipeline) X(CreatePipelineCache) X(DestroyPipelineCache) X(GetPipelineCacheData) X(CreateSampler) X(CreateCommandPool) \
     X(ResetCommandPool) X(AllocateCommandBuffers) X(BeginCommandBuffer) X(EndCommandBuffer) X(QueueSubmit) X(CreateFence) X(ResetFences) \
     X(WaitForFences) X(CmdBeginRendering) X(CmdEndRendering) X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdPushConstants) X(CmdSetViewport) \
     X(CmdSetScissor) X(CmdSetCullMode) X(CmdSetFrontFace) X(CmdSetPrimitiveTopology) X(CmdSetPrimitiveRestartEnable) X(CmdSetDepthTestEnable) \
     X(CmdSetDepthWriteEnable) X(CmdSetDepthCompareOp) X(CmdSetDepthBiasEnable) X(CmdSetDepthBias) X(CmdSetStencilTestEnable) X(CmdSetStencilOp) \
     X(CmdSetStencilCompareMask) X(CmdSetStencilWriteMask) X(CmdSetStencilReference) X(CmdSetBlendConstants) X(CmdBindVertexBuffers2) \
-    X(CmdBindIndexBuffer) X(CmdDraw) X(CmdDrawIndexed) X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer)
+    X(CmdBindIndexBuffer) X(CmdDraw) X(CmdDrawIndexed) X(CmdDispatch) X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer)
 
 struct mfadreno_vk {
 #define X(n) PFN_vk##n n;
@@ -26,8 +26,8 @@ struct mfadreno_vk {
     VkPhysicalDevice physical;
     VkDevice device;
     VkQueue queue;
-    VkDescriptorSetLayout set_layout;
-    VkPipelineLayout layout;
+    VkDescriptorSetLayout set_layout, kernel_set_layout;
+    VkPipelineLayout layout, kernel_layout;
     uint32_t shared_type, local_type; /* memory types: mapped uncached; any */
 };
 extern struct mfadreno_vk mfadreno_vk;
@@ -39,6 +39,8 @@ enum {
     BIND_SAMPLER = 47,  /* by [[sampler(n)]], then the function's constexpr samplers */
     BIND_FETCH = 71,    /* render targets the function reads */
     BIND_COUNT = 75,
+    BIND_STORE = 71,    /* compute functions have one set, with the textures they write in place of the render targets */
+    BIND_KERNEL_COUNT = 87,
     MAX_SAMPLERS = 24,
     MAX_POINTERS = 16,  /* other buffers: their addresses are pushed, 128 bytes per stage */
     PUSH_STAGE = 128,
@@ -52,11 +54,24 @@ struct mfadreno_stage {
     uint8_t pointer[MAX_POINTERS]; /* buffer slots whose address is pushed */
     uint32_t pointers;
     uint32_t written;         /* buffer slots the function writes */
+    uint32_t stored;          /* texture slots a compute function writes */
+    bool barriers;            /* its threads wait for each other */
 };
 struct mfadreno_program {
-    struct mfadreno_stage vs, fs;
+    struct mfadreno_stage vs, fs; /* a compute function: vs */
     VkPipeline pipeline;
 };
+
+/* Making pipelines (mfadreno_pipe.c, mfadreno_kernel.c). kernel: NULL for render functions. */
+struct nir_shader *mfadreno_from_air(const void *bitcode, size_t size, const char *name, const struct mf_air_constants *fc,
+                                     const struct mfrp_linked_function *linked, unsigned linked_count, struct mf_air_varyings *varyings,
+                                     const struct mfadreno_kernel_desc *kernel, struct mfadreno_stage *st, char *err, size_t err_size);
+/* NULL, or why the function cannot run on the GPU. */
+const char *mfadreno_lower_kernel(struct nir_shader *s, const struct mfadreno_kernel_desc *d, struct mfadreno_stage *st);
+/* One of the two; a trap of the compiler comes back as *sig. */
+VkResult mfadreno_create_pipeline(const VkGraphicsPipelineCreateInfo *render, const VkComputePipelineCreateInfo *kernel, VkPipelineCache cache,
+                                  VkPipeline *out, int *sig);
+bool mfadreno_on_deep_stack(void (*f)(void *), void *arg);
 
 VkFormat mfadreno_pixel_format(uint32_t mtl);   /* VK_FORMAT_UNDEFINED: not supported */
 VkFormat mfadreno_vertex_format(uint8_t mtl);
@@ -66,6 +81,11 @@ enum { MFADRENO_KEY_BYTES = 32 };
 /* false: this process has no cache directory */
 bool mfadreno_cache_key(const struct mfrp_pipeline_desc *d, const struct mf_air_constants *vs_fc, const struct mf_air_constants *fs_fc,
                         uint8_t key[MFADRENO_KEY_BYTES]);
+/* The parts of a key: the compiler (false: no cache directory) and a function. */
+struct blake3_hasher;
+bool mfadreno_cache_begin(struct blake3_hasher *h);
+void mfadreno_cache_function(struct blake3_hasher *h, const void *code, size_t size, const char *name, const struct mf_air_constants *constants,
+                             const struct mfrp_linked_function *linked, unsigned linked_count);
 /* Fills everything of p but the pipeline; the caller destroys the cache. */
 bool mfadreno_cache_load(const uint8_t key[MFADRENO_KEY_BYTES], struct mfadreno_program *p, VkPipelineCache *cache);
 void mfadreno_cache_store(const uint8_t key[MFADRENO_KEY_BYTES], const struct mfadreno_program *p, VkPipelineCache cache);
@@ -97,7 +117,8 @@ struct mfadreno_image {
     VkImage image;
     VkImageView view;
 };
-bool mfadreno_scratch_image(VkFormat format, uint32_t w, uint32_t h, uint32_t depth, uint32_t levels, uint32_t swizzle, bool attachment, uint32_t serial,
+enum mfadreno_use { USE_READ, USE_ATTACHMENT, USE_STORED };
+bool mfadreno_scratch_image(VkFormat format, uint32_t w, uint32_t h, uint32_t depth, uint32_t levels, uint32_t swizzle, enum mfadreno_use use, uint32_t serial,
                             struct mfadreno_image *out);
 VkSampler mfadreno_sampler(const struct mfcs_sampler *s);
 VkComponentMapping mfadreno_swizzle(uint32_t swizzle);

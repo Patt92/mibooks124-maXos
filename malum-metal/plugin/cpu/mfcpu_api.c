@@ -5,6 +5,7 @@
  * the CPU cores (threadgroups spread over the workers, each threadgroup one interpreter batch),
  * so it is complete when mfcs_dispatch returns. Every message says "CPU" (AGENTS.md: the CPU path
  * stays identifiable). */
+#include "mfcpu_gpu_kernel.h"
 #include "mfcpu_cache.h"
 #include "mfcpu_render.h"
 
@@ -220,6 +221,7 @@ struct mfcpu_prog *mfcpu_translate(const void *bitcode, size_t size, const char 
 
 struct mfcs_pipeline {
     struct mfcpu_prog *prog;
+    struct mfcpu_gpu_kernel *gpu; /* NULL: only the CPU can run it */
     struct mf_air_info info;
     struct mfcs_sampler inline_samplers[MFCPU_INLINE_SAMPLERS];
 };
@@ -257,6 +259,7 @@ struct mfcs_pipeline *mfcs_pipeline_create_linked(const void *bitcode, size_t si
         free(p);
         return NULL;
     }
+    p->gpu = mfcpu_gpu_kernel_new(bitcode, size, name, constants, linked_count);
     mfcpu_log("CPU: kernel %s ready (%u instructions, %u slots, %llu us)", p->prog->name, p->prog->count,
               p->prog->slots, (unsigned long long)(mfcpu_now_us() - t0));
     return p;
@@ -299,6 +302,7 @@ struct mfcs_pipeline *mfcs_pipeline_create_fc(const void *bitcode, size_t size, 
 
 void mfcs_pipeline_destroy(struct mfcs_pipeline *p) {
     if (!p) return;
+    mfcpu_gpu_kernel_free(p->gpu);
     mfcpu_prog_free(p->prog);
     free(p);
 }
@@ -458,12 +462,23 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
     }
     d->has_grid = grid != NULL;
     int ok = 1;
+    bool on_gpu = false;
     if (lanes > MFCPU_MAX_LANES) {
         snprintf(err, err_size, "CPU: %s: threadgroup of %llu threads (at most %u)", p->prog->name,
                  (unsigned long long)lanes, MFCPU_MAX_LANES);
         ok = 0;
     }
+    struct mfcpu_gpu_check *check = NULL;
     if (ok && total && total <= UINT32_MAX) {
+        check = mfcpu_gpu_check_begin(p->gpu, bind);
+        const int r = mfcpu_gpu_kernel_run(p->gpu, bind, d->groups, d->tpg, grid ? d->grid : NULL);
+        if (r > 0 && !check) {
+            pthread_mutex_destroy(&d->lock);
+            free(d);
+            return 1;
+        }
+        mfcpu_gpu_check_middle(check);
+        on_gpu = r > 0;
         d->lanes = (uint32_t)lanes;
         d->total = (uint32_t)total;
         for (unsigned i = 0; i < MFCS_MAX_BUFFERS; i++)
@@ -503,6 +518,7 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
             ok = 0;
         }
     }
+    mfcpu_gpu_check_end(p->gpu, check, ok && on_gpu);
     const uint64_t us = mfcpu_now_us() - t0;
     if (us > 50000)
         mfcpu_log("CPU: slow dispatch %s %ux%ux%u x %ux%ux%u: %llu us", p->prog->name, d->groups[0], d->groups[1],

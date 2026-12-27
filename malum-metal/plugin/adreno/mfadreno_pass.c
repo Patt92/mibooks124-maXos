@@ -32,7 +32,7 @@ struct stand_in {
 };
 /* One pass being recorded. Large, and only one at a time (mfadreno_lock). */
 struct recorder {
-    struct mfrp_pass *pass;
+    struct mfrp_pass *pass; /* NULL: a compute function */
     char *err;
     size_t err_size;
     uint32_t serial;
@@ -45,7 +45,8 @@ struct recorder {
     bool unseen; /* the targets hold something that functions reading them would not see yet */
     VkImage targets[MFRP_MAX_RTS];
     VkImageView target_views[MFRP_MAX_RTS];
-    struct stand_in stand_in[MFRP_MAX_RTS];
+    struct stand_in stand_in[MFRP_MAX_RTS], stored[16];
+    unsigned nstored;
 };
 static struct recorder rec;
 static VkCommandPool command_pool;
@@ -74,13 +75,14 @@ static VkDescriptorSet new_set(struct recorder *r) {
     if (k == MAX_POOLS) return VK_NULL_HANDLE;
     if (!pools[k]) {
         const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 31 * SETS_PER_POOL}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 16 * SETS_PER_POOL},
-            {VK_DESCRIPTOR_TYPE_SAMPLER, MAX_SAMPLERS * SETS_PER_POOL}, {VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 4 * SETS_PER_POOL}};
-        const VkDescriptorPoolCreateInfo info = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = SETS_PER_POOL, .poolSizeCount = 4,
+            {VK_DESCRIPTOR_TYPE_SAMPLER, MAX_SAMPLERS * SETS_PER_POOL}, {VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 4 * SETS_PER_POOL},
+            {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 16 * SETS_PER_POOL}};
+        const VkDescriptorPoolCreateInfo info = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = SETS_PER_POOL, .poolSizeCount = 5,
                                                  .pPoolSizes = sizes};
         if (vk.CreateDescriptorPool(vk.device, &info, NULL, &pools[k]) != VK_SUCCESS) return VK_NULL_HANDLE;
     }
     const VkDescriptorSetAllocateInfo info = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = pools[k], .descriptorSetCount = 1,
-                                              .pSetLayouts = &vk.set_layout};
+                                              .pSetLayouts = r->pass ? &vk.set_layout : &vk.kernel_set_layout};
     VkDescriptorSet set = VK_NULL_HANDLE;
     if (vk.AllocateDescriptorSets(vk.device, &info, &set) != VK_SUCCESS) return VK_NULL_HANDLE;
     r->sets++;
@@ -144,7 +146,7 @@ static bool copied_image(struct recorder *r, const struct mfadreno_import *im, c
     const uint32_t levels = MAX(t->levels, 1u), depth = t->kind == MFCS_TEX_3D ? MAX(t->layers, 1u) : 1u;
     struct mfadreno_image image;
     VkBufferImageCopy copy[MFCS_MAX_LEVELS];
-    if (!mfadreno_scratch_image(format, t->width, t->height, depth, levels, t->swizzle, false, r->serial, &image)) return refuse(r, "no memory for a texture");
+    if (!mfadreno_scratch_image(format, t->width, t->height, depth, levels, t->swizzle, USE_READ, r->serial, &image)) return refuse(r, "no memory for a texture");
     for (uint32_t l = 0; l < levels; ++l) {
         const uint64_t offset = l ? t->level_offset[l] : t->offset;
         const uint32_t pitch = l ? t->level_pitch[l] : t->pitch, w = MAX(t->width >> l, 1u), h = MAX(t->height >> l, 1u), d = MAX(depth >> l, 1u);
@@ -162,7 +164,7 @@ static bool copied_image(struct recorder *r, const struct mfadreno_import *im, c
     to.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     to.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     to.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-    vk.CmdPipelineBarrier(r->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, 0, 0, NULL, 0, NULL, 1, &to);
+    vk.CmdPipelineBarrier(r->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &to);
     *view = image.view;
     return true;
 }
@@ -192,6 +194,46 @@ static bool texture_view(struct recorder *r, const struct mfcs_texture *t, VkIma
     return true;
 }
 
+/* A texture a compute function writes, where it lies. */
+static bool stored_view(struct recorder *r, const struct mfcs_texture *t, VkImageView *view) {
+    const VkFormat format = mfadreno_pixel_format(t->pixel_format);
+    const uint32_t bpp = mfcpu_format_bytes(t->pixel_format);
+    const bool srgb = t->pixel_format == 11 || t->pixel_format == 31 || t->pixel_format == 71 || t->pixel_format == 81;
+    if (!format || !bpp || srgb || t->kind != MFCS_TEX_2D || t->layers > 1 || t->levels > 1)
+        return refuse(r, "writes a texture of format %u, kind %u, %u layers, %u levels", t->pixel_format, t->kind, t->layers, t->levels);
+    if (r->nviews == MAX_VIEWS) return refuse(r, "more than %u textures", MAX_VIEWS);
+    const uint64_t bytes = (uint64_t)t->pitch * (t->height - 1u) + (uint64_t)t->width * bpp;
+    const struct mfadreno_import *im = object(r, t->handle, t->offset, bytes);
+    if (!im) return false;
+    if (!in_place(im, t->offset, t->pitch, bpp)) { /* in an image of the driver, with the old contents, and copied back */
+        struct mfadreno_image image;
+        if (t->pitch % bpp || (im->skew + t->offset) % MAX(bpp, 4u) || r->nstored == 16)
+            return refuse(r, "writes a texture with pitch %u at offset %u", t->pitch, t->offset);
+        if (!mfadreno_scratch_image(format, t->width, t->height, 1, 1, 0, USE_STORED, r->serial, &image)) return refuse(r, "no memory for a texture");
+        if (!will_write(r, t->handle, im, t->offset, bytes)) return false;
+        const VkBufferImageCopy copy = {.bufferOffset = im->skew + t->offset, .bufferRowLength = t->pitch / bpp, .bufferImageHeight = t->height,
+                                        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {t->width, t->height, 1}};
+        VkImageMemoryBarrier to = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .newLayout = VK_IMAGE_LAYOUT_GENERAL, .image = image.image, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        vk.CmdPipelineBarrier(r->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &to);
+        vk.CmdCopyBufferToImage(r->cb, im->buffer, image.image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+        to.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        to.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        to.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+        vk.CmdPipelineBarrier(r->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &to);
+        r->stored[r->nstored++] = (struct stand_in){image.image, im->buffer, copy};
+        *view = image.view;
+        return true;
+    }
+    struct view v = {.t = {.handle = UINT32_MAX}}; /* never found as one to read */
+    if (!will_write(r, t->handle, im, t->offset, bytes) ||
+        !linear_image(r, im, t->offset, format, t->width, t->height, t->pitch, VK_IMAGE_USAGE_STORAGE_BIT, 0, &v.image, &v.view))
+        return false;
+    r->views[r->nviews++] = v;
+    *view = v.view;
+    return true;
+}
+
 /* What a buffer binding holds from its offset on, for the CPU. */
 static const uint8_t *bound(const struct mfcs_buffer *b, uint64_t *avail) {
     if (b->bytes && b->bytes_len) {
@@ -216,9 +258,9 @@ static bool copy_buffer(struct recorder *r, const struct mfcs_buffer *b, uint32_
 }
 
 static bool bind_stage(struct recorder *r, const struct mfadreno_stage *st, const struct mfrp_stage_bindings *b, unsigned stage, VkDescriptorSet *set) {
-    VkWriteDescriptorSet w[BIND_COUNT];
+    VkWriteDescriptorSet w[BIND_KERNEL_COUNT];
     VkDescriptorBufferInfo buffers[31];
-    VkDescriptorImageInfo images[16 + MAX_SAMPLERS + MFRP_MAX_RTS];
+    VkDescriptorImageInfo images[16 + MAX_SAMPLERS + 16];
     unsigned n = 0, k = 0;
     uint64_t push[MAX_POINTERS];
     if (!(*set = new_set(r))) return refuse(r, "too many draws in a pass");
@@ -241,6 +283,14 @@ static bool bind_stage(struct recorder *r, const struct mfadreno_stage *st, cons
         WRITE(BIND_UBO + i, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &buffers[i]);
     }
     for (unsigned i = 0; i < 16; ++i) {
+        if (st->stored >> i & 1) {
+            if (!b->textures[i].handle) return refuse(r, "writes texture %u, which is not bound", i);
+            images[k] = (VkDescriptorImageInfo){.imageLayout = VK_IMAGE_LAYOUT_GENERAL};
+            if (!stored_view(r, &b->textures[i], &images[k].imageView)) return false;
+            WRITE(BIND_STORE + i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &images[k]);
+            ++k;
+            continue;
+        }
         if (!(st->air.texture_mask >> i & 1)) continue;
         VkImageView view = VK_NULL_HANDLE; /* an unbound slot reads zero */
         if (b->textures[i].handle && !texture_view(r, &b->textures[i], &view)) return false;
@@ -283,7 +333,9 @@ static bool bind_stage(struct recorder *r, const struct mfadreno_stage *st, cons
         else if (!will_write(r, s->handle, im, s->offset, bytes)) return false;
         push[i] = im->address + s->offset;
     }
-    if (st->pointers) vk.CmdPushConstants(r->cb, vk.layout, VK_SHADER_STAGE_ALL_GRAPHICS, stage * PUSH_STAGE, 8 * st->pointers, push);
+    if (st->pointers)
+        vk.CmdPushConstants(r->cb, r->pass ? vk.layout : vk.kernel_layout, r->pass ? VK_SHADER_STAGE_ALL_GRAPHICS : VK_SHADER_STAGE_COMPUTE_BIT,
+                            stage * PUSH_STAGE, 8 * st->pointers, push);
     return true;
 }
 
@@ -431,7 +483,7 @@ static bool stand_in(struct recorder *r, unsigned i, const struct mfadreno_impor
     struct mfadreno_image image;
     if (c->pitch % bpp || (im->skew + c->offset) % MAX(bpp, 4u))
         return refuse(r, "colour attachment of format %u with pitch %u at offset %u", c->pixel_format, c->pitch, c->offset);
-    if (!mfadreno_scratch_image(format, r->pass->d.width, r->pass->d.height, 1, 1, 0, true, r->serial, &image)) return refuse(r, "no memory for a colour attachment");
+    if (!mfadreno_scratch_image(format, r->pass->d.width, r->pass->d.height, 1, 1, 0, USE_ATTACHMENT, r->serial, &image)) return refuse(r, "no memory for a colour attachment");
     *s = (struct stand_in){image.image, im->buffer,
         {.bufferOffset = im->skew + c->offset + (uint64_t)at.offset.y * c->pitch + (uint64_t)at.offset.x * bpp, .bufferRowLength = c->pitch / bpp,
          .bufferImageHeight = at.extent.height, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageOffset = {at.offset.x, at.offset.y, 0},
@@ -503,7 +555,7 @@ static bool depth_targets(struct recorder *r, VkRenderingAttachmentInfo *z, VkRe
     /* the format the pipelines of the pass name */
     const VkFormat format = d->pixel_format && t->pixel_format ? VK_FORMAT_D32_SFLOAT_S8_UINT : d->pixel_format ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_S8_UINT;
     struct mfadreno_image image;
-    if (!mfadreno_scratch_image(format, r->pass->d.width, r->pass->d.height, 1, 1, 0, true, r->serial, &image)) return refuse(r, "no memory for depth");
+    if (!mfadreno_scratch_image(format, r->pass->d.width, r->pass->d.height, 1, 1, 0, USE_ATTACHMENT, r->serial, &image)) return refuse(r, "no memory for depth");
     *has_z = d->pixel_format != 0;
     *has_s = t->pixel_format != 0;
     *z = (VkRenderingAttachmentInfo){.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = image.view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
@@ -530,6 +582,13 @@ static bool collect_textures(struct recorder *r) {
     return true;
 }
 
+/* The end of every recording: what was written becomes visible to the CPU. */
+static bool end_commands(struct recorder *r) {
+    const VkMemoryBarrier all = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
+    vk.CmdPipelineBarrier(r->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &all, 0, NULL, 0, NULL);
+    return vk.EndCommandBuffer(r->cb) == VK_SUCCESS || refuse(r, "command buffer not recorded");
+}
+
 static bool record(struct recorder *r, VkRect2D at) {
     VkRenderingAttachmentInfo colour[MFRP_MAX_RTS], z, s;
     uint32_t count;
@@ -544,13 +603,101 @@ static bool record(struct recorder *r, VkRect2D at) {
         if (!draw(r, &r->pass->rec[i])) return false;
     vk.CmdEndRendering(r->cb);
     copy_back(r);
-    const VkMemoryBarrier all = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
-    vk.CmdPipelineBarrier(r->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &all, 0, NULL, 0, NULL);
-    return vk.EndCommandBuffer(r->cb) == VK_SUCCESS || refuse(r, "command buffer not recorded");
+    return end_commands(r);
+}
+
+static bool lost; /* after a failure nothing runs on the GPU any more */
+
+/* Both kinds of work, with the lock held. */
+static bool begin(struct recorder *r, struct mfrp_pass *pass, char *why, size_t why_size) {
+    r->pass = pass;
+    r->err = why;
+    r->err_size = why_size;
+    r->serial = ++serial;
+    r->nviews = r->nflushed = r->nwritten = r->nstored = r->sets = 0;
+    r->unseen = true;
+    memset(r->targets, 0, sizeof(r->targets));
+    memset(r->target_views, 0, sizeof(r->target_views));
+    memset(r->stand_in, 0, sizeof(r->stand_in));
+    const bool ready = prepare_commands();
+    r->cb = command_buffer;
+    mfadreno_upload_reset();
+    return ready || refuse(r, "no command pool");
+}
+static VkResult submit(struct recorder *r) {
+    const VkSubmitInfo info = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &r->cb};
+    VkResult v = vk.QueueSubmit(vk.queue, 1, &info, fence);
+    if (v == VK_SUCCESS) v = vk.WaitForFences(vk.device, 1, &fence, VK_TRUE, UINT64_MAX);
+    lost |= v != VK_SUCCESS;
+    return v;
+}
+static void after(struct recorder *r) {
+    for (unsigned i = 0; i < r->nwritten; ++i) {
+        const uint8_t *p = mfcpu_mem_host(r->written[i].handle, r->written[i].offset, r->written[i].bytes, NULL);
+        if (p) mfadreno_cache_flush(p, r->written[i].bytes);
+    }
+    (void)vk.ResetFences(vk.device, 1, &fence);
+}
+static void clean(struct recorder *r) {
+    if (fence) (void)vk.ResetCommandPool(vk.device, command_pool, 0);
+    for (unsigned i = 0; i < r->nviews; ++i) {
+        if (!r->views[i].image) continue;
+        vk.DestroyImageView(vk.device, r->views[i].view, NULL);
+        vk.DestroyImage(vk.device, r->views[i].image, NULL);
+    }
+    for (unsigned i = 0; i < MFRP_MAX_RTS; ++i) {
+        if (!r->targets[i]) continue; /* a stand-in is kept for later passes */
+        vk.DestroyImageView(vk.device, r->target_views[i], NULL);
+        vk.DestroyImage(vk.device, r->targets[i], NULL);
+    }
+    for (unsigned i = 0; i < MAX_POOLS && pools[i]; ++i) (void)vk.ResetDescriptorPool(vk.device, pools[i], 0);
+}
+
+int mfadreno_kernel_run(const struct mfadreno_program *p, const struct mfcs_bindings *b, const uint32_t groups[3], const uint32_t grid[3], char *why,
+                        size_t why_size) {
+    /* bind_stage takes a render stage's bindings, with which a compute function's begin */
+    _Static_assert(offsetof(struct mfcs_bindings, buffers) == offsetof(struct mfrp_stage_bindings, buffers) &&
+                       offsetof(struct mfcs_bindings, textures) == offsetof(struct mfrp_stage_bindings, textures) &&
+                       offsetof(struct mfcs_bindings, samplers) == offsetof(struct mfrp_stage_bindings, samplers), "bindings");
+    if (!mfadreno_dev_ready() || lost || groups[0] > 65535 || groups[1] > 65535 || groups[2] > 65535) {
+        snprintf(why, why_size, lost ? "GPU: stopped after a failure" : "GPU: not available, or too many threadgroups");
+        return 0;
+    }
+    int result = 0;
+    mfadreno_lock();
+    struct recorder *r = &rec;
+    const VkCommandBufferBeginInfo info = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    VkDescriptorSet set;
+    if (begin(r, NULL, why, why_size) && (vk.BeginCommandBuffer(r->cb, &info) == VK_SUCCESS || refuse(r, "no command buffer")) &&
+        bind_stage(r, &p->vs, (const struct mfrp_stage_bindings *)b, 0, &set)) {
+        vk.CmdBindPipeline(r->cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pipeline);
+        vk.CmdBindDescriptorSets(r->cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.kernel_layout, 0, 1, &set, 0, NULL);
+        const uint32_t all[3] = {UINT32_MAX, UINT32_MAX, UINT32_MAX};
+        vk.CmdPushConstants(r->cb, vk.kernel_layout, VK_SHADER_STAGE_COMPUTE_BIT, PUSH_STAGE, sizeof(all), grid ? grid : all);
+        vk.CmdDispatch(r->cb, groups[0], groups[1], groups[2]);
+        const VkMemoryBarrier written = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+                                         .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT};
+        if (r->nstored)
+            vk.CmdPipelineBarrier(r->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &written, 0, NULL, 0, NULL);
+        for (unsigned i = 0; i < r->nstored; ++i)
+            vk.CmdCopyImageToBuffer(r->cb, r->stored[i].image, VK_IMAGE_LAYOUT_GENERAL, r->stored[i].buffer, 1, &r->stored[i].copy);
+        if (end_commands(r)) {
+            const VkResult v = submit(r);
+            result = v == VK_SUCCESS ? 1 : -1;
+            if (result < 0) snprintf(why, why_size, "GPU: %d", v);
+            after(r);
+        }
+    }
+    clean(r);
+    mfadreno_unlock();
+    return result;
+}
+void mfadreno_kernel_writes(const struct mfadreno_program *p, uint32_t *textures, uint32_t *buffers) {
+    *textures = p->vs.stored;
+    *buffers = p->vs.written;
 }
 
 int mfadreno_pass_run(struct mfrp_pass *pass, char *why, size_t why_size) {
-    static bool lost;
     if (!mfadreno_dev_ready() || lost) {
         snprintf(why, why_size, lost ? "GPU: stopped after a failure" : "GPU: not available");
         return 0;
@@ -568,36 +715,16 @@ int mfadreno_pass_run(struct mfrp_pass *pass, char *why, size_t why_size) {
     int result = 0;
     mfadreno_lock();
     struct recorder *r = &rec;
-    r->pass = pass;
-    r->err = why;
-    r->err_size = why_size;
-    r->serial = ++serial;
-    r->nviews = r->nflushed = r->nwritten = r->sets = 0;
-    r->unseen = true;
-    memset(r->targets, 0, sizeof(r->targets));
-    memset(r->target_views, 0, sizeof(r->target_views));
-    memset(r->stand_in, 0, sizeof(r->stand_in));
     const uint64_t t0 = mfcpu_now_us();
-    const bool ready = prepare_commands();
-    r->cb = command_buffer;
-    mfadreno_upload_reset();
-    if (!ready) snprintf(why, why_size, "GPU: no command pool");
-    if (ready && record(r, at)) {
+    if (begin(r, pass, why, why_size) && record(r, at)) {
         const uint64_t t1 = mfcpu_now_us();
-        const VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &r->cb};
-        const VkResult v = vk.QueueSubmit(vk.queue, 1, &submit, fence);
-        result = v == VK_SUCCESS && vk.WaitForFences(vk.device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS ? 1 : -1;
-        if (result < 0) {
-            lost = true;
+        const VkResult v = submit(r);
+        result = v == VK_SUCCESS ? 1 : -1;
+        if (result < 0)
             snprintf(why, why_size, "GPU: pass %ux%u with %u draws failed (%d), first %s", pass->d.width, pass->d.height, pass->rec_count, v,
                      pass->rec_count ? pass->rec[0].st.pipeline->name : "-");
-        }
         const uint64_t t2 = mfcpu_now_us();
-        for (unsigned i = 0; i < r->nwritten; ++i) {
-            const uint8_t *p = mfcpu_mem_host(r->written[i].handle, r->written[i].offset, r->written[i].bytes, NULL);
-            if (p) mfadreno_cache_flush(p, r->written[i].bytes);
-        }
-        (void)vk.ResetFences(vk.device, 1, &fence);
+        after(r);
         spent.record_us += t1 - t0;
         spent.gpu_us += t2 - t1;
         spent.after_us += mfcpu_now_us() - t2;
@@ -609,18 +736,7 @@ int mfadreno_pass_run(struct mfrp_pass *pass, char *why, size_t why_size) {
             memset(&spent, 0, sizeof(spent));
         }
     }
-    if (ready) (void)vk.ResetCommandPool(vk.device, command_pool, 0);
-    for (unsigned i = 0; i < r->nviews; ++i) {
-        if (!r->views[i].image) continue;
-        vk.DestroyImageView(vk.device, r->views[i].view, NULL);
-        vk.DestroyImage(vk.device, r->views[i].image, NULL);
-    }
-    for (unsigned i = 0; i < MFRP_MAX_RTS; ++i) {
-        if (!r->targets[i]) continue; /* a stand-in is kept for later passes */
-        vk.DestroyImageView(vk.device, r->target_views[i], NULL);
-        vk.DestroyImage(vk.device, r->targets[i], NULL);
-    }
-    for (unsigned i = 0; i < MAX_POOLS && pools[i]; ++i) (void)vk.ResetDescriptorPool(vk.device, pools[i], 0);
+    clean(r);
     mfadreno_unlock();
     return result;
 }

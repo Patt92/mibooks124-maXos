@@ -53,7 +53,9 @@ DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True
 # flood the serial console with AppleVPKeyStore failures (no device keybag). mobileactivationd can never work
 # here: with no SEP there is no OS identity certificate, so it aborts on every XPC request that launches it
 # (a crash report each time, 20+ per boot). Disabled, its clients get an immediate error instead.
-IDLE_DAEMONS = ("com.apple.icloud.searchpartyd", "com.apple.mobileactivationd")
+# softwareupdated looks for updates at every login and may install them, which would replace the patched system. It drops the
+# preference AutomaticCheckEnabled again within seconds (27.3.1), so the daemon itself is off.
+IDLE_DAEMONS = ("com.apple.icloud.searchpartyd", "com.apple.mobileactivationd", "com.apple.softwareupdated")
 # The same for per-user agents, disabled for the first account (uid 501) before it's created.
 # intelligenceplatformd runs into its own per-process memory limit during first-boot indexing and gets
 # jetsammed.
@@ -379,6 +381,27 @@ def keep_settings_index(data: Path) -> None:
     print(f"[NVME-IMG] {SETTINGS_INDEX}: the search index of System Settings is built once", flush=True)
 
 
+# Without a logged-in user audiomxd (27.3.1) asks for the per-user audioaccessoryd, takes the refusal for its death and asks
+# again at once: a thousand times a second, a whole core plus configd and logd until the login. So launchd's overrides keep it
+# from being loaded at boot, and this job loads it while /dev/console belongs to a user. The job sleeps in notifyutil until the
+# session changes, and looks twice because loginwindow may hand the console over after the notification (launchd's WatchPaths
+# does not see a change of the owner). A bootout at boot instead is lost: the job runs before launchd is done loading.
+AUDIOMXD = "local.malum.audiomxd"
+
+
+def audiomxd_with_user(data: Path) -> None:
+    script = ('j=system/com.apple.audiomxd; look() { if [ "$(/usr/bin/stat -f %u /dev/console)" = 0 ]; then '
+              '/bin/launchctl disable $j; /bin/launchctl bootout $j; elif ! /bin/launchctl print $j >/dev/null; then '
+              '/bin/launchctl enable $j; /bin/launchctl bootstrap system /System/Library/LaunchDaemons/com.apple.audiomxd.plist; '
+              '/bin/launchctl disable $j; fi 2>/dev/null; }; '
+              '{ echo start; exec /usr/bin/notifyutil -w com.apple.coregraphics.GUIConsoleSessionChanged '
+              '-w com.apple.system.loginwindow.desktopUp; } | while read -r event; do look; sleep 2; look; done')
+    daemon = {"Label": AUDIOMXD, "RunAtLoad": True, "KeepAlive": True, "ProcessType": "Interactive",
+              "ProgramArguments": ["/bin/sh", "-c", script]}
+    root_file(data / f"Library/LaunchDaemons/{AUDIOMXD}.plist", plistlib.dumps(daemon))
+    print(f"[NVME-IMG] {AUDIOMXD}: audiomxd runs only while a user is logged in", flush=True)
+
+
 def install_login_wallpaper(data: Path, system: Path, account: Path) -> None:
     """The login window's wallpaper for the account, as the PNG SecurityAgent looks for first:
     /var/db/Wallpapers/<GeneratedUID>/Wallpaper.png. Without it SecurityAgent decodes the 4K default HEIC in
@@ -649,6 +672,7 @@ def main() -> None:
         if args.no_screensaver:
             disable_screensaver(data_mnt)
         keep_settings_index(data_mnt)
+        audiomxd_with_user(data_mnt)
         if args.account:
             name = macos_account.install(data_mnt, sys_mnt, args.account, args.kcpassword, user_key)
             print(f"[NVME-IMG] created administrator {name} (uid {macos_account.UID})", flush=True)

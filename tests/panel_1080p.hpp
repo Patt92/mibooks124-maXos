@@ -4,6 +4,7 @@
 
 namespace panel {
 inline constexpr uint32_t kWidth = 1920u, kHeight = 1080u, kStride = kWidth * 4u;
+inline constexpr uint32_t kTile = 16u; // the last row of tiles is cut off
 inline constexpr uint32_t kDpi = 96u, kImageCmWidth = 53u, kImageCmHeight = 30u;
 inline constexpr uint32_t kHSync = 44u, kHBack = 148u, kVFront = 2u, kVSync = 5u, kVBack = 38u;
 struct HdmiTiming {

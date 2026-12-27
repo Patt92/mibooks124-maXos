@@ -168,7 +168,7 @@ bool create(Import &m, uint64_t bytes) noexcept {
 }
 
 /* address 0: new memory. false: refusal says why, and drop() cleans up. */
-bool attach(Import &m, Program &p, uint64_t address, uint64_t bytes, bool writable) noexcept {
+bool attach(Import &m, Program &p, task_t task, uint64_t address, uint64_t bytes, bool writable) noexcept {
     const auto refuse = [](const char *why) noexcept {
         s_driver->refusal = why;
         return false;
@@ -177,7 +177,7 @@ bool attach(Import &m, Program &p, uint64_t address, uint64_t bytes, bool writab
     if (bytes > kMostWired - s_driver->wired) return refuse("limit of wired memory");
     m.direction = writable || !address ? kIODirectionInOut : kIODirectionOut;
     if (!address && !create(m, bytes)) return refuse("no memory");
-    if (address) m.memory = kpi_IOMemoryDescriptor_withAddressRange(address, bytes, m.direction, kpi_current_task());
+    if (address) m.memory = kpi_IOMemoryDescriptor_withAddressRange(address, bytes, m.direction, task);
     if (!m.memory || kpi_IOMemoryDescriptor_getLength(m.memory) != bytes) return refuse("descriptor");
     if (kpi_IOGeneralMemoryDescriptor_prepare(m.memory, m.direction) != kIOReturnSuccess) return refuse("wiring");
     m.wired = true;
@@ -195,7 +195,7 @@ bool attach(Import &m, Program &p, uint64_t address, uint64_t bytes, bool writab
     platform::dsb_sy();
     return true;
 }
-Import *take_import(const void *owner, uint64_t address, uint64_t bytes, bool writable) noexcept {
+Import *take_import(const void *owner, task_t task, uint64_t address, uint64_t bytes, bool writable) noexcept {
     Program *p = find_or_make(owner);
     if (!p) return nullptr;
     s_driver->refusal = "too many imports";
@@ -204,7 +204,7 @@ Import *take_import(const void *owner, uint64_t address, uint64_t bytes, bool wr
         if (m.owner) continue;
         m.owner = owner;
         ++p->imports;
-        if (attach(m, *p, address, bytes, writable)) return &m;
+        if (attach(m, *p, task, address, bytes, writable)) return &m;
         drop(m);
         return nullptr;
     }
@@ -289,7 +289,7 @@ IOReturn external(void *self, uint32_t selector, IOExternalMethodArguments *args
         uint64_t bytes = in[made ? 0 : 1];
         if (writable > 1u || (!made && !address) || bytes > kMostImportBytes) return kIOReturnBadArgument;
         if (made) bytes = (bytes + kHostPageSize - 1u) & ~static_cast<uint64_t>(kHostPageSize - 1u); /* nothing else in the program's pages */
-        const Import *m = take_import(self, address, bytes, writable != 0u);
+        const Import *m = take_import(self, kpi_current_task(), address, bytes, writable != 0u);
         if (!m) {
             static uint32_t told = 0u;
             if (told++ < 16u) klog("[ADRENO] %llu bytes not taken: %s\n", bytes, d.refusal);
@@ -384,5 +384,40 @@ bool start() noexcept {
     }
     s_driver = d;
     return kpi_IOCreateThread(start_thread, nullptr) != nullptr;
+}
+
+/* The display's address space belongs to this address, which no client object can have. */
+constexpr char kDisplay = 0;
+
+bool ready() noexcept { return s_driver && __atomic_load_n(&s_driver->ready, __ATOMIC_ACQUIRE); }
+uint64_t import(const void *address, uint64_t bytes, bool writable) noexcept {
+    if (!ready() || !address) return 0u;
+    platform::ScopedIoLock guard(s_driver->lock);
+    const Import *m = take_import(&kDisplay, kpi_kernel_task, reinterpret_cast<uint64_t>(address), bytes, writable);
+    if (!m) klog("[ADRENO] display: %llu bytes not taken: %s\n", bytes, s_driver->refusal);
+    return m ? m->at : 0u;
+}
+void release(uint64_t at) noexcept {
+    if (!s_driver || !at) return;
+    platform::ScopedIoLock guard(s_driver->lock);
+    for (Import &m : s_driver->import)
+        if (m.owner == &kDisplay && m.at == at) return drop(m);
+}
+uint64_t import_physical(uint64_t phys, uint64_t bytes) noexcept {
+    if (!ready() || ((phys | bytes) & (adreno::kPage - 1u)) || !bytes || bytes > kMostImportBytes) return 0u;
+    platform::ScopedIoLock guard(s_driver->lock);
+    Program *p = find_or_make(&kDisplay);
+    const uint64_t at = p ? p->space.reserve(static_cast<uint32_t>(bytes / adreno::kPage)) : 0u;
+    for (uint64_t offset = 0; at && offset < bytes; offset += adreno::kPage)
+        if (!p->space.map(at + offset, phys + offset, true)) return 0u;
+    platform::dsb_sy();
+    return at;
+}
+bool run(uint64_t at, uint32_t words) noexcept {
+    const adreno::Commands list{at, words, 0u};
+    if (!s_driver || !adreno::sound(list, adreno::kWindow, adreno::kWindowSize)) return false;
+    platform::ScopedIoLock guard(s_driver->lock);
+    Program *p = find(&kDisplay);
+    return p && s_driver->ready && run_commands(*p, &list, 1u).done;
 }
 } // namespace ravyn::sc8180x_adreno

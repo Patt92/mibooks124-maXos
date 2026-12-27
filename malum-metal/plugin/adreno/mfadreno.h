@@ -16,6 +16,18 @@
 
 struct mfadreno_program;
 struct mfrp_pass;
+/* A compute function with all that is compiled into its pipeline. */
+struct mfadreno_kernel_desc {
+    const void *bitcode;
+    size_t size;
+    const char *name;
+    const struct mf_air_constants *constants; /* may be NULL */
+    const struct mfrp_linked_function *linked;
+    unsigned linked_count;
+    uint32_t threads[3], block[2]; /* of a threadgroup; its imageblock, 0: as large */
+    uint32_t threadgroup_length[MF_AIR_MAX_TG_BUFFERS];
+    bool clip; /* the grid ends within a threadgroup */
+};
 
 /* Whether the kernel service is there, its GPU runs and /private/var/db/malum_gpu_off does not exist. Decided once per process. */
 bool mfadreno_dev_ready(void);
@@ -33,5 +45,12 @@ void mfadreno_program_free(struct mfadreno_program *p);
 bool mfadreno_knob(char c);
 /* 1: drawn. 0: refused, nothing was changed. -1: failed on the GPU, the targets are undefined. */
 int mfadreno_pass_run(struct mfrp_pass *pass, char *why, size_t why_size);
+/* The same for compute functions. The program is freed with mfadreno_program_free. grid: threads in all, for one compiled with clip. */
+struct mfadreno_program *mfadreno_kernel_build(const struct mfadreno_kernel_desc *d, char *err, size_t err_size);
+struct mfadreno_program *mfadreno_kernel_cached(const struct mfadreno_kernel_desc *d);
+int mfadreno_kernel_run(const struct mfadreno_program *p, const struct mfcs_bindings *b, const uint32_t groups[3], const uint32_t grid[3], char *why,
+                        size_t why_size);
+/* The textures and buffers it writes, by slot. */
+void mfadreno_kernel_writes(const struct mfadreno_program *p, uint32_t *textures, uint32_t *buffers);
 
 #endif

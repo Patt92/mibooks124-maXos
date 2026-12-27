@@ -187,15 +187,17 @@ static bool remove_special(nir_variable *v, void *data) {
     return special_location(v->data.location);
 }
 
-static nir_shader *from_air(const void *bitcode, size_t size, const char *name, const struct mf_air_constants *fc,
-                            const struct mfrp_linked_function *linked, unsigned linked_count, struct mf_air_varyings *varyings,
-                            struct mfadreno_stage *st, char *err, size_t err_size) {
+nir_shader *mfadreno_from_air(const void *bitcode, size_t size, const char *name, const struct mf_air_constants *fc,
+                              const struct mfrp_linked_function *linked, unsigned linked_count, struct mf_air_varyings *varyings,
+                              const struct mfadreno_kernel_desc *kernel, struct mfadreno_stage *st, char *err, size_t err_size) {
     nir_shader *s = mf_air_to_nir_linked(NULL, bitcode, size, name, fc, (const struct mf_air_linked_function *)linked, linked_count, varyings, &st->air,
                                          err, err_size);
     if (!s) return NULL;
     const bool fragment = s->info.stage == MESA_SHADER_FRAGMENT;
     const struct mf_air_info *air = &st->air;
     struct buffers buffers = {.st = st, .set = fragment ? 1u : 0u};
+    if (kernel) buffers.why = mfadreno_lower_kernel(s, kernel, st);
+    else if (s->info.stage == MESA_SHADER_COMPUTE) buffers.why = "is a compute function";
     NIR_PASS(_, s, nir_lower_variable_initializers, nir_var_function_temp | nir_var_shader_out);
     NIR_PASS(_, s, nir_lower_returns);
     NIR_PASS(_, s, nir_lower_global_vars_to_local);
@@ -265,7 +267,8 @@ static void guard(bool on) {
     pthread_mutex_unlock(&guard_lock);
 }
 
-static VkResult create_pipeline(const VkGraphicsPipelineCreateInfo *info, VkPipelineCache cache, VkPipeline *out, int *sig) {
+VkResult mfadreno_create_pipeline(const VkGraphicsPipelineCreateInfo *render, const VkComputePipelineCreateInfo *kernel, VkPipelineCache cache,
+                                  VkPipeline *out, int *sig) {
     static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER; /* a jump may leave a lock of Mesa held; then no further pipeline is built */
     static bool broken;
     sigjmp_buf jump;
@@ -275,7 +278,7 @@ static VkResult create_pipeline(const VkGraphicsPipelineCreateInfo *info, VkPipe
     *sig = broken ? -1 : sigsetjmp(jump, 1);
     if (*sig == 0) {
         guard_jump = &jump;
-        r = vk.CreateGraphicsPipelines(vk.device, cache, 1, info, NULL, out);
+        r = render ? vk.CreateGraphicsPipelines(vk.device, cache, 1, render, NULL, out) : vk.CreateComputePipelines(vk.device, cache, 1, kernel, NULL, out);
     }
     guard_jump = NULL;
     guard(false);
@@ -384,7 +387,7 @@ static bool build(struct mfadreno_program *p, const struct mfrp_pipeline_desc *d
         .pVertexInputState = &input, .pInputAssemblyState = &assembly, .pViewportState = &viewport, .pRasterizationState = &raster,
         .pMultisampleState = &samples, .pDepthStencilState = &zstate, .pColorBlendState = &colour, .pDynamicState = &dynamic, .layout = vk.layout};
     int sig = 0;
-    const VkResult r = create_pipeline(&info, cache, &p->pipeline, &sig);
+    const VkResult r = mfadreno_create_pipeline(&info, NULL, cache, &p->pipeline, &sig);
     if (r != VK_SUCCESS) snprintf(err, err_size, "GPU: %s/%s does not compile (%d, signal %d)", d->vs_name, d->fs_name, r, sig);
     return r == VK_SUCCESS;
 }
@@ -401,8 +404,8 @@ static struct mfadreno_program *build_program(const struct mfrp_pipeline_desc *d
     nir_shader *vs = NULL, *fs = NULL;
     bool ok = p && varyings;
     if (!ok) snprintf(err, err_size, "GPU: out of memory");
-    if (ok) vs = from_air(d->vs_bitcode, d->vs_size, d->vs_name, vs_fc, d->vs_linked, d->vs_linked_count, varyings, &p->vs, err, err_size);
-    if (vs) fs = from_air(d->fs_bitcode, d->fs_size, d->fs_name, fs_fc, d->fs_linked, d->fs_linked_count, varyings, &p->fs, err, err_size);
+    if (ok) vs = mfadreno_from_air(d->vs_bitcode, d->vs_size, d->vs_name, vs_fc, d->vs_linked, d->vs_linked_count, varyings, NULL, &p->vs, err, err_size);
+    if (vs) fs = mfadreno_from_air(d->fs_bitcode, d->fs_size, d->fs_name, fs_fc, d->fs_linked, d->fs_linked_count, varyings, NULL, &p->fs, err, err_size);
     uint8_t key[MFADRENO_KEY_BYTES];
     VkPipelineCache cache = VK_NULL_HANDLE; /* of this pipeline alone, for its file */
     const VkPipelineCacheCreateInfo empty = {.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
@@ -426,22 +429,35 @@ struct build_call {
     size_t err_size;
     struct mfadreno_program *result;
 };
-static void *build_thread(void *arg) {
+static void build_call(void *arg) {
     struct build_call *c = arg;
     c->result = build_program(c->d, c->vs_fc, c->fs_fc, c->err, c->err_size);
+}
+struct deep_call {
+    void (*f)(void *);
+    void *arg;
+};
+static void *deep_thread(void *arg) {
+    const struct deep_call *c = arg;
+    c->f(c->arg);
     return NULL;
 }
-struct mfadreno_program *mfadreno_program_build(const struct mfrp_pipeline_desc *d, const struct mf_air_constants *vs_fc,
-                                                const struct mf_air_constants *fs_fc, char *err, size_t err_size) {
-    struct build_call c = {d, vs_fc, fs_fc, err, err_size, NULL};
+bool mfadreno_on_deep_stack(void (*f)(void *), void *arg) {
+    struct deep_call c = {f, arg};
     pthread_attr_t attr;
     pthread_t t;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 8u << 20);
     pthread_attr_set_qos_class_np(&attr, qos_class_self(), 0);
-    if (pthread_create(&t, &attr, build_thread, &c) == 0) pthread_join(t, NULL);
-    else snprintf(err, err_size, "GPU: no thread to compile on");
+    const bool ok = pthread_create(&t, &attr, deep_thread, &c) == 0;
     pthread_attr_destroy(&attr);
+    if (ok) pthread_join(t, NULL);
+    return ok;
+}
+struct mfadreno_program *mfadreno_program_build(const struct mfrp_pipeline_desc *d, const struct mf_air_constants *vs_fc,
+                                                const struct mf_air_constants *fs_fc, char *err, size_t err_size) {
+    struct build_call c = {d, vs_fc, fs_fc, err, err_size, NULL};
+    if (!mfadreno_on_deep_stack(build_call, &c)) snprintf(err, err_size, "GPU: no thread to compile on");
     return c.result;
 }
 

@@ -48,6 +48,8 @@ constexpr uint32_t kSettle = kRate / 4u;   /* the first sound of a microphone is
 constexpr uint32_t kRingAt = 0x40000u;                      /* in the shared memory, behind the SLIMbus */
 static_assert(Slimbus<MmioRegion, int>::kMemory <= kRingAt && kRingBytes % 4096u == 0u && kRingAt + kRingBytes <= kInAt);
 
+constexpr int32_t kSpeakers = 0x6973706b /* ispk */, kHeadphones = 0x6864706e /* hdpn */;
+
 struct Sleep {
     static void wait(uint32_t us) noexcept {
         if (us >= 1000u) kpi_IOSleep((us + 999u) / 1000u);
@@ -90,6 +92,13 @@ struct Audio {
         bool muted;
         uint64_t sum[2], frames; /* to report how loud it was */
     } mic;
+
+    /* The headphone jack: polled, as the codec's interrupt line is not used. */
+    struct {
+        IOAudioControl *selector; /* shows macOS where the sound goes */
+        uint64_t next;
+        bool wanted, taken, moving, headphones;
+    } jack;
 
     adsp::Blocks blocks;
     volatile uint32_t *ring;
@@ -411,15 +420,40 @@ struct Audio {
         platform::dsb_sy();
     }
     uint64_t position() const noexcept { return (kpi_mach_absolute_time() - start) / kTicksPerFrame; }
+    /* Looks four times a second and moves the sound in two steps, so that the audio processor is supplied in between. */
+    void watch_jack() noexcept {
+        const uint64_t at = position();
+        if (at < jack.next) return;
+        if (jack.moving) {
+            const bool good = jack.headphones ? codec.to_headphones(true) : codec.to_speakers(true);
+            jack.moving = false;
+            klog("[AUDIO] sound goes to the %s%s\n", jack.headphones ? "headphones" : "speakers", good ? "" : ": no answer from the codec");
+            if (jack.selector) (void)kpi_IOAudioControl_setValue(jack.selector, jack.headphones ? kHeadphones : kSpeakers);
+        } else {
+            using Jack = decltype(codec)::Jack;
+            const Jack now = codec.jack();
+            if (now != Jack::same) {
+                jack.taken = now == Jack::taken;
+                klog("[AUDIO] headphone jack %s\n", jack.taken ? "taken" : "empty");
+            } else if (jack.taken != jack.headphones) { /* the contact has been quiet for one look */
+                jack.headphones = jack.taken;
+                (void)(jack.headphones ? codec.to_headphones(false) : codec.to_speakers(false));
+                jack.moving = true;
+            }
+        }
+        jack.next = at + (jack.moving ? kRate / 40u : kRate / 4u);
+    }
 
     /* The life of the thread after the setup. */
     void serve() noexcept {
         failed = failed || !begin();
+        if (jack.wanted) codec.jack_start();
         const bool recording = !failed && begin_recording();
         if (!recording) klog("[AUDIO] no recording\n");
         while (!failed) {
             feed();
             if (recording) feed_recording();
+            if (jack.wanted) watch_jack();
             (void)next(2u);
         }
         running = false;
@@ -632,6 +666,19 @@ int change_in_mute(OSObject *o, IOAudioControl *c, int32_t, int32_t now) noexcep
     s_audio->mic.muted = now != 0;
     return change_in_level(o, c, 0, s_audio->mic.level);
 }
+/* The jack decides, not the user: only its choice is accepted. */
+int change_route(OSObject *, IOAudioControl *, int32_t, int32_t now) noexcept {
+    return now == (s_audio->jack.headphones ? kHeadphones : kSpeakers) ? 0 : static_cast<int>(kIOReturnUnsupported);
+}
+void add_route(IOAudioEngine *e) noexcept {
+    IOAudioControl *c = kpi_IOAudioSelectorControl_createOutputSelector(kSpeakers, 0u, "All", 2u);
+    if (!c) return;
+    (void)kpi_IOAudioSelectorControl_addAvailableSelection(c, kSpeakers, kOutputName);
+    (void)kpi_IOAudioSelectorControl_addAvailableSelection(c, kHeadphones, "Kopfhörer");
+    kpi_IOAudioControl_setValueChangeHandler(c, change_route, reinterpret_cast<OSObject *>(e));
+    if (kpi_IOAudioEngine_addDefaultAudioControl(e, c) == kIOReturnSuccess) s_audio->jack.selector = c; /* kept: the thread uses it */
+    else release(c);
+}
 bool add_control(IOAudioEngine *e, IOAudioControl *c, int (*changed)(OSObject *, IOAudioControl *, int32_t, int32_t)) noexcept {
     if (!c) return false;
     kpi_IOAudioControl_setValueChangeHandler(c, changed, reinterpret_cast<OSObject *>(e));
@@ -668,6 +715,7 @@ bool engine_hardware(IOAudioEngine *e, IOService *provider) noexcept {
     if (input)
         return ok && add_control(e, kpi_IOAudioLevelControl_createVolumeControl(kFirstInLevel, 0, kLoudest, -48 * 65536, 0, 0u, "All", 0u, kInput), change_in_level) &&
                add_control(e, kpi_IOAudioToggleControl_createMuteControl(false, 0u, "All", 1u, kInput), change_in_mute);
+    if (ok && s_audio->jack.wanted) add_route(e);
     return ok && add_control(e, kpi_IOAudioLevelControl_createVolumeControl(kFirstLevel, 0, kLoudest, -48 * 65536, 0, 0u, "All", 0u, kOutput), change_level) &&
            add_control(e, kpi_IOAudioToggleControl_createMuteControl(false, 0u, "All", 1u, kOutput), change_mute);
 }
@@ -778,6 +826,10 @@ bool start() noexcept {
     a->lock = kpi_IOLockAlloc();
     if (!a->lock) return false;
     a->level = kFirstLevel;
+    /* Off by default: after a change to the headphones both they and the speakers stayed silent (2026-12-27, cause open). */
+    int jack = 0;
+    (void)kpi_PE_parse_boot_argn("malum_jack", &jack, sizeof(jack));
+    a->jack.wanted = jack == 1;
     a->gain = kGain[kFirstLevel];
     a->mic.level = kFirstInLevel;
     a->mic.gain = kGain[kFirstInLevel];
