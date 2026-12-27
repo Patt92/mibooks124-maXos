@@ -1,6 +1,8 @@
 /* Xiaomi Mi Book S 12.4 (SC8180X) entry point, hooked at bsd_init's call to _IOFindBSDRoot like the other boards.
  * Requires the boot-arg malum_mibooks=1 (malum_pack.py --board mibooks) and a Kryo 485 core before any MMIO. */
 
+#include "adsp_sc8180x.hpp"
+#include "audio_sc8180x.hpp"
 #include "boot_device.hpp"
 #include "cpufreq_sc8180x.hpp"
 #include "eth.hpp"
@@ -9,6 +11,9 @@
 #include "usb_sc8180x.hpp"
 #include "usb_storage.hpp"
 #include "vma2_kpi.hpp"
+#include "wlan_sc8180x.hpp"
+#include "gpu_driver_sc8180x.hpp"
+#include "gpu_sc8180x.hpp"
 #include "xhci.hpp"
 
 extern "C" volatile uint32_t ravyn_mlog_enabled;
@@ -137,6 +142,7 @@ extern "C" int malum_before_find_bsd_root(char *rootName, unsigned int rootNameS
         }
         if (s_active) {
             klog("[MIBOOKS] modem thread%s\n", sc8180x_modem::start() ? "+" : "-");
+            klog("[MIBOOKS] audio processor thread%s\n", sc8180x_adsp::start() ? "+" : "-");
             bootdev::init();
             int clock = 1; /* malum_clk=0 keeps the firmware's clocks */
             (void)kpi_PE_parse_boot_argn("malum_clk", &clock, sizeof(clock));
@@ -157,6 +163,11 @@ extern "C" int malum_before_find_bsd_root(char *rootName, unsigned int rootNameS
         usb_stor::root_device_resolved();
         klog("[MIBOOKS] network thread%s\n", eth::register_ethernet() ? "+" : "-");
         sc8180x_modem::publish();
+        sc8180x_adsp::publish();
+        klog("[MIBOOKS] audio thread%s\n", sc8180x_audio::start() ? "+" : "-");
+        klog("[MIBOOKS] /dev/malum-wlan%s\n", sc8180x_wlan::publish() ? "+" : "-");
+        if (sc8180x_adreno::start()) klog("[MIBOOKS] GPU thread+\n");
+        else if (sc8180x_gpu::publish()) klog("[MIBOOKS] /dev/malum-gpu+ (experimental)\n");
     }
     return status;
 }

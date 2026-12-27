@@ -307,7 +307,7 @@ void mfcpu_apply_swizzle(uint32_t swizzle, int cls, uint32_t v[4]) {
 }
 
 /* Wrap an integer texel coordinate; -1 = outside (clamp to zero / border). */
-static int wrap(int i, int size, unsigned mode) {
+int mfcpu_wrap(int i, int size, uint8_t mode) {
     switch (mode) {
     case MFCS_ADDR_REPEAT: { const int m = i % size; return m < 0 ? m + size : m; }
     case MFCS_ADDR_MIRROR_REPEAT: {
@@ -323,7 +323,7 @@ static int wrap(int i, int size, unsigned mode) {
     }
 }
 
-static void border(const struct mfcs_sampler *s, int cls, uint32_t o[4]) {
+void mfcpu_border(const struct mfcs_sampler *s, int cls, uint32_t o[4]) {
     const uint32_t one = cls == MFCPU_TEX_FLOAT ? bitsf(1.0f) : 1u;
     const bool clamp_zero = s->addr_s == MFCS_ADDR_CLAMP_ZERO || s->addr_t == MFCS_ADDR_CLAMP_ZERO;
     o[0] = o[1] = o[2] = 0;
@@ -337,11 +337,11 @@ static void fetch(const struct mfcpu_image *im, const struct mfcs_sampler *s, in
                   int cls, uint32_t o[4]) {
     const int w = (int)(im->width >> level ? im->width >> level : 1), h = (int)(im->height >> level ? im->height >> level : 1);
     const int d = im->kind == MFCS_TEX_3D ? (int)(im->depth >> level ? im->depth >> level : 1) : 0;
-    x = wrap(x, w, s->addr_s);
-    y = wrap(y, h, s->addr_t);
-    if (d) z = wrap(z, d, s->addr_r);
+    x = mfcpu_wrap(x, w, s->addr_s);
+    y = mfcpu_wrap(y, h, s->addr_t);
+    if (d) z = mfcpu_wrap(z, d, s->addr_r);
     if (x < 0 || y < 0 || z < 0) {
-        border(s, cls, o);
+        mfcpu_border(s, cls, o);
         return;
     }
     mfcpu_texel_read(im, x, y, z, level, o);
@@ -374,6 +374,8 @@ static unsigned cube_face(const float d[3], float *u, float *v) {
     return face;
 }
 
+bool mfcpu_tex_force_general;
+
 static void sample_level(const struct mfcpu_image *im, const struct mfcs_sampler *s, const float coord[3], int layer,
                          unsigned level, bool linear, const int off[3], int gather, int cls, float out[4],
                          uint32_t raw[4]) {
@@ -383,6 +385,9 @@ static void sample_level(const struct mfcpu_image *im, const struct mfcs_sampler
     const bool norm = s->normalized || !s->valid;
     float u = coord[0] * (norm ? w : 1.0f), v = coord[1] * (norm ? h : 1.0f), t = coord[2] * (norm ? d : 1.0f);
     const bool is3d = im->kind == MFCS_TEX_3D;
+    if (gather < 0 && cls == MFCPU_TEX_FLOAT && !off[0] && !off[1] && !mfcpu_tex_force_general &&
+        mfcpu_level_plain(im, s, level, linear, coord[0], coord[1], out))
+        return;
     if (!linear && gather < 0) {
         const int x = (int)floorf(u) + off[0], y = (int)floorf(v) + off[1];
         const int z = is3d ? (int)floorf(t) + off[2] : layer;

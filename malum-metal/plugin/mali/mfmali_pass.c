@@ -154,47 +154,10 @@ static void link_jobs(struct emit *e) {
     }
 }
 
-/* Diagnostics: a pass in full (targets, and per draw the pipeline's colour descriptions and the
- * depth/stencil state), to see what an application needs. */
-void mfmali_log_pass(const struct mfrp_pass *pass, const char *what) {
-    for (unsigned i = 0; i < MFRP_MAX_RTS; ++i) {
-        const struct mfrp_attachment *c = &pass->d.color[i];
-        if (c->pixel_format)
-            mfcpu_log("GPU: %s pass %ux%u colour %u: format %u pitch %u load %u store %u resolve %u", what, pass->d.width,
-                      pass->d.height, i, c->pixel_format, c->pitch, c->load, c->store, c->resolve);
-    }
-    const struct mfrp_attachment *z = &pass->d.depth, *t = &pass->d.stencil;
-    mfcpu_log("GPU: %s pass depth: format %u pitch %u load %u store %u clear %g; stencil: format %u pitch %u "
-              "load %u store %u clear %g; %u draws", what, z->pixel_format, z->pitch, z->load, z->store, z->clear[0],
-              t->pixel_format, t->pitch, t->load, t->store, t->clear[1], pass->rec_count);
-    for (uint32_t i = 0; i < pass->rec_count && i < 12; ++i) {
-        const struct mfrp_draw_state *st = &pass->rec[i].st;
-        const struct mfrp_pipeline_desc *d = &st->pipeline->d;
-        char colours[160] = "";
-        int n = 0;
-        for (unsigned k = 0; k < MFRP_MAX_RTS && n >= 0 && (size_t)n < sizeof(colours); ++k)
-            if (d->color[k].pixel_format)
-                n += snprintf(colours + n, sizeof(colours) - (size_t)n, " c%u fmt %u blend %u (%u %u %u/%u %u %u) mask %u;", k,
-                              d->color[k].pixel_format, d->color[k].blend, d->color[k].src_rgb, d->color[k].dst_rgb,
-                              d->color[k].op_rgb, d->color[k].src_a, d->color[k].dst_a, d->color[k].op_a,
-                              d->color[k].write_mask);
-        const struct mfrp_stencil_face *f = &st->stencil_front, *b = &st->stencil_back;
-        mfcpu_log("GPU:   draw %u %s:%s depth cmp %u write %u; stencil %u front cmp %u ops %u %u %u masks %02x %02x ref %u, "
-                  "back cmp %u ops %u %u %u masks %02x %02x ref %u; cull %u", i, st->pipeline->name, colours,
-                  st->depth_compare, st->depth_write, st->stencil_enabled, f->compare, f->fail, f->depth_fail, f->pass,
-                  f->read_mask, f->write_mask, st->stencil_ref_front, b->compare, b->fail, b->depth_fail, b->pass,
-                  b->read_mask, b->write_mask, st->stencil_ref_back, st->cull_mode);
-        mfcpu_log("GPU:   draw %u: primitive %u, %u vertices from %u, %u instances, indexed %u, scissor %u (%u,%u %ux%u)", i,
-                  pass->rec[i].dr.primitive, pass->rec[i].dr.vertex_count, pass->rec[i].dr.vertex_start,
-                  pass->rec[i].dr.instance_count, pass->rec[i].dr.indexed, st->has_scissor, st->scissor[0], st->scissor[1],
-                  st->scissor[2], st->scissor[3]);
-    }
-}
-
 /* The first passes of a process the GPU path does not draw. */
 static void log_refused_pass(const struct mfrp_pass *pass) {
     static uint32_t logged;
-    if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 6) mfmali_log_pass(pass, "refused");
+    if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 6) mfcpu_log_pass(pass, "refused");
 }
 
 /* Which passes the GPU path draws: up to MFMALI_MAX_TARGETS single-sampled colour attachments without a
@@ -270,7 +233,7 @@ static bool emit_pass(struct emit *e, struct mfmali_pass *fp) {
     /* register spills of the pass's shaders: one stack slot per thread (pan_emit_tls, mfmali_dev.h) */
     uint32_t spill = 0;
     for (uint32_t i = 0; i < pass->rec_count; ++i) {
-        const struct mfmali_program *p = __atomic_load_n(&pass->rec[i].st.pipeline->mali, __ATOMIC_ACQUIRE);
+        const struct mfmali_program *p = __atomic_load_n(&pass->rec[i].st.pipeline->gpu, __ATOMIC_ACQUIRE);
         if (p) spill = MAX3(spill, p->vs.info.tls_size, p->fs.info.tls_size);
     }
     pan_cast_and_pack(tls, LOCAL_STORAGE, cfg) {

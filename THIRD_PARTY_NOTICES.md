@@ -19,6 +19,11 @@ and [LLVM and compiler-rt](licenses/llvm.txt) notices. These notices ship
 inside the plug-in bundle. The bundled AIR headers were generated from pectin's Metal kernels
 by [mip_air_gen.m](tests/graphics/mfcs/mip_air_gen.m).
 
+## Pectin sound
+
+The IOAudioFamily part of malum-kext/mibooks/audio_sc8180x.cpp and pcm16 in malum-kext/qcom/float_pcm.hpp follow the HDMI audio driver of
+[Pectin 60541f9](https://github.com/Cosmo/pectin), copyright 2026 pectin contributors under the [MIT license](licenses/pectin.txt), used with permission.
+
 ## Pectin installer
 
 `malum-xlate/install_media.py`, `install_events.py`, `apfs_xart.py`, `macos_account.py` and parts of
@@ -68,7 +73,7 @@ the working tree on 2026-12-23. They exist only in the Git history; these notice
    - The full source/vendor checkouts under `arm64/src/` (`corecrypto-apple`, `hfsprogs`, `libdmg-hfsplus`, `libtomcrypt`, `lzfse-apple`) and `tools/vendor/` (`ipsw`, `neoaa`), as well as `arm64/tools/qemu-source/`, are kept locally outside Git history under their own upstream licenses (`arm64/docs/libdmg-hfsplus-host-source.patch` and `arm64/docs/libtomcrypt-host-source.patch` are 0-byte placeholders).
    - All compiled probe binaries (`build/*probe*`), generated kernels, disk images (`*.raw`, `*.img`, `*.vmdk`, `*.qcow2`), and extracted/downloaded Apple macOS media (Catalina `19H2`, Monterey `21H1320`, Big Sur `20G165` IPSW/DMG/kexts/dyld caches) are strictly excluded from Git and remain governed locally by Apple's macOS Software License Agreements.
 
-6. **Mesa 3D Graphics Library (`malum-metal/v3d_packet_v71_pack.h`, `malum-metal/cle/v3d_packet_helpers.h`, and the NIR and Panfrost libraries linked into the plug-in)**
+6. **Mesa 3D Graphics Library (`malum-metal/v3d_packet_v71_pack.h`, `malum-metal/cle/v3d_packet_helpers.h`, and the NIR, Panfrost and Turnip/Freedreno libraries linked into the plug-in)**
    - Upstream repository: `https://gitlab.freedesktop.org/mesa/mesa`
    - License: MIT License (Copyright Broadcom / Intel / Mesa contributors).
    - Generated V3D 7.1 CLE packet packing headers (`v3d_packet_v71_pack.h`, `v3d_packet_helpers.h`) use Mesa's MIT-licensed Broadcom CLE definitions.

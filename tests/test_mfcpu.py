@@ -38,6 +38,40 @@ class TestMfcpu(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn('ALL PASS', r.stdout)
 
+    def test_fast_paths_match_the_general_code(self):
+        """The direct texture lookups and blending of mfcpu_fast.c give the same bits as the code for every case."""
+        r = subprocess.run([BIN/'fast_equiv_test'], capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_programs_kept_in_files(self):
+        """A second process takes translated programs from the cache directory and draws the same pixels; a damaged
+        file or one of another build is not used (mfcpu_cache.c)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp/'air').mkdir()
+            for name in ('plane__vertex', 'plane_color_fragment'):
+                shutil.copy(AIR/'renderbox'/f'{name}.bc', tmp/'air')
+
+            def draw(build):
+                r = subprocess.run([BIN/'mfcpu_bench', tmp/'air'], check=True, capture_output=True, text=True, timeout=120,
+                                   env={'MFCPU_LOG': '', 'MFCPU_CACHE_DIR': str(tmp), 'MFCPU_CACHE_ID': build})
+                files = {f.name: f.stat().st_ino for f in (tmp/'malum-cpu').iterdir()}
+                return [line.split()[-1] for line in r.stdout.splitlines() if not line.startswith('total')], files
+
+            pixels, files = draw('one')
+            self.assertTrue(files)
+            self.assertEqual(draw('one'), (pixels, files))
+            damaged = tmp/'malum-cpu'/next(iter(files))
+            data = bytearray(damaged.read_bytes())
+            data[-1] ^= 1
+            damaged.write_bytes(data)
+            again, _ = draw('one')
+            self.assertEqual(again, pixels)
+            self.assertNotEqual(damaged.read_bytes(), bytes(data))
+            other, others = draw('two')
+            self.assertEqual(other, pixels)
+            self.assertFalse(set(others) & set(files), 'files of another build are left')
+
     def test_every_shader_runs(self):
         out = ROOT/'build/mfcpu/survey/mfcpu_survey.txt'
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -241,9 +275,10 @@ class TestCompareKnob(unittest.TestCase):
             exe = Path(tmp)/'compare_knob_test'
             subprocess.run(['cc', '-std=gnu17', '-Wall', '-Wextra', '-Werror', '-Wno-sign-compare', '-O1', '-g',
                             '-fsanitize=address', '-I', cpu, '-I', ROOT/'malum-metal/air',
-                            '-I', ROOT/'malum-metal/v3d', '-I', ROOT/'malum-metal/plugin/mali', '-DMFCPU_WITH_MALI',
+                            '-I', ROOT/'malum-metal/v3d', '-I', ROOT/'malum-metal/plugin', '-I', ROOT/'malum-metal/plugin/adreno',
+                            '-DMFCPU_WITH_GPU', '-DMFGPU_ADRENO',
                             *shlex.split(flags.read_text()), '-o', exe, ROOT/'tests/mfcpu/compare_knob_test.c',
-                            cpu/'mfcpu_pass.c', cpu/'mfcpu_draw.c', cpu/'mfcpu_mem.c',
+                            cpu/'mfcpu_pass.c', cpu/'mfcpu_capture.c', cpu/'mfcpu_draw.c', cpu/'mfcpu_mem.c',
                             ROOT/'tests/mfcpu/mfcpu_pass_stubs.c', '-lpthread', '-lm'],
                            check=True, capture_output=True, text=True)
             r = subprocess.run([exe], capture_output=True, text=True, timeout=120)
@@ -252,9 +287,9 @@ class TestCompareKnob(unittest.TestCase):
 
 
 class TestProcessPolicy(unittest.TestCase):
-    def test_iconservicesagent_gets_metal_on_one_thread(self):
+    def test_iconservicesagent_leaves_cores_to_others(self):
         """Without a Metal device iconservicesagent's CoreImage had no renderer and drew the SF Symbol icons
-        of System Settings empty (2026-12-24); process_policy.h gives it the device on one thread."""
+        of System Settings empty (2026-12-24); process_policy.h gives it the device on some of the cores."""
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp)/'process_policy_test'
             subprocess.run(['cc', '-std=gnu17', '-Wall', '-Wextra', '-Werror', '-O1', '-g', '-fsanitize=address',

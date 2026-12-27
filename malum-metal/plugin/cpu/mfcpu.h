@@ -77,9 +77,14 @@ struct mfcpu_prog {
     struct mfcpu_ins *code;
     uint32_t count;
     uint32_t slots;        /* lane slots the program uses */
-    uint32_t *const_slot;  /* constant slots and their values, filled once per run */
+    uint32_t *const_slot;  /* constant slots and their values */
     uint32_t *const_value;
     uint32_t consts;
+    /* Instructions whose results are the same for every lane and every run with the same buffers: moved out of
+     * code (mfcpu_env.constants_ready). They have no side effects, so they also run for a branch not taken. */
+    struct mfcpu_ins *uniform;
+    uint32_t uniforms;
+    bool writes_memory;    /* stores to buffers or images, or atomics */
     struct mfcpu_tex_desc *tex;
     uint32_t tex_count;
     uint32_t max_depth;     /* nesting of ifs and loops */
@@ -148,6 +153,9 @@ struct mfcpu_env {
     uint8_t *active;  /* in: lanes that run; out: lanes not halted or demoted */
     uint32_t *depth_out, *sample_mask_out;
     uint32_t *vals;   /* prog->slots * lanes */
+    /* vals still holds the constants and uniform results of an earlier run with the same program, lane count and
+     * buffer contents. mfcpu_run sets it. */
+    bool constants_ready;
     uint8_t *work;    /* optional mfcpu_work_bytes() of scratch for the run's masks */
     char *err;
     size_t err_size;

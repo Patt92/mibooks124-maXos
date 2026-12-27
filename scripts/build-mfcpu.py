@@ -18,11 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 AIR = ROOT / 'malum-metal/air'
 CPU = ROOT / 'malum-metal/plugin/cpu'
 C_SOURCES = [AIR / 'air2nir.c', AIR / 'air_stitch.c',
-             *(CPU / f'mfcpu_{n}.c' for n in ('options', 'prog', 'alu', 'exec', 'tex', 'texop', 'mem', 'vertex',
-                                                         'raster', 'draw', 'pipeline', 'pass', 'api'))]
+             *(CPU / f'mfcpu_{n}.c' for n in ('options', 'prog', 'alu', 'exec', 'tex', 'texop', 'fast', 'mem', 'vertex',
+                                                         'raster', 'draw', 'pipeline', 'pass', 'capture', 'cache', 'api'))]
 CXX_SOURCES = [AIR / 'air2nir_passes.cpp']
 TOOLS = {name: ROOT / f'tests/mfcpu/{name}.c' for name in ('air_survey', 'air_dump', 'mfcpu_survey',
-                                                                   'mfcpu_render_test', 'alu_equiv_test', 'vs_diff')}
+                                                                   'mfcpu_render_test', 'mfcpu_bench', 'alu_equiv_test', 'fast_equiv_test', 'vs_diff')}
 
 
 def run(cmd):
@@ -40,14 +40,15 @@ def main() -> None:
         if not args.sdk:
             raise SystemExit('--sdk is required for darwin')
         llvm = shlex.split((out / 'llvm/llvm.flags').read_text())
-        # the bundle's mfcpu runs passes on the Mali-G52 where it can (malum-metal/plugin/mali/mfmali.h)
-        cross = ['--target=arm64-apple-macos15.0', '-isysroot', str(args.sdk.resolve()), '-mcpu=cortex-a55',
-                 '-DMFCPU_WITH_MALI', f'-I{ROOT}/malum-metal/plugin/mali']
+        # the bundle's mfcpu runs passes on the GPU where it can (malum-metal/plugin/mfgpu.h)
+        cross = ['--target=arm64-apple-macos15.0', '-isysroot', str(args.sdk.resolve()), '-mcpu=cortex-a55', '-mtune=cortex-a76',
+                 '-DMFCPU_WITH_GPU', '-DMFGPU_ADRENO', f'-I{ROOT}/malum-metal/plugin/adreno']
         cxx_extra = ['-stdlib=libc++']
     else:
         llvm = [f"-I{sp.check_output(['llvm-config', '--includedir'], text=True).strip()}"]
-        cross, cxx_extra = ['-fPIC'], []
-    incs = [f'-I{AIR}', f'-I{CPU}', f'-I{ROOT}/malum-metal/v3d', *llvm, *mesa]
+        # F16C: 16-bit floats in hardware, as on every supported board; without it measurements show only their emulation
+        cross, cxx_extra = ['-fPIC', '-mf16c'], []
+    incs = [f'-I{AIR}', f'-I{CPU}', f'-I{CPU.parent}', f'-I{ROOT}/malum-metal/v3d', *llvm, *mesa]
     common = ['-O2', '-g', '-DNDEBUG', '-Wno-unused-parameter', *cross]
     objdir = out / 'obj'
     objdir.mkdir(parents=True, exist_ok=True)
@@ -64,7 +65,17 @@ def main() -> None:
     lib.unlink(missing_ok=True)
     run(['llvm-ar', 'rcs', lib, *objects])
     if args.target == 'darwin':
-        print(f'OK {lib}')
+        # the render path on the Adreno, against the headers of build-turnip.py's Mesa for what only that has
+        gpu = [f'-I{ROOT}/build/adreno/mesa/src/vulkan/util', '-Wno-unused-parameter']
+        objects = []
+        for src in sorted((ROOT / 'malum-metal/plugin/adreno').glob('*.c')):
+            obj = objdir / (src.stem + '.o')
+            run(['clang', '-std=gnu11', '-Wall', '-Wextra', '-Wno-sign-compare', '-Wno-missing-field-initializers', *common, *incs, *gpu, '-c', src, '-o', obj])
+            objects.append(obj)
+        adreno = out / 'lib/libmfadreno.a'
+        adreno.unlink(missing_ok=True)
+        run(['llvm-ar', 'rcs', adreno, *objects])
+        print(f'OK {lib} and {adreno.name}')
         return
     bindir = out / 'bin'
     bindir.mkdir(exist_ok=True)

@@ -229,6 +229,8 @@ struct wvert {            /* a vertex in window space */
     const struct mfcpu_vertex *v;
 };
 
+#define L MFCPU_FRAG_LANES
+
 struct ctx {
     struct mfrp_pass *pass;
     const struct mfrp_pipeline *pl;
@@ -245,95 +247,135 @@ struct ctx {
     size_t err_size;
     unsigned band, bands;
     bool failed;
+    uint64_t fragments;
+    /* the fragment program's environment, the same for every block of the draw; where its values are in io */
+    struct mfcpu_env env;
+    uint8_t active[L];
+    uint32_t *fx, *fy, *fz, *fw, *front, *var[MFCPU_MAX_VARYING_COMPS], *outs[MFRP_MAX_RTS][4], *fb[MFRP_MAX_RTS][4];
+    uint32_t *depth_out, *mask_out;
+    bool writes_depth, writes_mask;
+    enum mfcpu_plain_blend blend[MFRP_MAX_RTS];
 };
 
-#define L MFCPU_FRAG_LANES
+/* A triangle's edge functions at a block's lanes: the value at the block's first pixel plus off. */
+struct edges {
+    int64_t dx[3], dy[3], x[3], y[3], off[3][L], low[3], high[3];
+    bool inclusive[3]; /* top-left rule: pixels on the edge belong to the triangle */
+};
 
-static void shade_block(struct ctx *c, const struct wvert *w[3], double inv_area, bool front, int bx, int by,
-                        const float zslope) {
+static void prepare(struct ctx *c) {
+    const struct mfcpu_prog *fs = c->fs;
+    struct mfcpu_env *e = &c->env;
+    e->lanes = L;
+    e->buffers = c->bufs;
+    e->images = c->images;
+    e->samplers = c->samplers;
+    e->vals = c->vals;
+    e->work = c->work;
+    e->scratch = c->scratch;
+    e->err = c->err;
+    e->err_size = c->err_size;
+    e->active = c->active;
+    uint32_t *next = c->io;
+#define ARRAY() ((next += L) - L)
+    c->fx = ARRAY(), c->fy = ARRAY(), c->fz = ARRAY(), c->fw = ARRAY(), c->front = ARRAY();
+    uint32_t *zero = ARRAY();
+    memset(zero, 0, L * 4);
+    e->sv[MFCPU_SV_FRAG_X] = e->inputs[VARYING_SLOT_POS][0] = c->fx;
+    e->sv[MFCPU_SV_FRAG_Y] = e->inputs[VARYING_SLOT_POS][1] = c->fy;
+    e->sv[MFCPU_SV_FRAG_Z] = e->inputs[VARYING_SLOT_POS][2] = c->fz;
+    e->sv[MFCPU_SV_FRAG_W] = e->inputs[VARYING_SLOT_POS][3] = c->fw;
+    e->sv[MFCPU_SV_FRONT_FACE] = c->front;
+    e->sv[MFCPU_SV_SAMPLE_ID] = e->sv[MFCPU_SV_LAYER] = zero;
+    for (unsigned k = 0; k < c->pl->vars; k++)
+        e->inputs[c->pl->var_loc[k]][c->pl->var_comp[k]] = c->var[k] = ARRAY();
+    for (unsigned rt = 0; rt < MFRP_MAX_RTS; rt++) {
+        if (!fs || !c->pass->color[rt].p) continue;
+        c->blend[rt] = mfcpu_plain_blend(c->pass->color[rt].format, c->pass->color[rt].ms, &c->pl->d.color[rt]);
+        for (unsigned ch = 0; ch < 4; ch++) {
+            if (c->pl->d.color[rt].pixel_format) e->outputs[FRAG_RESULT_DATA0 + rt][ch] = c->outs[rt][ch] = ARRAY();
+            if (fs->reads_fb) e->fb[rt * 4 + ch] = c->fb[rt][ch] = ARRAY();
+        }
+    }
+    c->depth_out = ARRAY(), c->mask_out = ARRAY();
+    c->writes_depth = fs && fs->writes_depth;
+    c->writes_mask = fs && fs->writes_sample_mask;
+    if (c->writes_depth) e->outputs[FRAG_RESULT_DEPTH][0] = c->depth_out;
+    if (c->writes_mask) e->outputs[FRAG_RESULT_SAMPLE_MASK][0] = c->mask_out;
+#undef ARRAY
+}
+
+static void shade_block(struct ctx *c, const struct wvert *w[3], const struct edges *g, double inv_area, bool front,
+                        int bx, int by, float zslope) {
     const struct mfrp_pipeline *pl = c->pl;
     const struct mfrp_draw_state *st = c->st;
-    uint8_t cover[L], active[L];
+    int64_t base[3];
+    bool whole = bx >= c->sx0 && bx + 4 <= c->sx1 && by >= c->sy0 && by + 4 <= c->sy1;
+    for (int e = 0; e < 3; e++) {
+        base[e] = g->dx[e] * ((int64_t)by * SUB + SUB / 2 - g->y[e]) - g->dy[e] * ((int64_t)bx * SUB + SUB / 2 - g->x[e]);
+        if (base[e] + g->high[e] < 0) return;
+        whole = whole && base[e] + g->low[e] > 0;
+    }
+    uint8_t cover[L];
     int px[L], py[L];
     float b[3][L];
-    bool any = false;
     for (unsigned l = 0; l < L; l++) {
         const unsigned q = l >> 2, s = l & 3;
         px[l] = bx + (int)((q & 1) * 2 + (s & 1));
         py[l] = by + (int)((q >> 1) * 2 + (s >> 1));
-        const int64_t cx = (int64_t)px[l] * SUB + SUB / 2, cy = (int64_t)py[l] * SUB + SUB / 2;
-        bool in = px[l] >= c->sx0 && px[l] < c->sx1 && py[l] >= c->sy0 && py[l] < c->sy1;
-        for (int e = 0; e < 3; e++) {
-            const struct wvert *a = w[(e + 1) % 3], *bb = w[(e + 2) % 3];
-            const int64_t dx = bb->x - a->x, dy = bb->y - a->y;
-            const int64_t ev = dx * (cy - a->y) - dy * (cx - a->x);
-            b[e][l] = (float)((double)ev * inv_area);
-            if (ev < 0 || (ev == 0 && !(dy > 0 || (dy == 0 && dx < 0)))) in = false;
-        }
-        cover[l] = in;
-        any |= in;
     }
-    if (!any) return;
-    /* whole quads run (uncovered lanes as helpers, for derivatives); only covered lanes write */
-    for (unsigned l = 0; l < L; l++)
-        active[l] = cover[l & ~3u] | cover[(l & ~3u) + 1] | cover[(l & ~3u) + 2] | cover[(l & ~3u) + 3];
+    for (int e = 0; e < 3; e++)
+        for (unsigned l = 0; l < L; l++)
+            b[e][l] = (float)((double)(base[e] + g->off[e][l]) * inv_area);
+    if (whole) {
+        memset(cover, 1, L);
+        memset(c->active, 1, L);
+    } else {
+        bool any = false;
+        for (unsigned l = 0; l < L; l++) {
+            bool in = px[l] >= c->sx0 && px[l] < c->sx1 && py[l] >= c->sy0 && py[l] < c->sy1;
+            for (int e = 0; e < 3; e++) {
+                const int64_t ev = base[e] + g->off[e][l];
+                in = in && (ev > 0 || (ev == 0 && g->inclusive[e]));
+            }
+            cover[l] = in;
+            any |= in;
+        }
+        if (!any) return;
+        /* whole quads run (uncovered lanes as helpers, for derivatives); only covered lanes write */
+        for (unsigned l = 0; l < L; l++)
+            c->active[l] = cover[l & ~3u] | cover[(l & ~3u) + 1] | cover[(l & ~3u) + 2] | cover[(l & ~3u) + 3];
+    }
     const struct mfcpu_prog *fs = c->fs;
-    struct mfcpu_env env;
-    memset(&env, 0, sizeof(env));
-    env.lanes = L;
-    env.buffers = c->bufs;
-    env.images = c->images;
-    env.samplers = c->samplers;
-    env.vals = c->vals;
-    env.work = c->work;
-    env.scratch = c->scratch;
-    env.err = c->err;
-    env.err_size = c->err_size;
-    env.active = active;
-    uint32_t *io = c->io;
-    unsigned next = 0;
-    uint32_t *fx = io + L * next++, *fy = io + L * next++, *fz = io + L * next++, *fw = io + L * next++;
-    uint32_t *ff = io + L * next++, *zero = io + L * next++;
-    float z[L];
+    float z[L], p[3][L], total[L];
     for (unsigned l = 0; l < L; l++) {
         const float invw = b[0][l] * w[0]->invw + b[1][l] * w[1]->invw + b[2][l] * w[2]->invw;
         z[l] = b[0][l] * w[0]->z + b[1][l] * w[1]->z + b[2][l] * w[2]->z + st->depth_bias + st->depth_slope * zslope;
-        fx[l] = bitsf(px[l] + 0.5f);
-        fy[l] = bitsf(py[l] + 0.5f);
-        fz[l] = bitsf(z[l]);
-        fw[l] = bitsf(invw);
-        ff[l] = front;
-        zero[l] = 0;
+        c->fx[l] = bitsf(px[l] + 0.5f);
+        c->fy[l] = bitsf(py[l] + 0.5f);
+        c->fz[l] = bitsf(z[l]);
+        c->fw[l] = bitsf(invw);
+        c->front[l] = front;
+        for (int e = 0; e < 3; e++)
+            p[e][l] = b[e][l] * w[e]->invw;
+        total[l] = p[0][l] + p[1][l] + p[2][l];
     }
-    env.sv[MFCPU_SV_FRAG_X] = fx;
-    env.sv[MFCPU_SV_FRAG_Y] = fy;
-    env.sv[MFCPU_SV_FRAG_Z] = fz;
-    env.sv[MFCPU_SV_FRAG_W] = fw;
-    env.sv[MFCPU_SV_FRONT_FACE] = ff;
-    env.sv[MFCPU_SV_SAMPLE_ID] = zero;
-    env.sv[MFCPU_SV_LAYER] = zero;
-    env.inputs[VARYING_SLOT_POS][0] = fx;
-    env.inputs[VARYING_SLOT_POS][1] = fy;
-    env.inputs[VARYING_SLOT_POS][2] = fz;
-    env.inputs[VARYING_SLOT_POS][3] = fw;
     for (unsigned k = 0; k < pl->vars; k++) {
-        uint32_t *d = io + L * next++;
-        env.inputs[pl->var_loc[k]][pl->var_comp[k]] = d;
+        uint32_t *d = c->var[k];
         const unsigned mode = pl->var_interp[k];
-        for (unsigned l = 0; l < L; l++) {
-            if (mode == INTERP_MODE_FLAT) {
-                d[l] = w[0]->v->var[k];
-                continue;
-            }
-            const float a0 = fbits(w[0]->v->var[k]), a1 = fbits(w[1]->v->var[k]), a2 = fbits(w[2]->v->var[k]);
-            if (mode == INTERP_MODE_NOPERSPECTIVE) {
-                d[l] = bitsf(b[0][l] * a0 + b[1][l] * a1 + b[2][l] * a2);
-            } else {
-                const float p0 = b[0][l] * w[0]->invw, p1 = b[1][l] * w[1]->invw, p2 = b[2][l] * w[2]->invw;
-                const float sum = p0 + p1 + p2;
-                d[l] = bitsf(sum != 0 ? (p0 * a0 + p1 * a1 + p2 * a2) / sum : a0);
-            }
+        const uint32_t *v[3] = {&w[0]->v->var[k], &w[1]->v->var[k], &w[2]->v->var[k]};
+        if (mode == INTERP_MODE_FLAT || (*v[0] == *v[1] && *v[0] == *v[2])) {
+            for (unsigned l = 0; l < L; l++)
+                d[l] = *v[0];
+            continue;
         }
+        const float a0 = fbits(*v[0]), a1 = fbits(*v[1]), a2 = fbits(*v[2]);
+        if (mode == INTERP_MODE_NOPERSPECTIVE)
+            for (unsigned l = 0; l < L; l++)
+                d[l] = bitsf(b[0][l] * a0 + b[1][l] * a1 + b[2][l] * a2);
+        else
+            for (unsigned l = 0; l < L; l++)
+                d[l] = bitsf(total[l] != 0 ? (p[0][l] * a0 + p[1][l] * a1 + p[2][l] * a2) / total[l] : a0);
     }
     const struct mfcpu_target *ds = &c->pass->depth, *ss = &c->pass->stencil;
     const bool depth_on = ds->p && (st->depth_compare != 7 || st->depth_write);
@@ -341,62 +383,42 @@ static void shade_block(struct ctx *c, const struct wvert *w[3], double inv_area
     const struct mfrp_stencil_face *sf = front ? &st->stencil_front : &st->stencil_back;
     const uint32_t sref = front ? st->stencil_ref_front : st->stencil_ref_back;
     /* early test: covered lanes that will certainly fail become helpers (the test is repeated below) */
-    if (depth_on && !(fs && fs->writes_depth) && !stencil_on)
-        for (unsigned l = 0; l < L; l++)
-            if (cover[l] && !compare(st->depth_compare, z[l], depth_read(ds, (uint32_t)px[l], (uint32_t)py[l])))
-                cover[l] = 0;
-    uint32_t *outs[MFRP_MAX_RTS][4];
+    if (depth_on && !c->writes_depth && !stencil_on) {
+        bool any = false;
+        for (unsigned l = 0; l < L; l++) {
+            if (cover[l] && !compare(st->depth_compare, z[l], depth_read(ds, (uint32_t)px[l], (uint32_t)py[l]))) cover[l] = 0;
+            any |= cover[l];
+        }
+        if (!any) return;
+    }
     for (unsigned rt = 0; rt < MFRP_MAX_RTS; rt++)
-        for (unsigned ch = 0; ch < 4; ch++) {
-            outs[rt][ch] = NULL;
-            if (!fs || !pl->d.color[rt].pixel_format || !c->pass->color[rt].p) continue;
-            outs[rt][ch] = io + L * next++;
-            memset(outs[rt][ch], 0, L * 4);
-            env.outputs[FRAG_RESULT_DATA0 + rt][ch] = outs[rt][ch];
-        }
-    uint32_t *depth_out = io + L * next++, *mask_out = io + L * next++;
-    const bool writes_depth = fs && fs->writes_depth, writes_mask = fs && fs->writes_sample_mask;
-    if (writes_depth) {
-        memcpy(depth_out, fz, L * 4);
-        env.outputs[FRAG_RESULT_DEPTH][0] = depth_out;
-    }
-    if (writes_mask) {
-        memset(mask_out, 0xff, L * 4);
-        env.outputs[FRAG_RESULT_SAMPLE_MASK][0] = mask_out;
-    }
-    if (fs && fs->reads_fb)
-        for (unsigned rt = 0; rt < MFRP_MAX_RTS; rt++) {
-            if (!c->pass->color[rt].p) continue;
-            uint32_t *fb[4];
+        for (unsigned ch = 0; ch < 4 && c->outs[rt][ch]; ch++)
+            memset(c->outs[rt][ch], 0, L * 4);
+    if (c->writes_depth) memcpy(c->depth_out, c->fz, L * 4);
+    if (c->writes_mask) memset(c->mask_out, 0xff, L * 4);
+    for (unsigned rt = 0; rt < MFRP_MAX_RTS; rt++) {
+        if (!c->fb[rt][0]) continue;
+        const struct mfcpu_target *t = &c->pass->color[rt];
+        for (unsigned l = 0; l < L; l++) {
+            uint32_t v[4] = {0, 0, 0, 0};
+            if (px[l] < (int)t->width && py[l] < (int)t->height) mfcpu_decode(t->format, at(t, (uint32_t)px[l], (uint32_t)py[l], 0), v);
             for (unsigned ch = 0; ch < 4; ch++)
-                env.fb[rt * 4 + ch] = fb[ch] = io + L * next++;
-            for (unsigned l = 0; l < L; l++) {
-                uint32_t v[4] = {0, 0, 0, 0};
-                const uint8_t *p = px[l] < (int)c->pass->color[rt].width && py[l] < (int)c->pass->color[rt].height
-                                       ? at(&c->pass->color[rt], (uint32_t)px[l], (uint32_t)py[l], 0)
-                                       : NULL;
-                if (p) mfcpu_decode(c->pass->color[rt].format, p, v);
-                for (unsigned ch = 0; ch < 4; ch++)
-                    fb[ch][l] = v[ch];
-            }
+                c->fb[rt][ch][l] = v[ch];
         }
-    bool run_any = false;
-    for (unsigned l = 0; l < L; l++)
-        run_any |= cover[l];
-    if (!run_any) return;
-    if (fs && !mfcpu_run(fs, &env)) {
+    }
+    if (fs && !mfcpu_run(fs, &c->env)) {
         c->failed = true;
         return;
     }
-    __atomic_fetch_add(&c->pass->fragments, L, __ATOMIC_RELAXED);
+    c->fragments += L;
     for (unsigned l = 0; l < L; l++) {
-        if (!cover[l] || !active[l]) continue; /* active: cleared for discarded lanes */
+        if (!cover[l] || !c->active[l]) continue; /* active: cleared for discarded lanes */
         const uint32_t x = (uint32_t)px[l], y = (uint32_t)py[l];
-        if (writes_mask && !(mask_out[l] & 1)) continue;
-        float zz = writes_depth ? fbits(depth_out[l]) : z[l];
+        if (c->writes_mask && !(c->mask_out[l] & 1)) continue;
+        float zz = c->writes_depth ? fbits(c->depth_out[l]) : z[l];
         if (st->depth_clamp) zz = zz < 0 ? 0 : zz > 1 ? 1 : zz;
         else if (zz < 0 || zz > 1) continue;
-        if (pl->d.alpha_to_coverage && outs[0][3] && fbits(outs[0][3][l]) < 0.5f) continue;
+        if (pl->d.alpha_to_coverage && c->outs[0][3] && fbits(c->outs[0][3][l]) < 0.5f) continue;
         if (stencil_on) {
             const uint8_t cur = stencil_read(ss, x, y);
             const bool spass = compare(sf->compare, (float)(sref & sf->read_mask), (float)(cur & sf->read_mask));
@@ -410,10 +432,12 @@ static void shade_block(struct ctx *c, const struct wvert *w[3], double inv_area
         }
         if (depth_on && st->depth_write) depth_write(ds, x, y, zz);
         for (unsigned rt = 0; rt < MFRP_MAX_RTS; rt++) {
-            if (!outs[rt][0] || x >= c->pass->color[rt].width || y >= c->pass->color[rt].height) continue;
-            uint32_t s[4] = {outs[rt][0][l], outs[rt][1][l], outs[rt][2][l], outs[rt][3][l]};
+            uint32_t *const *o = c->outs[rt];
+            if (!o[0] || x >= c->pass->color[rt].width || y >= c->pass->color[rt].height) continue;
+            uint32_t s[4] = {o[0][l], o[1][l], o[2][l], o[3][l]};
             if (pl->d.alpha_to_one) s[3] = bitsf(1.0f);
-            merge_color(&c->pass->color[rt], &pl->d.color[rt], c->bc, x, y, s);
+            if (c->blend[rt] != MFCPU_BLEND_OTHER) mfcpu_blend_plain(c->blend[rt], c->pass->color[rt].format, at(&c->pass->color[rt], x, y, 0), s);
+            else merge_color(&c->pass->color[rt], &pl->d.color[rt], c->bc, x, y, s);
         }
     }
 }
@@ -471,10 +495,23 @@ static void raster_triangle(struct ctx *c, const struct mfcpu_vertex *v[3]) {
     y1 = y1 >= c->sy1 ? c->sy1 - 1 : y1;
     if (x0 > x1 || y0 > y1) return;
     const double inv_area = 1.0 / (double)area; /* barycentrics: edge value times this, per lane */
+    struct edges g;
+    for (int e = 0; e < 3; e++) {
+        const struct wvert *a = w[(e + 1) % 3], *b = w[(e + 2) % 3];
+        g.x[e] = a->x, g.y[e] = a->y, g.dx[e] = b->x - a->x, g.dy[e] = b->y - a->y;
+        g.inclusive[e] = g.dy[e] > 0 || (g.dy[e] == 0 && g.dx[e] < 0);
+        g.low[e] = g.high[e] = 0;
+        for (unsigned l = 0; l < L; l++) {
+            const int64_t x = (l >> 2 & 1) * 2 + (l & 1), y = (l >> 3) * 2 + (l >> 1 & 1);
+            const int64_t o = g.off[e][l] = (g.dx[e] * y - g.dy[e] * x) * SUB;
+            g.low[e] = o < g.low[e] ? o : g.low[e];
+            g.high[e] = o > g.high[e] ? o : g.high[e];
+        }
+    }
     for (int by = y0 & ~3; by <= y1 && !c->failed; by += 4) {
         if ((unsigned)(by >> 4) % c->bands != c->band) continue;
         for (int bx = x0 & ~3; bx <= x1 && !c->failed; bx += 4)
-            shade_block(c, w, inv_area, front, bx, by, zslope);
+            shade_block(c, w, &g, inv_area, front, bx, by, zslope);
     }
 }
 
@@ -512,7 +549,8 @@ static unsigned clip_near(const struct mfcpu_vertex *in[3], unsigned vars, struc
 
 bool mfcpu_draw_triangles(struct mfrp_pass *pass, const struct mfrp_pipeline *pl, const struct mfrp_draw_state *st,
                           const struct mfcpu_vertex *v, const uint32_t (*tri)[3], unsigned count, unsigned band,
-                          unsigned bands, char *err, size_t err_size) {
+                          unsigned bands, uint64_t *fragments, char *err, size_t err_size) {
+    *fragments = 0;
     struct ctx *c = calloc(1, sizeof(*c));
     if (!c) return false;
     c->pass = pass;
@@ -545,6 +583,7 @@ bool mfcpu_draw_triangles(struct mfrp_pass *pass, const struct mfrp_pipeline *pl
     c->scratch = fs && fs->scratch_bytes ? calloc(L, fs->scratch_bytes) : NULL;
     bool ok = c->vals && c->io && (!fs || c->work) && (!fs || !fs->scratch_bytes || c->scratch);
     if (!ok) snprintf(err, err_size, "CPU: out of memory drawing");
+    else prepare(c);
     for (unsigned t = 0; ok && t < count && !c->failed; t++) {
         const struct mfcpu_vertex *tv[3] = {&v[tri[t][0]], &v[tri[t][1]], &v[tri[t][2]]};
         const bool inside = tv[0]->pos[3] > 1e-6f && tv[1]->pos[3] > 1e-6f && tv[2]->pos[3] > 1e-6f &&
@@ -561,6 +600,7 @@ bool mfcpu_draw_triangles(struct mfrp_pass *pass, const struct mfrp_pipeline *pl
         }
     }
     ok = ok && !c->failed;
+    *fragments = c->fragments;
     free(c->vals);
     free(c->io);
     free(c->work);

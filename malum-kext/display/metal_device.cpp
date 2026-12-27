@@ -1,7 +1,5 @@
-// Registry-only IOAccelerator so Metal.framework can discover the CPU renderer in
-// MalumMetal.bundle. It owns no hardware, submits no GPU work and has no user
-// client (no IOUserClientClass, so IOService::newUserClient refuses opens). Metal
-// enumerates IOAccelerator services and loads MetalPluginName.
+// IOAccelerator service so Metal.framework can discover the renderer in MalumMetal.bundle: Metal enumerates IOAccelerator services and loads
+// MetalPluginName. It owns no hardware; user clients come from the board's GPU driver (set_gpu), if it has one.
 #include "metal_device.hpp"
 #include "service_class.hpp"
 
@@ -12,6 +10,17 @@ constexpr char name[] = "MalumAccelerator";
 constexpr char kModel[] = "Malum software renderer (CPU)";
 svc::ServiceClass<service_bytes> accelerator{};
 bool attempted = false;
+OpenClient gpu = nullptr;
+
+IOReturn open5(void *self, task_t task, void *security, uint32_t type, OSDictionary *props, IOUserClient **reply) noexcept {
+    if (!reply) return kIOReturnBadArgument;
+    *reply = nullptr;
+    const OpenClient open = __atomic_load_n(&gpu, __ATOMIC_ACQUIRE);
+    return open ? open(static_cast<IOService *>(self), task, security, type, props, reply) : kIOReturnUnsupported;
+}
+IOReturn open4(void *self, task_t task, void *security, uint32_t type, IOUserClient **reply) noexcept {
+    return open5(self, task, security, type, nullptr, reply);
+}
 
 const OSMetaClass *meta(const void *) noexcept {
     return accelerator.type.as_meta();
@@ -53,6 +62,8 @@ const char *publish_once() noexcept {
             set_vslot(m, kpi::kSlotDtorD1, keep);
             set_vslot(m, kpi::kSlotDtorD0, keep);
             set_vslot(m, kpi::kSlotGetMetaClass, meta);
+            set_vslot(m, kpi::kSlotNewUserClient5, open5);
+            set_vslot(m, kpi::kSlotNewUserClient4, open4);
         }))
         return "method table allocation failed";
     auto *service = accelerator.create(kpi_IOAccelerator_ctor);
@@ -74,8 +85,12 @@ bool publish() noexcept {
         klog("[MALUM-GUI] MalumAccelerator not published: %s\n", reason);
         return false;
     }
-    klog("[MALUM-GUI] MalumAccelerator registered (software renderer, no GPU)\n");
+    klog("[MALUM-GUI] MalumAccelerator registered\n");
     return true;
+}
+
+void set_gpu(OpenClient open) noexcept {
+    __atomic_store_n(&gpu, open, __ATOMIC_RELEASE);
 }
 
 } // namespace ravyn::display::accel

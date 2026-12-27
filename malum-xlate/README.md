@@ -12,7 +12,7 @@ Turns Apple's macOS vma2 kernelcache into one that runs on ARMv8.2 cores without
 | `boards/` | Everything specific to a board ([interface](boards/__init__.py)); `boards/common.py` has the shared layout and DeviceTree edits |
 | `malum_pack.py`, `build_efi.py`, `efi/` | DeviceTree, TrustCache and boot_args; the UEFI program that loads it all |
 | `build_nvme_image.py` | macOS disk image (Mac only) |
-| `mibooks_stick.py` | Puts macOS next to GooglebookOS on the Mi Book's stick |
+| `mibooks_stick.py` | Assembles the Mi Book S disk image from the A51 boot chain, patched EFI payload, APFS and iSC |
 
 `build_nvme_image.py` replaces `/usr/libexec/cc_fips_test` with `/usr/bin/true`: the translated kernel cannot pass Apple's
 integrity self-test, and launchd panics when it fails. The original stays next to it as `cc_fips_test.orig`.

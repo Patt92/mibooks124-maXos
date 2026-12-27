@@ -5,7 +5,7 @@
 #include "mfcpu_internal.h"
 #include "mfcpu_mem.h"
 #include "mfcpu_render.h"
-#include "mfmali.h"
+#include "mfgpu.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -23,6 +23,10 @@ bool mfcpu_resolve_buffer(const struct mfcs_buffer *b, struct mfcpu_buf *out) {
     out->size = b->bytes_len;
     return b->bytes != NULL;
 }
+bool mfcpu_resolve_texture(const struct mfcs_texture *t, struct mfcpu_image *out) {
+    (void)t, (void)out;
+    return false; /* no draw of the test has a texture */
+}
 void mfcpu_clear_target(const struct mfcpu_target *t, uint32_t w, uint32_t h, const double clear[4], bool depth,
                         bool stencil) {
     (void)t, (void)w, (void)h, (void)clear, (void)depth, (void)stencil;
@@ -38,7 +42,6 @@ bool mfcpu_pipeline_cpu(struct mfrp_pipeline *pl, char *err, size_t err_size) {
 }
 bool mfcpu_pipeline_has_cpu(const struct mfrp_pipeline *pl) { (void)pl; return true; }
 void mfcpu_pipeline_want_cpu(struct mfrp_pipeline *pl) { (void)pl; }
-void mfmali_log_pass(const struct mfrp_pass *pass, const char *what) { (void)pass, (void)what; }
 int mfrp_draw_ready(const struct mfrp_draw_state *st, char *err, size_t err_size) {
     (void)st, (void)err, (void)err_size;
     return 1;
@@ -52,7 +55,8 @@ bool mfcpu_shade_vertices(const struct mfrp_pipeline *pl, const struct mfrp_draw
 }
 bool mfcpu_draw_triangles(struct mfrp_pass *pass, const struct mfrp_pipeline *pl, const struct mfrp_draw_state *st,
                           const struct mfcpu_vertex *v, const uint32_t (*tri)[3], unsigned count, unsigned band,
-                          unsigned bands, char *err, size_t err_size) {
+                          unsigned bands, uint64_t *fragments, char *err, size_t err_size) {
+    *fragments = 0;
     (void)pass, (void)pl, (void)st, (void)v, (void)tri, (void)count, (void)band, (void)bands, (void)err,
         (void)err_size;
     return true;

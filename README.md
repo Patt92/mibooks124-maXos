@@ -1,10 +1,19 @@
 # MiBookS-MaXos
 
-Runs the Apple silicon build of macOS on ARM64 devices that are not from Apple. Supported today: Xiaomi Mi Book S 12.4
-(Snapdragon 8cx Gen 2, SC8180X) with macOS 27.3.1 (26C91) from a USB stick, next to GooglebookOS. State, measurements
-and open points: [docs/MIBOOKS.md](docs/MIBOOKS.md).
+MiBookS-MaXos brings Project Malum to the Xiaomi Mi Book S 12.4 (Snapdragon 8cx Gen 2, SC8180X).
+Malum builds a raw disk image for running macOS on non-Apple ARM64 hardware. The image contains
+the EFI boot chain, a patched XNU kernel with board drivers, the macOS APFS container and iSC.
 
-**Building a stick, step by step: [INSTALL.md](INSTALL.md).**
+**[Build and flash the image](INSTALL.md)** · [Build settings](INSTALL.md#build-profile) · [Hardware support](docs/MIBOOKS.md)
+
+The default profile targets macOS 27.3.1 (26C91). Run `./system-image configure`, review the local
+profile, then run `./system-image check` and `./system-image all` on an Apple silicon Mac.
+Write **`images/mibooks-stick.img`** to the whole target disk. The intermediate `images/mibooks.img`
+lacks the board's launcher.
+
+The current Mi Book S builder imports the boot chain from an A51 disk image and retains its other
+partitions. A standalone layout without those partitions is still pending. The port has booted on
+hardware. A fresh build through all three stages still needs an end-to-end boot test.
 
 ## Layout
 

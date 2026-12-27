@@ -1,0 +1,474 @@
+/* mfadreno_pipe.c - a Metal render pipeline as a Vulkan pipeline of Turnip. Both functions go from AIR through air2nir, are changed here to name Vulkan's
+ * resources (mfadreno_vk.h), and are handed over as NIR; Mesa's ir3 compiles them. Cull mode, topology, depth, stencil and vertex strides are set per
+ * draw, so a Metal pipeline is one Vulkan pipeline. */
+#include "mfadreno_vk.h"
+
+#include "compiler/glsl_types.h"
+#include "compiler/nir/nir_builder.h"
+#include "mfcpu.h"
+#include "mfcpu_render.h"
+#include "vulkan/util/vk_internal_exts.h"
+
+#include <pthread.h>
+#include <pthread/qos.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define vk mfadreno_vk
+
+/* ---- buffers ---- */
+struct slot_use {
+    uint32_t read_to;   /* end of the reads at fixed places */
+    bool pointer;       /* read elsewhere, or written */
+    bool written;
+};
+struct buffers {
+    struct slot_use use[31];
+    struct mfadreno_stage *st;
+    unsigned set;
+    const char *why;
+};
+
+static bool buffer_access(const nir_intrinsic_instr *in, unsigned *index_src, unsigned *offset_src, bool *write) {
+    *write = false;
+    switch (in->intrinsic) {
+    case nir_intrinsic_load_ubo:
+    case nir_intrinsic_load_ssbo: *index_src = 0, *offset_src = 1; return true;
+    case nir_intrinsic_store_ssbo: *index_src = 1, *offset_src = 2, *write = true; return true;
+    case nir_intrinsic_ssbo_atomic:
+    case nir_intrinsic_ssbo_atomic_swap: *index_src = 0, *offset_src = 1, *write = true; return true;
+    default: return false;
+    }
+}
+
+static bool survey_buffer(nir_builder *b, nir_intrinsic_instr *in, void *data) {
+    (void)b;
+    struct buffers *s = data;
+    unsigned index, offset;
+    bool write;
+    if (in->intrinsic == nir_intrinsic_get_ssbo_size) s->why = "asks for the size of a buffer";
+    if (!buffer_access(in, &index, &offset, &write)) return false;
+    if (!nir_src_is_const(in->src[index]) || nir_src_as_uint(in->src[index]) >= 31) {
+        s->why = "picks a buffer at run time";
+        return false;
+    }
+    struct slot_use *u = &s->use[nir_src_as_uint(in->src[index])];
+    u->written |= write;
+    if (write || !nir_src_is_const(in->src[offset])) {
+        u->pointer = true;
+        return false;
+    }
+    const uint64_t end = nir_src_as_uint(in->src[offset]) + (uint64_t)in->def.num_components * MAX2(in->def.bit_size / 8u, 1u);
+    if (end > MAX_UBO) u->pointer = true;
+    else u->read_to = MAX2(u->read_to, (uint32_t)end);
+    return false;
+}
+
+static bool lower_buffer(nir_builder *b, nir_intrinsic_instr *in, void *data) {
+    struct buffers *s = data;
+    unsigned index, offset;
+    bool write;
+    if (!buffer_access(in, &index, &offset, &write)) return false;
+    const unsigned slot = nir_src_as_uint(in->src[index]);
+    b->cursor = nir_before_instr(&in->instr);
+    nir_def *def = NULL;
+    if (!s->use[slot].pointer) {
+        nir_def *at = nir_vulkan_resource_index(b, 3, 32, nir_imm_int(b, 0), .desc_set = s->set, .binding = BIND_UBO + slot,
+                                                .desc_type = (nir_descriptor_type)VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+        nir_def *desc = nir_load_vulkan_descriptor(b, 3, 32, at, .desc_type = (nir_descriptor_type)VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+        def = nir_load_ubo(b, in->def.num_components, in->def.bit_size, nir_trim_vector(b, desc, 2), in->src[offset].ssa,
+                           .align_mul = nir_intrinsic_align_mul(in), .align_offset = nir_intrinsic_align_offset(in), .range_base = 0,
+                           .range = s->use[slot].read_to);
+        nir_def_replace(&in->def, def);
+        return true;
+    }
+    unsigned k = 0;
+    while (s->st->pointer[k] != slot) ++k;
+    nir_def *base = nir_pack_64_2x32(b, nir_load_push_constant(b, 2, 32, nir_imm_int(b, (int)(s->set * PUSH_STAGE + 8 * k)), .base = 0,
+                                                              .range = 2 * PUSH_STAGE));
+    nir_def *at = nir_iadd(b, base, nir_u2u64(b, in->src[offset].ssa));
+    switch (in->intrinsic) {
+    case nir_intrinsic_load_ubo:
+    case nir_intrinsic_load_ssbo:
+        def = nir_load_global(b, in->def.num_components, in->def.bit_size, at, .align_mul = nir_intrinsic_align_mul(in),
+                              .align_offset = nir_intrinsic_align_offset(in));
+        break;
+    case nir_intrinsic_store_ssbo:
+        nir_store_global(b, in->src[0].ssa, at, .write_mask = nir_intrinsic_write_mask(in), .align_mul = nir_intrinsic_align_mul(in),
+                         .align_offset = nir_intrinsic_align_offset(in));
+        break;
+    case nir_intrinsic_ssbo_atomic:
+        def = nir_global_atomic(b, in->def.bit_size, at, in->src[2].ssa, .atomic_op = nir_intrinsic_atomic_op(in));
+        break;
+    default:
+        def = nir_global_atomic_swap(b, in->def.bit_size, at, in->src[2].ssa, in->src[3].ssa, .atomic_op = nir_intrinsic_atomic_op(in));
+        break;
+    }
+    if (def) nir_def_rewrite_uses(&in->def, def);
+    nir_instr_remove(&in->instr);
+    return true;
+}
+
+/* ---- textures and samplers ---- */
+static nir_variable *resource(nir_shader *s, const struct glsl_type *type, unsigned set, unsigned binding, const char *name) {
+    nir_foreach_variable_with_modes(v, s, nir_var_uniform)
+        if (v->type == type && v->data.binding == binding) return v;
+    nir_variable *v = nir_variable_create(s, nir_var_uniform, type, name);
+    v->data.descriptor_set = set;
+    v->data.binding = binding;
+    return v;
+}
+
+static bool lower_texture(nir_builder *b, nir_tex_instr *tex, void *data) {
+    const unsigned set = *(const unsigned *)data;
+    const nir_alu_type base = nir_alu_type_get_base_type(tex->dest_type);
+    b->cursor = nir_before_instr(&tex->instr);
+    const struct glsl_type *type = glsl_texture_type(tex->sampler_dim, tex->is_array,
+                                                     base == nir_type_int ? GLSL_TYPE_INT : base == nir_type_uint ? GLSL_TYPE_UINT : GLSL_TYPE_FLOAT);
+    nir_deref_instr *t = nir_build_deref_var(b, resource(b->shader, type, set, BIND_TEXTURE + tex->texture_index, "texture"));
+    const unsigned sampler = tex->sampler_index;
+    if (nir_tex_instr_need_sampler(tex)) {
+        nir_deref_instr *p = nir_build_deref_var(b, resource(b->shader, tex->is_shadow ? glsl_bare_shadow_sampler_type() : glsl_bare_sampler_type(), set,
+                                                              BIND_SAMPLER + sampler, "sampler"));
+        nir_tex_instr_add_src(tex, nir_tex_src_sampler_deref, &p->def);
+    }
+    nir_tex_instr_add_src(tex, nir_tex_src_texture_deref, &t->def);
+    tex->texture_index = tex->sampler_index = 0;
+    return true;
+}
+
+/* [[color(n)]] arguments: air2nir reads the tile buffer with V3D's intrinsic, one component at a time; here that is an input attachment, which Turnip
+ * reads from tile memory. */
+static bool lower_fetch(nir_builder *b, nir_intrinsic_instr *in, void *data) {
+    const char **why = data;
+    if (in->intrinsic != nir_intrinsic_load_tlb_color_brcm) return false;
+    const unsigned rt = nir_src_is_const(in->src[0]) ? nir_src_as_uint(in->src[0]) : MFRP_MAX_RTS;
+    if (rt >= MFRP_MAX_RTS) {
+        *why = "reads a render target past the fourth";
+        return false;
+    }
+    b->cursor = nir_before_instr(&in->instr);
+    const struct glsl_type *type = glsl_image_type(GLSL_SAMPLER_DIM_SUBPASS, false, GLSL_TYPE_FLOAT);
+    nir_variable *var = NULL;
+    nir_foreach_variable_with_modes(v, b->shader, nir_var_image)
+        if (v->data.binding == BIND_FETCH + rt) var = v;
+    if (!var) {
+        var = nir_variable_create(b->shader, nir_var_image, type, "target");
+        var->data.descriptor_set = 1;
+        var->data.binding = BIND_FETCH + rt;
+        var->data.index = rt;
+        var->data.access = ACCESS_NON_WRITEABLE;
+    }
+    nir_deref_instr *d = nir_build_deref_var(b, var);
+    nir_def *texel = nir_image_deref_input_attachment_load(b, 4, 32, &d->def, nir_imm_ivec2(b, 0, 0), nir_undef(b, 1, 32), nir_imm_int(b, 0),
+                                                           .image_dim = GLSL_SAMPLER_DIM_SUBPASS, .image_array = false, .dest_type = nir_type_float32,
+                                                           .access = ACCESS_NON_WRITEABLE, .base = (int)rt, .range = 1);
+    nir_def_replace(&in->def, nir_channel(b, texel, nir_intrinsic_component(in)));
+    return true;
+}
+
+/* The fragment's position and point coordinate are inputs for V3D and system values for Vulkan. */
+static bool special_location(int location) { return location == VARYING_SLOT_POS || location == VARYING_SLOT_PNTC; }
+static bool lower_special(nir_builder *b, nir_intrinsic_instr *in, void *data) {
+    (void)data;
+    if (in->intrinsic != nir_intrinsic_load_deref) return false;
+    nir_variable *v = nir_intrinsic_get_var(in, 0);
+    if (!v || v->data.mode != nir_var_shader_in || !special_location(v->data.location)) return false;
+    b->cursor = nir_before_instr(&in->instr);
+    nir_def *value = v->data.location == VARYING_SLOT_PNTC ? nir_load_point_coord(b) : nir_load_frag_coord(b);
+    nir_def_replace(&in->def, nir_trim_vector(b, value, in->def.num_components));
+    return true;
+}
+static bool remove_special(nir_variable *v, void *data) {
+    (void)data;
+    return special_location(v->data.location);
+}
+
+static nir_shader *from_air(const void *bitcode, size_t size, const char *name, const struct mf_air_constants *fc,
+                            const struct mfrp_linked_function *linked, unsigned linked_count, struct mf_air_varyings *varyings,
+                            struct mfadreno_stage *st, char *err, size_t err_size) {
+    nir_shader *s = mf_air_to_nir_linked(NULL, bitcode, size, name, fc, (const struct mf_air_linked_function *)linked, linked_count, varyings, &st->air,
+                                         err, err_size);
+    if (!s) return NULL;
+    const bool fragment = s->info.stage == MESA_SHADER_FRAGMENT;
+    const struct mf_air_info *air = &st->air;
+    struct buffers buffers = {.st = st, .set = fragment ? 1u : 0u};
+    NIR_PASS(_, s, nir_lower_variable_initializers, nir_var_function_temp | nir_var_shader_out);
+    NIR_PASS(_, s, nir_lower_returns);
+    NIR_PASS(_, s, nir_lower_global_vars_to_local);
+    NIR_PASS(_, s, nir_split_var_copies);
+    NIR_PASS(_, s, nir_lower_var_copies);
+    NIR_PASS(_, s, nir_lower_vars_to_ssa);
+    NIR_PASS(_, s, nir_opt_constant_folding);
+    if (fragment) {
+        NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_special, nir_metadata_control_flow, NULL);
+        NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_fetch, nir_metadata_control_flow, &buffers.why);
+        const nir_remove_dead_variables_options special = {.can_remove_var = remove_special};
+        NIR_PASS(_, s, nir_remove_dead_variables, nir_var_shader_in, &special);
+    }
+    for (unsigned i = 0; i < 16; ++i)
+        if ((air->texture_mask >> i & 1) && air->texture_dim[i] != MF_AIR_TEX_2D && air->texture_dim[i] != MF_AIR_TEX_3D)
+            buffers.why = "has a texture that is neither 2D nor 3D";
+    if (air->writes_layer || air->reads_layer) buffers.why = "uses layers";
+    if (air->texture_mask >> 16 || air->inline_sampler_count > MAX_SAMPLERS - 16) buffers.why = "has too many textures or samplers";
+    nir_shader_intrinsics_pass(s, survey_buffer, nir_metadata_all, &buffers);
+    for (unsigned i = 0; i < 31 && !buffers.why; ++i) {
+        const struct slot_use *u = &buffers.use[i];
+        if (u->pointer) {
+            if (st->pointers == MAX_POINTERS) buffers.why = "has too many buffers";
+            else st->pointer[st->pointers++] = (uint8_t)i;
+            if (u->written) st->written |= 1u << i;
+        } else {
+            st->ubo_bytes[i] = u->read_to;
+        }
+    }
+    if (buffers.why) {
+        snprintf(err, err_size, "GPU: %s %s", name, buffers.why);
+        ralloc_free(s);
+        return NULL;
+    }
+    nir_shader_intrinsics_pass(s, lower_buffer, nir_metadata_control_flow, &buffers);
+    nir_shader_tex_pass(s, lower_texture, nir_metadata_control_flow, &buffers.set);
+    for (unsigned i = 0; i < air->inline_sampler_count; ++i) mfcpu_inline_sampler(air->inline_sampler_bits[i], &st->inline_samplers[i]);
+    nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
+    return s;
+}
+
+/* Mesa ends in a trap or a fault on NIR it does not know. In WindowServer that would end the session: while a pipeline is built, such a signal on the
+ * building thread jumps back here and the pipeline stays on the CPU. On other threads the previous handler gets it. */
+static const int kGuarded[] = {SIGTRAP, SIGABRT, SIGILL, SIGSEGV, SIGBUS};
+enum { GUARDED = sizeof(kGuarded) / sizeof(kGuarded[0]) };
+static struct sigaction guard_old[GUARDED];
+static unsigned guard_users;
+static pthread_mutex_t guard_lock = PTHREAD_MUTEX_INITIALIZER;
+static __thread sigjmp_buf *guard_jump;
+
+static void guard_handler(int sig, siginfo_t *info, void *context) {
+    (void)info, (void)context;
+    if (guard_jump) siglongjmp(*guard_jump, sig);
+    for (unsigned i = 0; i < GUARDED; ++i)
+        if (kGuarded[i] == sig) sigaction(sig, &guard_old[i], NULL);
+}
+static void guard(bool on) {
+    pthread_mutex_lock(&guard_lock);
+    if (on && guard_users++ == 0) {
+        struct sigaction sa = {.sa_flags = SA_SIGINFO};
+        sa.sa_sigaction = guard_handler;
+        sigemptyset(&sa.sa_mask);
+        for (unsigned i = 0; i < GUARDED; ++i) sigaction(kGuarded[i], &sa, &guard_old[i]);
+    } else if (!on && --guard_users == 0) {
+        for (unsigned i = 0; i < GUARDED; ++i) sigaction(kGuarded[i], &guard_old[i], NULL);
+    }
+    pthread_mutex_unlock(&guard_lock);
+}
+
+static VkResult create_pipeline(const VkGraphicsPipelineCreateInfo *info, VkPipelineCache cache, VkPipeline *out, int *sig) {
+    static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER; /* a jump may leave a lock of Mesa held; then no further pipeline is built */
+    static bool broken;
+    sigjmp_buf jump;
+    volatile VkResult r = VK_ERROR_UNKNOWN;
+    pthread_mutex_lock(&one);
+    guard(true);
+    *sig = broken ? -1 : sigsetjmp(jump, 1);
+    if (*sig == 0) {
+        guard_jump = &jump;
+        r = vk.CreateGraphicsPipelines(vk.device, cache, 1, info, NULL, out);
+    }
+    guard_jump = NULL;
+    guard(false);
+    broken |= *sig > 0;
+    pthread_mutex_unlock(&one);
+    return r;
+}
+
+static VkBlendFactor blend_factor(uint8_t mtl) {
+    static const VkBlendFactor f[15] = {VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_SRC_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
+        VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR,
+        VK_BLEND_FACTOR_DST_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA_SATURATE, VK_BLEND_FACTOR_CONSTANT_COLOR,
+        VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR, VK_BLEND_FACTOR_CONSTANT_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA};
+    return f[mtl < 15 ? mtl : 0];
+}
+
+static bool vertex_input(const struct mfrp_pipeline_desc *d, const struct mfadreno_program *p, VkVertexInputAttributeDescription *a, uint32_t *attributes,
+                         VkVertexInputBindingDescription *b, VkVertexInputBindingDivisorDescription *v, uint32_t *bindings, uint32_t *divisors, char *err,
+                         size_t err_size) {
+    uint32_t seen = 0;
+    for (unsigned i = 0; i < MFRP_MAX_ATTRS; ++i) {
+        if (!(p->vs.air.vertex_input_mask >> i & 1)) continue;
+        const struct mfrp_vertex_attr *in = &d->attr[i];
+        const VkFormat format = d->has_vertex_desc ? mfadreno_vertex_format(in->format) : VK_FORMAT_UNDEFINED;
+        if (!format || in->buffer >= 31 || d->layout[in->buffer].step_function > 2) {
+            snprintf(err, err_size, "GPU: attribute %u: vertex format %u in buffer %u", i, in->format, in->buffer);
+            return false;
+        }
+        a[(*attributes)++] = (VkVertexInputAttributeDescription){i, in->buffer, format, in->offset};
+        if (seen >> in->buffer & 1) continue;
+        seen |= 1u << in->buffer;
+        const struct mfrp_vertex_layout *l = &d->layout[in->buffer];
+        b[(*bindings)++] = (VkVertexInputBindingDescription){in->buffer, 0, l->step_function == 1 ? VK_VERTEX_INPUT_RATE_VERTEX : VK_VERTEX_INPUT_RATE_INSTANCE};
+        if (l->step_function != 1) v[(*divisors)++] = (VkVertexInputBindingDivisorDescription){in->buffer, l->step_function == 0 ? 0 : MAX2(l->step_rate, 1u)};
+    }
+    return true;
+}
+
+/* key: names the functions in the cache, NULL: no cache. Without vs and fs the pipeline must come from the cache. */
+static bool build(struct mfadreno_program *p, const struct mfrp_pipeline_desc *d, nir_shader *vs, nir_shader *fs, const uint8_t *key, VkPipelineCache cache,
+                  char *err, size_t err_size) {
+    VkVertexInputAttributeDescription attributes[MFRP_MAX_ATTRS];
+    VkVertexInputBindingDescription bindings[MFRP_MAX_ATTRS];
+    VkVertexInputBindingDivisorDescription divisors[MFRP_MAX_ATTRS];
+    uint32_t nattributes = 0, nbindings = 0, ndivisors = 0;
+    if (!vertex_input(d, p, attributes, &nattributes, bindings, divisors, &nbindings, &ndivisors, err, err_size)) return false;
+    const VkPipelineVertexInputDivisorStateCreateInfo divisor = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO,
+        .vertexBindingDivisorCount = ndivisors, .pVertexBindingDivisors = divisors};
+    const VkPipelineVertexInputStateCreateInfo input = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, .pNext = ndivisors ? &divisor : NULL,
+        .vertexBindingDescriptionCount = nbindings, .pVertexBindingDescriptions = bindings, .vertexAttributeDescriptionCount = nattributes,
+        .pVertexAttributeDescriptions = attributes};
+    VkPipelineColorBlendAttachmentState blend[MFRP_MAX_RTS];
+    VkFormat formats[MFRP_MAX_RTS];
+    uint32_t targets = 0;
+    for (unsigned i = 0; i < MFRP_MAX_RTS; ++i) {
+        const struct mfrp_color_desc *c = &d->color[i];
+        formats[i] = c->pixel_format ? mfadreno_pixel_format(c->pixel_format) : VK_FORMAT_UNDEFINED;
+        if (c->pixel_format && !formats[i]) {
+            snprintf(err, err_size, "GPU: colour attachment %u has format %u", i, c->pixel_format);
+            return false;
+        }
+        if (c->pixel_format) targets = i + 1;
+        blend[i] = (VkPipelineColorBlendAttachmentState){c->blend, blend_factor(c->src_rgb), blend_factor(c->dst_rgb), (VkBlendOp)c->op_rgb,
+            blend_factor(c->src_a), blend_factor(c->dst_a), (VkBlendOp)c->op_a,
+            (c->write_mask & 8 ? VK_COLOR_COMPONENT_R_BIT : 0u) | (c->write_mask & 4 ? VK_COLOR_COMPONENT_G_BIT : 0u) |
+                (c->write_mask & 2 ? VK_COLOR_COMPONENT_B_BIT : 0u) | (c->write_mask & 1 ? VK_COLOR_COMPONENT_A_BIT : 0u)};
+    }
+    const bool depth = d->depth_format != 0, stencil = d->stencil_format != 0;
+    const VkFormat zs = depth && stencil ? VK_FORMAT_D32_SFLOAT_S8_UINT : depth ? VK_FORMAT_D32_SFLOAT : stencil ? VK_FORMAT_S8_UINT : VK_FORMAT_UNDEFINED;
+    const uint32_t indices[MFRP_MAX_RTS] = {0, 1, 2, 3};
+    const VkRenderingInputAttachmentIndexInfo fetch = {.sType = VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO, .colorAttachmentCount = targets,
+                                                       .pColorAttachmentInputIndices = indices};
+    const VkPipelineRenderingCreateInfo rendering = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .pNext = &fetch,
+        .colorAttachmentCount = targets, .pColorAttachmentFormats = formats, .depthAttachmentFormat = depth ? zs : VK_FORMAT_UNDEFINED,
+        .stencilAttachmentFormat = stencil ? zs : VK_FORMAT_UNDEFINED};
+    const VkPipelineShaderStageModuleIdentifierCreateInfoEXT named = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_MODULE_IDENTIFIER_CREATE_INFO_EXT,
+                                                                      .identifierSize = MFADRENO_KEY_BYTES, .pIdentifier = key};
+    const void *const name = key ? &named : NULL;
+    const VkPipelineShaderStageNirCreateInfoMESA nir[2] = {
+        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_NIR_CREATE_INFO_MESA, .pNext = name, .nir = vs},
+        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_NIR_CREATE_INFO_MESA, .pNext = name, .nir = fs}};
+    const VkPipelineShaderStageCreateInfo stages[2] = {
+        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .pNext = vs ? &nir[0] : name, .stage = VK_SHADER_STAGE_VERTEX_BIT, .pName = "main"},
+        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .pNext = fs ? &nir[1] : name, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .pName = "main"}};
+    static const VkPrimitiveTopology topology[4] = {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
+                                                    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+    const VkPipelineInputAssemblyStateCreateInfo assembly = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+                                                             .topology = topology[d->topology_class & 3]};
+    const VkPipelineViewportStateCreateInfo viewport = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
+    const VkPipelineRasterizationStateCreateInfo raster = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .lineWidth = 1.0f};
+    const VkPipelineMultisampleStateCreateInfo samples = {.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+                                                          .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+    const VkPipelineDepthStencilStateCreateInfo zstate = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    const VkPipelineColorBlendStateCreateInfo colour = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        .flags = p->fs.air.fb_fetch_mask ? VK_PIPELINE_COLOR_BLEND_STATE_CREATE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_BIT_EXT : 0,
+        .attachmentCount = targets, .pAttachments = blend};
+    static const VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE, VK_DYNAMIC_STATE_FRONT_FACE,
+        VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY, VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE, VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
+        VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE, VK_DYNAMIC_STATE_DEPTH_BIAS,
+        VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
+        VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_BLEND_CONSTANTS, VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE};
+    const VkPipelineDynamicStateCreateInfo dynamic = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+                                                      .dynamicStateCount = sizeof(states) / sizeof(states[0]), .pDynamicStates = states};
+    const VkGraphicsPipelineCreateInfo info = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &rendering,
+        .flags = vs && fs ? 0 : VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, .stageCount = 2, .pStages = stages,
+        .pVertexInputState = &input, .pInputAssemblyState = &assembly, .pViewportState = &viewport, .pRasterizationState = &raster,
+        .pMultisampleState = &samples, .pDepthStencilState = &zstate, .pColorBlendState = &colour, .pDynamicState = &dynamic, .layout = vk.layout};
+    int sig = 0;
+    const VkResult r = create_pipeline(&info, cache, &p->pipeline, &sig);
+    if (r != VK_SUCCESS) snprintf(err, err_size, "GPU: %s/%s does not compile (%d, signal %d)", d->vs_name, d->fs_name, r, sig);
+    return r == VK_SUCCESS;
+}
+
+static struct mfadreno_program *build_program(const struct mfrp_pipeline_desc *d, const struct mf_air_constants *vs_fc,
+                                              const struct mf_air_constants *fs_fc, char *err, size_t err_size) {
+    if (!d->fs_bitcode || !d->rasterization_enabled || d->sample_count > 1 || d->alpha_to_coverage || d->alpha_to_one) {
+        snprintf(err, err_size, "GPU: no pipeline yet for fragment function %d, rasterization %d, %u samples, alpha to coverage %d, to one %d",
+                 d->fs_bitcode != NULL, d->rasterization_enabled, d->sample_count, d->alpha_to_coverage, d->alpha_to_one);
+        return NULL;
+    }
+    struct mfadreno_program *p = calloc(1, sizeof(*p));
+    struct mf_air_varyings *varyings = calloc(1, sizeof(*varyings));
+    nir_shader *vs = NULL, *fs = NULL;
+    bool ok = p && varyings;
+    if (!ok) snprintf(err, err_size, "GPU: out of memory");
+    if (ok) vs = from_air(d->vs_bitcode, d->vs_size, d->vs_name, vs_fc, d->vs_linked, d->vs_linked_count, varyings, &p->vs, err, err_size);
+    if (vs) fs = from_air(d->fs_bitcode, d->fs_size, d->fs_name, fs_fc, d->fs_linked, d->fs_linked_count, varyings, &p->fs, err, err_size);
+    uint8_t key[MFADRENO_KEY_BYTES];
+    VkPipelineCache cache = VK_NULL_HANDLE; /* of this pipeline alone, for its file */
+    const VkPipelineCacheCreateInfo empty = {.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    const bool keep = vs && fs && mfadreno_cache_key(d, vs_fc, fs_fc, key) && vk.CreatePipelineCache(vk.device, &empty, NULL, &cache) == VK_SUCCESS;
+    ok = vs && fs && build(p, d, vs, fs, keep ? key : NULL, cache, err, err_size);
+    if (ok && keep) mfadreno_cache_store(key, p, cache);
+    if (keep) vk.DestroyPipelineCache(vk.device, cache, NULL);
+    if (vs) ralloc_free(vs);
+    if (fs) ralloc_free(fs);
+    free(varyings);
+    if (ok) return p;
+    free(p);
+    return NULL;
+}
+
+/* LLVM and ir3 recurse deeply; the threads Metal's callers bring may have only 512 KiB of stack. */
+struct build_call {
+    const struct mfrp_pipeline_desc *d;
+    const struct mf_air_constants *vs_fc, *fs_fc;
+    char *err;
+    size_t err_size;
+    struct mfadreno_program *result;
+};
+static void *build_thread(void *arg) {
+    struct build_call *c = arg;
+    c->result = build_program(c->d, c->vs_fc, c->fs_fc, c->err, c->err_size);
+    return NULL;
+}
+struct mfadreno_program *mfadreno_program_build(const struct mfrp_pipeline_desc *d, const struct mf_air_constants *vs_fc,
+                                                const struct mf_air_constants *fs_fc, char *err, size_t err_size) {
+    struct build_call c = {d, vs_fc, fs_fc, err, err_size, NULL};
+    pthread_attr_t attr;
+    pthread_t t;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 8u << 20);
+    pthread_attr_set_qos_class_np(&attr, qos_class_self(), 0);
+    if (pthread_create(&t, &attr, build_thread, &c) == 0) pthread_join(t, NULL);
+    else snprintf(err, err_size, "GPU: no thread to compile on");
+    pthread_attr_destroy(&attr);
+    return c.result;
+}
+
+struct mfadreno_program *mfadreno_program_cached(const struct mfrp_pipeline_desc *d, const struct mf_air_constants *vs_fc,
+                                                 const struct mf_air_constants *fs_fc) {
+    uint8_t key[MFADRENO_KEY_BYTES];
+    VkPipelineCache cache;
+    char err[160];
+    if (!d->fs_bitcode || !d->rasterization_enabled || d->sample_count > 1 || d->alpha_to_coverage || d->alpha_to_one) return NULL;
+    if (!mfadreno_cache_key(d, vs_fc, fs_fc, key)) return NULL;
+    struct mfadreno_program *p = calloc(1, sizeof(*p));
+    if (!p || !mfadreno_cache_load(key, p, &cache)) {
+        free(p);
+        return NULL;
+    }
+    const bool ok = build(p, d, NULL, NULL, key, cache, err, sizeof(err));
+    vk.DestroyPipelineCache(vk.device, cache, NULL);
+    if (ok) return p;
+    mfcpu_log("%s: its file in the program cache does not fit", err);
+    free(p);
+    return NULL;
+}
+
+void mfadreno_program_free(struct mfadreno_program *p) {
+    if (!p) return;
+    mfadreno_lock(); /* no pass that uses it is running then */
+    vk.DestroyPipeline(vk.device, p->pipeline, NULL);
+    mfadreno_unlock();
+    free(p);
+}

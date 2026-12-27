@@ -150,7 +150,7 @@ class TestConfig(unittest.TestCase):
                                  [a for a in cmd if a == '--language'], expected)
 
     def test_sleep_and_disabled_services_reach_the_image_builder(self) -> None:
-        cases = (({}, True, 50, True),
+        cases = (({}, True, 24, True),
                  ({"power": {"sleep": True, "screensaver": True}, "services": {"disabled": []}}, False, 0, False),
                  ({"services": {"disabled": ["com.apple.homed", "com.apple.remindd"]}}, True, 2, True))
         for override, no_sleep, count, no_saver in cases:
@@ -165,13 +165,14 @@ class TestConfig(unittest.TestCase):
                 labels = cmd[cmd.index('--disable-services') + 1].split(',') if '--disable-services' in cmd else []
                 self.assertEqual(labels, cfg["services"]["disabled"])
                 self.assertEqual(len(labels), count)
-                self.assertEqual(cmd[cmd.index('--feature-flags-off') + 1], 'BluetoothFeatures/SmartRoutingMacOS')
-        cfg = image.load_config(self.write(out=str(self.dir / 'test.img'), services={"feature_flags_off": []}))
+                self.assertNotIn('--feature-flags-off', cmd)
+        cfg = image.load_config(self.write(out=str(self.dir / 'test.img'), services={"feature_flags_off": ["A/B", "C/D"]}))
         with patch.object(sys, 'platform', 'darwin'), patch.object(image, 'run') as run, \
                 patch.object(image, 'metal_bundle', return_value=None), \
                 patch.object(image, 'account_record', return_value=(self.dir / 'a', None)), patch('builtins.print'):
             image.build_image(cfg)
-        self.assertNotIn('--feature-flags-off', run.call_args.args[0])
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[cmd.index('--feature-flags-off') + 1], 'A/B,C/D')
 
     def test_default_language_is_german(self) -> None:
         self.assertEqual(image.defaults()["language"], "de-DE")

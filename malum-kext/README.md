@@ -30,8 +30,12 @@ Kernel drivers, freestanding C++20 (`-ffreestanding -nostdlib -Wall -Wextra -Wer
 | `malum_bootdev` | `1` | 0 turns off startup disk selection. |
 | `malum_clk` | `1` | 0 keeps the clocks the firmware set (Mi Book S). |
 | `malum_eth` | `1` | 0 leaves the USB network adapter unused. |
+| `malum_gpu` | `0` | 1 starts the Adreno 680 driver, reached through the service MalumAccelerator (Mi Book S). Needs its firmware in /usr/local/malum/gpu-firmware. |
+| `malum_gpu_port` | `0` | 1 creates /dev/malum-gpu for bring-up tools (root, experimental, Mi Book S). Ignored with `malum_gpu=1`. |
 | `malum_mibooks` | `0` | 1 runs the Mi Book S drivers. |
 | `malum_modem` | `1` | 0 leaves the modem processor alone (Mi Book S). |
+| `malum_adsp` | `1` | 0 leaves the audio processor alone (Mi Book S). |
+| `malum_audio` | `1` | 0: no speakers and microphones for macOS; the audio processor is left to programs (Mi Book S). |
 | `malum_nvme` | `1` | 0 turns the NVMe driver off. |
 | `malum_nvme_hmb_mb` | `128` | Cap in MiB for the NVMe host memory buffer, 0 turns it off. |
 | `mibooks_gui` | `0` | 1 starts the display service instead of the text console (Mi Book S). |

@@ -15,7 +15,8 @@ static int failures;
     } while (0)
 
 int main(void) {
-    CHECK(metal_policy("iconservicesagent", false) == METAL_ONE_THREAD);
+    CHECK(metal_policy("iconservicesagent", false) == METAL_SOME_THREADS);
+    CHECK(metal_threads(-1) == 1 && metal_threads(4) == 1 && metal_threads(5) == 2 && metal_threads(7) == 4);
     CHECK(metal_policy("iconservicesagent", true) == METAL_NONE);
     CHECK(metal_policy("Dock", false) == METAL_ALL_THREADS);
     CHECK(metal_policy("Dock", true) == METAL_NONE);

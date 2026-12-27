@@ -4613,6 +4613,11 @@ static void *rv_buf_null_getter(id self, SEL cmd) {
     (void)bpi;
     return [self newTextureWithDescriptor:desc offset:off bytesPerRow:bpr];
 }
+/* Bytes per row of a texture of this plug-in: 64 as Metal says, 16 pixels where that is more (what an Adreno 6xx needs to draw into rows). */
+static NSUInteger malum_row_bytes(NSUInteger bytes, NSUInteger bpp) {
+    const NSUInteger align = bpp > 4 ? 16 * bpp : 64;
+    return (bytes + align - 1) & ~(align - 1);
+}
 - (id)newTextureWithDescriptor:(id)desc offset:(NSUInteger)off bytesPerRow:(NSUInteger)bpr {
     NSUInteger w = desc ? [desc width] : 64;
     NSUInteger h = desc ? [desc height] : 64;
@@ -4620,7 +4625,7 @@ static void *rv_buf_null_getter(id self, SEL cmd) {
     if (!w) w = 1; if (!h) h = 1;
     NSUInteger bpp = malum_bpp(pf);
     if (malum_block_side(pf) > 1) return nil; // no linear Metal buffer view
-    NSUInteger pitch = bpr ? bpr : ((w * bpp + 63) & ~63UL);
+    NSUInteger pitch = bpr ? bpr : malum_row_bytes(w * bpp, bpp);
     rv_buf_cpu(self);
     MalumV3DTexture *tex = [[MalumV3DTexture alloc] init];
     tex->_device = _device; tex->_conn = _conn;
@@ -14107,7 +14112,7 @@ static BOOL rv_tex_desc_ok(id desc, BOOL iosurface, const char *what) {
     const NSUInteger msf = kind == RV_TEX_2D_MS ? 2u : 1u;
     const NSUInteger side = malum_block_side(pf);
     NSUInteger pitch =
-        pf == 260 ? mfrp_zs_pitch(w * msf, h * msf) : ((msf * malum_blocks(w, side) * bpp) + 63) & ~63UL;
+        pf == 260 ? mfrp_zs_pitch(w * msf, h * msf) : malum_row_bytes(msf * malum_blocks(w, side) * bpp, bpp);
     NSUInteger bytes = pitch * malum_blocks(h, side) * msf;
     MALUM_TRACE("newTex %lux%lu pf=%lu bpp=%lu", (unsigned long)w, (unsigned long)h, (unsigned long)pf,
                 (unsigned long)bpp);
@@ -14144,7 +14149,7 @@ static BOOL rv_tex_desc_ok(id desc, BOOL iosurface, const char *what) {
             NSUInteger lw = w >> l ? w >> l : 1, lh = h >> l ? h >> l : 1;
             tex->_rvLvlOff[l] = total;
             tex->_rvLvlPitch[l] =
-                pf == 260 ? mfrp_zs_pitch(lw, lh) : ((malum_blocks(lw, side) * bpp) + 63) & ~63UL;
+                pf == 260 ? mfrp_zs_pitch(lw, lh) : malum_row_bytes(malum_blocks(lw, side) * bpp, bpp);
             total += tex->_rvLvlPitch[l] * malum_blocks(lh, side) * rv_tex_imgs(tex, l);
         }
     }

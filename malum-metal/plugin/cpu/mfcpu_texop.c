@@ -75,6 +75,26 @@ bool mfcpu_exec_tex(struct mfcpu_run *r, const struct mfcpu_ins *in) {
     static const struct mfcpu_image none;
     if (!im) im = &none;
     const unsigned coords = d->coord_comps - (d->is_array ? 1u : 0u);
+    const bool lookup = in->sub == nir_texop_tex || in->sub == nir_texop_txb || in->sub == nir_texop_txl || in->sub == nir_texop_txd;
+    if (lookup && float_dest && d->dim == GLSL_SAMPLER_DIM_2D && !d->is_array && !d->is_shadow && d->offset == ~0u &&
+        r->lanes <= MFCPU_FRAG_LANES && in->comps <= 4) {
+        float out[MFCPU_FRAG_LANES][4] __attribute__((aligned(16)));
+        float u[MFCPU_FRAG_LANES], v[MFCPU_FRAG_LANES];
+        memcpy(u, mfcpu_slot(r, d->coord), r->lanes * 4);
+        memcpy(v, mfcpu_slot(r, d->coord + 1), r->lanes * 4);
+        if (mfcpu_sample_plain(im, smp, u, v, r->lanes, out)) {
+            for (unsigned c = 0; c < in->comps; c++) {
+                uint32_t *to = mfcpu_slot(r, in->dst + c);
+                if (in->bits == 16)
+                    for (unsigned l = 0; l < r->lanes; l++)
+                        to[l] = mfcpu_float_to_half(out[l][c]);
+                else
+                    for (unsigned l = 0; l < r->lanes; l++)
+                        to[l] = bitsf(out[l][c]);
+            }
+            return true;
+        }
+    }
     for (unsigned l = 0; l < r->lanes; l++) {
         uint32_t out[4] = {0, 0, 0, 0};
         switch ((nir_texop)in->sub) {

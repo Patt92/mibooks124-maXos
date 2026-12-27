@@ -414,11 +414,18 @@ bool mfcpu_run(const struct mfcpu_prog *p, struct mfcpu_env *e) {
     }
     r.stack = stack;
     memcpy(r.act, e->active, lanes);
-    for (uint32_t k = 0; k < p->consts; k++) {
-        uint32_t *d = slot(&r, p->const_slot[k]);
-        const uint32_t x = p->const_value[k];
-        for (unsigned l = 0; l < lanes; l++)
-            d[l] = x;
+    if (!e->constants_ready) {
+        for (uint32_t k = 0; k < p->consts; k++) {
+            uint32_t *d = slot(&r, p->const_slot[k]);
+            const uint32_t x = p->const_value[k];
+            for (unsigned l = 0; l < lanes; l++)
+                d[l] = x;
+        }
+        for (uint32_t k = 0; k < p->uniforms; k++) {
+            if (p->uniform[k].op == MFCPU_OP_ALU) mfcpu_alu(&p->uniform[k], r.v, lanes);
+            else intrinsic(&r, &p->uniform[k]);
+        }
+        e->constants_ready = true;
     }
     uint64_t iterations = 0;
     struct frame *loop = NULL;

@@ -6,10 +6,10 @@ import struct
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = 0x4002
 
 
 @unittest.skipUnless(shutil.which("perl"), "needs perl")
@@ -19,22 +19,29 @@ class TestModemServices(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
         (self.dir / "fw").mkdir()
-        self.blob = os.urandom(20000)
-        (self.dir / "fw/wlanmdsp.mbn").write_bytes(self.blob)
-        (self.dir / "secret").write_text("no")
         self.modem, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         self.modem.settimeout(10)
         self.proc = subprocess.Popen(["perl", ROOT / "malum-wlan/malum-modemd.pl", "--device", f"fd:{theirs.fileno()}", "--firmware",
-                                      self.dir / "fw", "--state", self.dir / "rw"], pass_fds=[theirs.fileno()],
+                                      self.dir / "fw", "--control", self.dir / "sock"], pass_fds=[theirs.fileno()],
                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         theirs.close()
         self.addCleanup(self.stop)
-        self.announced = [struct.unpack("<5I", self.recv()[3])[1:] for _ in range(1)]
 
     def stop(self) -> None:
         self.modem.close()
         self.assertEqual(self.proc.communicate(timeout=10)[1], "")
         self.assertEqual(self.proc.returncode, 0)
+
+    def order(self, line: str) -> str:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(10)
+            s.connect(str(self.dir / "sock"))
+            s.sendall(line.encode() + b"\n")
+            return s.recv(100).decode() if not self.poke() else ""
+
+    def poke(self) -> None:
+        """The real driver ends a read after a second; the socket needs a record. This one is ignored."""
+        self.modem.send(struct.pack("<6I", 99, 0, 0, 1, 0, 0))
 
     def recv(self):
         data = self.modem.recv(9000)
@@ -44,50 +51,6 @@ class TestModemServices(unittest.TestCase):
 
     def send(self, to: int, data: bytes, port: int = 77) -> None:
         self.modem.send(struct.pack("<6I", 1, 0, port, 1, to, len(data)) + data)
-
-    def read(self, path: str, port: int = 77, **options) -> tuple:
-        self.send(FILES, b"\0\1" + b"\0".join([path.encode(), b"octet", *(str(x).encode() for kv in options.items() for x in kv)]) + b"\0", port)
-        return self.recv()
-
-    def test_announcement(self) -> None:
-        self.assertEqual(self.announced, [(4096, 1, 1, FILES)])
-
-    def test_reads_a_range_in_windows(self) -> None:
-        kind, session, dst, data = self.read("/readonly/firmware/image/wlanmdsp.mbn", blksize=1000, wsize=3, rsize=9500, seek=100, tsize=0)
-        self.assertEqual(data, b"\0\6blksize\x001000\0timeoutms\x001000\0tsize\x0020000\0wsize\x003\0rsize\x009500\0seek\x00100\0")
-        got, block = b"", 0
-        while block < 10:
-            self.send(session, struct.pack(">HH", 4, block))
-            for _ in range(min(3, 10 - block)):
-                head, body = struct.unpack(">HH", (data := self.recv()[3])[:4]), data[4:]
-                block += 1
-                self.assertEqual(head, (3, block))
-                got += body
-        self.assertEqual(got, self.blob[100:9600])
-        self.send(session, struct.pack(">HH", 4, 10))
-        self.send(session, struct.pack(">HH", 4, 10))  # the session is gone: no answer
-        self.assertEqual(self.read("/readonly/vendor/firmware/wlanmdsp.mbn")[3], b"\0\3\0\1" + self.blob[:512])
-
-    def test_refuses_other_files(self) -> None:
-        for path in ("/readonly/firmware/image/../../secret", "/etc/passwd", "/readonly/firmware/image//etc/passwd", "/readwrite//etc/passwd",
-                     "/readonly/firmware/image/none.mbn", "/readwrite/none", "/readonly/firmware/image/"):
-            with self.subTest(path=path):
-                self.assertEqual(self.read(path)[3][:4], b"\0\5\0\1")
-        for options in ({"blksize": 100000}, {"wsize": 0}, {"seek": "x"}):
-            self.assertEqual(self.read("/readonly/firmware/image/wlanmdsp.mbn", **options)[3][:4], b"\0\5\0\x08")
-
-    def test_writes_into_its_own_folder(self) -> None:
-        self.send(FILES, b"\0\2/readwrite/a/server_check.txt\0octet\0")
-        _, session, _, data = self.recv()
-        self.assertEqual(data, b"\0\4\0\0")
-        self.send(session, b"\0\3\0\1" + b"x" * 512)
-        self.assertEqual(self.recv()[3], b"\0\4\0\1")
-        self.send(session, b"\0\3\0\2end")
-        self.assertEqual(self.recv()[3], b"\0\4\0\2")
-        self.assertEqual((self.dir / "rw/a/server_check.txt").read_bytes(), b"x" * 512 + b"end")
-        self.send(FILES, b"\0\2/readonly/firmware/image/wlanmdsp.mbn\0octet\0")
-        self.assertEqual(self.recv()[3][:4], b"\0\5\0\2")
-        self.assertEqual((self.dir / "fw/wlanmdsp.mbn").read_bytes(), self.blob)
 
     def test_wifi_firmware_setup(self) -> None:
         board = os.urandom(7000)
@@ -138,7 +101,32 @@ class TestModemServices(unittest.TestCase):
         self.assertEqual(got, board)
         self.assertEqual(request(0x26), {1: b"\0"})
         answer(0x26)
+        self.assertEqual(self.order("mission"), "error not ready\n")
         answer(0x21, kind=4)  # ready
+
+        def mission() -> None:
+            f = request(0x23)
+            self.assertEqual((f[0x11][0], len(f[0x11]), f[0x12][0], len(f[0x12]), f[0x13][0], len(f[0x13])), (12, 241, 21, 253, 12, 49))
+            self.assertEqual(struct.unpack_from("<5I", f[0x11], 1 + 4 * 20), (4, 2, 256, 256, 8))
+            self.assertEqual(struct.unpack_from("<3I", f[0x12], 1 + 8 * 12), (0x100, 2, 3))
+            self.assertEqual(f[0x12][-12:], bytes(12))
+            answer(0x23)
+            self.assertEqual(request(0x22), {1: bytes(4), 0x10: b"\0"})
+            answer(0x22)
+        with ThreadPoolExecutor(1) as other:
+            reply = other.submit(self.order, "mission")
+            mission()
+            self.assertEqual(reply.result(), "ok\n")
+            reply = other.submit(self.order, "mission")  # again: off first
+            self.assertEqual(request(0x22)[1], b"\4\0\0\0")
+            answer(0x22)
+            mission()
+            self.assertEqual(reply.result(), "ok\n")
+            reply = other.submit(self.order, "off")
+            self.assertEqual(request(0x22)[1], b"\4\0\0\0")
+            answer(0x22, error=5)
+            self.assertEqual(reply.result(), "error mode refused, code 5\n")
+        self.assertEqual(self.order("dance"), "error unknown order\n")
 
     def test_wifi_memory_outside_the_reserved_area(self) -> None:
         self.modem.send(struct.pack("<6I5I", 4, 0, 0xfffffffe, 1, 0xfffffffe, 20, 4, 69, 1, 0, 35))

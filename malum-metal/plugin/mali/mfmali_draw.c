@@ -198,7 +198,7 @@ static bool textures(struct emit *e, const struct mfmali_stage *st, const struct
 static bool attributes(struct emit *e, const struct mfrp_pipeline *pl, const struct mfrp_draw_state *ds,
                        uint32_t instance, uint64_t *attr_va, uint64_t *buf_va) {
     const struct mfrp_pipeline_desc *d = &pl->d;
-    const uint32_t read = pl->mali->vs.air.vertex_input_mask;
+    const uint32_t read = pl->gpu->vs.air.vertex_input_mask;
     uint8_t *attrs = mfmali_emit_alloc(e, MFRP_MAX_ATTRS * pan_size(ATTRIBUTE), 64, attr_va);
     uint8_t *bufs = mfmali_emit_alloc(e, (MFRP_MAX_ATTRS + 1) * pan_size(ATTRIBUTE_BUFFER), 64, buf_va);
     if (!attrs || !bufs) return false;
@@ -393,10 +393,10 @@ bool mfmali_draw_supported(struct emit *e, const struct mfcpu_recorded_draw *r, 
     memset(d, 0, sizeof(*d));
     d->pl = pl;
     d->st = st;
-    d->prog = __atomic_load_n(&pl->mali, __ATOMIC_ACQUIRE); /* compiled in the background (mfcpu_pass.c) */
+    d->prog = __atomic_load_n(&pl->gpu, __ATOMIC_ACQUIRE); /* compiled in the background (mfcpu_pass.c) */
     d->primitive = dr->primitive;
     if (!d->prog) {
-        snprintf(e->err, e->err_size, "%s", pl->mali_err[0] ? pl->mali_err : "GPU: pipeline has no Mali program");
+        snprintf(e->err, e->err_size, "%s", pl->gpu_err[0] ? pl->gpu_err : "GPU: pipeline has no Mali program");
         return false;
     }
     if ((dr->primitive != kPrimTriangles && dr->primitive != kPrimStrip) ||

@@ -62,7 +62,7 @@ class ProfileTests(LocalTest):
         self.assertEqual((cfg['account']['name'], cfg['account']['full_name']), ('lab', 'Lab'))
         self.assertEqual(cfg['language'], 'en-US')
         self.assertTrue(cfg['power']['sleep'] and cfg['power']['screensaver'])
-        self.assertEqual(len(cfg['services']['disabled']), 50)  # edited in the file, not asked
+        self.assertEqual(len(cfg['services']['disabled']), 24)  # edited in the file, not asked
 
     def test_setup_dialog_drops_auto_login_without_promoting_user_ssh(self):
         self.path.write_text('{"account":{"auto_login":true},"ssh":{"enabled":true}}')
@@ -87,7 +87,7 @@ class ProfileTests(LocalTest):
                 config.validate_settings(config.merge(config.defaults(), {'services': {'disabled': labels}}))
         with self.assertRaises(config.ConfigError):
             config.merge(config.defaults(), {'services': {'disabled': 'com.apple.homed'}})
-        self.assertEqual(config.defaults()['services']['feature_flags_off'], ['BluetoothFeatures/SmartRoutingMacOS'])
+        self.assertEqual(config.defaults()['services']['feature_flags_off'], [])  # audiomxd needs SmartRoutingMacOS
         for flags in ([], ['A/B'], ['MediaExperience/Some_Flag', 'BluetoothFeatures/SmartRoutingMacOS']):
             with self.subTest(flags=flags):
                 config.validate_settings(config.merge(config.defaults(), {'services': {'feature_flags_off': flags}}))

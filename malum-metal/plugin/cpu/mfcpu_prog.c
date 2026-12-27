@@ -515,6 +515,68 @@ static void compile_list(struct comp *c, struct exec_list *list) {
     }
 }
 
+static bool writes_memory(const struct mfcpu_prog *p) {
+    for (uint32_t pc = 0; pc < p->count; pc++) {
+        if (p->code[pc].op != MFCPU_OP_INTR) continue;
+        switch ((nir_intrinsic_op)p->code[pc].sub) {
+        case nir_intrinsic_store_ssbo:
+        case nir_intrinsic_ssbo_atomic:
+        case nir_intrinsic_ssbo_atomic_swap:
+        case nir_intrinsic_image_store:
+        case nir_intrinsic_image_atomic:
+        case nir_intrinsic_image_atomic_swap: return true;
+        default: break;
+        }
+    }
+    return false;
+}
+
+/* Moves the instructions that depend on nothing but constants and buffers from code to uniform. Values are in SSA
+ * form except registers, which only MOVM writes: their slots never count as uniform. */
+static bool split_uniforms(struct mfcpu_prog *p) {
+    p->writes_memory = writes_memory(p);
+    uint8_t *same = calloc(p->slots + 1u, 1);
+    uint32_t *moved_to = malloc((p->count + 1u) * sizeof(*moved_to));
+    p->uniform = malloc((p->count + 1u) * sizeof(*p->uniform));
+    if (!same || !moved_to || !p->uniform) {
+        free(same);
+        free(moved_to);
+        return false;
+    }
+    for (uint32_t k = 0; k < p->consts; k++)
+        same[p->const_slot[k]] = 1;
+    uint32_t kept = 0;
+    for (uint32_t pc = 0; pc < p->count; pc++) {
+        const struct mfcpu_ins in = p->code[pc];
+        bool uniform = false;
+        if (in.op == MFCPU_OP_ALU) {
+            uniform = true;
+            for (unsigned k = 0; k < nir_op_infos[in.sub].num_inputs; k++)
+                for (unsigned m = 0; m < (in.imm[1 + k] ? in.imm[1 + k] : 1u); m++)
+                    uniform = uniform && same[in.src[k] + m];
+        } else if (in.op == MFCPU_OP_INTR && !p->writes_memory &&
+                   (in.sub == nir_intrinsic_load_ubo || in.sub == nir_intrinsic_load_ssbo)) {
+            uniform = same[in.src[0]] && same[in.src[1]];
+        }
+        moved_to[pc] = kept;
+        if (uniform) {
+            for (unsigned c = 0; c < (in.comps ? in.comps : 1u); c++)
+                same[in.dst + c] = 1;
+            p->uniform[p->uniforms++] = in;
+        } else p->code[kept++] = in;
+    }
+    moved_to[p->count] = kept;
+    p->count = kept;
+    for (uint32_t pc = 0; pc < p->count; pc++) {
+        struct mfcpu_ins *in = &p->code[pc];
+        if (in->op == MFCPU_OP_IF || in->op == MFCPU_OP_ENDLOOP) in->imm[0] = moved_to[in->imm[0]];
+        if (in->op == MFCPU_OP_IF || in->op == MFCPU_OP_ELSE || in->op == MFCPU_OP_LOOP) in->imm[1] = moved_to[in->imm[1]];
+    }
+    free(same);
+    free(moved_to);
+    return true;
+}
+
 struct mfcpu_prog *mfcpu_compile(nir_shader *s, char *err, size_t err_size) {
     nir_function_impl *impl = nir_shader_get_entrypoint(s);
     if (!impl) {
@@ -541,6 +603,7 @@ struct mfcpu_prog *mfcpu_compile(nir_shader *s, char *err, size_t err_size) {
             depth--;
         }
     }
+    if (!c.failed && p->slots <= (1u << 20) && !split_uniforms(p)) fail(&c, "CPU: out of memory");
     if (c.failed || p->slots > (1u << 20)) {
         if (!c.failed) snprintf(err, err_size, "CPU: %u value slots", p->slots);
         mfcpu_prog_free(p);
@@ -552,6 +615,7 @@ struct mfcpu_prog *mfcpu_compile(nir_shader *s, char *err, size_t err_size) {
 void mfcpu_prog_free(struct mfcpu_prog *p) {
     if (!p) return;
     free(p->code);
+    free(p->uniform);
     free(p->const_slot);
     free(p->const_value);
     free(p->tex);

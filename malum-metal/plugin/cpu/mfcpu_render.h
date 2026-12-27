@@ -18,7 +18,11 @@
 
 #define MFCPU_MAX_VARYING_COMPS 132 /* 33 locations x 4 */
 
-struct mfmali_program;
+#ifdef MFCPU_WITH_GPU
+#include "mfgpu.h"
+#else
+struct mfgpu_program;
+#endif
 
 struct mfrp_pipeline {
     char name[160];
@@ -43,10 +47,10 @@ struct mfrp_pipeline {
     uint16_t var_loc[MFCPU_MAX_VARYING_COMPS];
     uint8_t var_comp[MFCPU_MAX_VARYING_COMPS], var_interp[MFCPU_MAX_VARYING_COMPS];
     unsigned vars;
-    /* the pipeline on the Mali-G52 (MFCPU_WITH_MALI; built with the translation, or for WindowServer's
+    /* the pipeline on the GPU (MFCPU_WITH_GPU; built with the translation, or for WindowServer's
      * deferred pipelines on a background thread, which stores it once with release), or why it is not */
-    struct mfmali_program *mali;
-    char mali_err[192];
+    struct mfgpu_program *gpu;
+    char gpu_err[192];
 };
 
 /* A shaded vertex: clip position, point size, layer and the varyings the FS reads (var_loc order). */
@@ -112,7 +116,7 @@ bool mfcpu_shade_vertices(const struct mfrp_pipeline *pl, const struct mfrp_draw
                           struct mfcpu_vertex *out, char *err, size_t err_size);
 /* mfcpu_draw.c: the pixels a triangle draw can touch as x0, y0, x1, y1 (x1, y1 exclusive, inside the pass;
  * all 0 for a draw without vertices), from its vertices shaded here, with a margin of 2 pixels for the
- * difference to another vertex stage (the Mali-G52's). The draw's scissor is not applied. false when that is
+ * difference to another vertex stage (the GPU's). The draw's scissor is not applied. false when that is
  * not known: other primitives, more than 1024 vertices or 16 instances, a vertex at or behind w = 0 (clipping
  * moves the edge), a position that is not finite, or vertices that cannot be shaded. */
 bool mfcpu_draw_extent(const struct mfrp_pass *pass, const struct mfrp_draw_state *st, const struct mfrp_draw *dr,
@@ -125,17 +129,20 @@ bool mfcpu_resolve_texture(const struct mfcs_texture *t, struct mfcpu_image *out
 
 /* mfcpu_raster.c */
 /* Rasterise 'count' triangles (indices into v). Only the 16-row bands b with b % bands == band
- * are drawn, so 'bands' callers can share a draw (each pixel is drawn by one of them, in order). */
+ * are drawn, so 'bands' callers can share a draw (each pixel is drawn by one of them, in order).
+ * *fragments: how many were shaded (in blocks of 16). */
 bool mfcpu_draw_triangles(struct mfrp_pass *pass, const struct mfrp_pipeline *pl, const struct mfrp_draw_state *st,
                           const struct mfcpu_vertex *v, const uint32_t (*tri)[3], unsigned count, unsigned band,
-                          unsigned bands, char *err, size_t err_size);
+                          unsigned bands, uint64_t *fragments, char *err, size_t err_size);
 void mfcpu_clear_target(const struct mfcpu_target *t, uint32_t w, uint32_t h, const double clear[4], bool depth,
                         bool stencil);
 void mfcpu_resolve_target(const struct mfcpu_target *t, uint32_t w, uint32_t h);
 
 /* mfcpu_api.c */
+/* Diagnostics: a pass in full in the log (its attachments, and per draw the colour descriptions and stencil state; up to 12 draws). */
+void mfcpu_log_pass(const struct mfrp_pass *pass, const char *what);
 void mfcpu_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-/* Whether this process draws passes on the Mali-G52 (mfmali_dev_ready; 0 in a build without the GPU path).
+/* Whether this process draws passes on the GPU (mfgpu_dev_ready; 0 in a build without the GPU path).
  * CpuDevice.m asks before WindowServer makes its first pipeline. */
 int mfcpu_gpu_ready(void);
 uint64_t mfcpu_now_us(void);

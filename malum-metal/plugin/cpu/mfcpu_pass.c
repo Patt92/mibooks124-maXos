@@ -1,11 +1,12 @@
 /* mfcpu_pass.c - the mfrp render interface (mfcs.h) on the CPU back end: passes (pipelines: mfcpu_pipeline.c).
  *
  * Attachments are the plug-in's own memory (mfcpu_mem.c). A pass's draws are recorded (mfcpu_draw.c);
- * when it ends, it runs on the Mali-G52 if the build has the GPU path (MFCPU_WITH_MALI, mali/mfmali.h)
+ * when it ends, it runs on the GPU if the build has the GPU path (MFCPU_WITH_GPU, mfgpu.h)
  * and every draw is supported there, else on the CPU: the clears, then the draws in order writing their
  * fragments straight into the attachments, then the MSAA resolve. A pass is therefore
  * complete when mfrp_pass_end returns; tickets have nothing outstanding. Limitations (documented, logged where they are hit): points are squares
  * without [[point_coord]], lines are 1 pixel wide quads, layered passes draw to layer 0. */
+#include "mfcpu_capture.h"
 #include "mfcpu_render.h"
 #include "mfcpu_internal.h"
 #include "mfcpu_mem.h"
@@ -21,13 +22,13 @@
 #include <unistd.h>
 
 #include "compiler/shader_enums.h"
-#ifdef MFCPU_WITH_MALI
-#include "mfmali.h"
+#ifdef MFCPU_WITH_GPU
+#include "mfgpu.h"
 #endif
 
 int mfcpu_gpu_ready(void) {
-#ifdef MFCPU_WITH_MALI
-    return mfmali_dev_ready();
+#ifdef MFCPU_WITH_GPU
+    return mfgpu_dev_ready();
 #else
     return 0;
 #endif
@@ -40,6 +41,43 @@ uint32_t mfrp_zs_pitch(uint32_t width, uint32_t height) {
 }
 
 /* ---- passes ----------------------------------------------------------------- */
+
+/* Diagnostics: a pass in full (targets, and per draw the pipeline's colour descriptions and the
+ * depth/stencil state), to see what an application needs. */
+void mfcpu_log_pass(const struct mfrp_pass *pass, const char *what) {
+    for (unsigned i = 0; i < MFRP_MAX_RTS; ++i) {
+        const struct mfrp_attachment *c = &pass->d.color[i];
+        if (c->pixel_format)
+            mfcpu_log("GPU: %s pass %ux%u colour %u: format %u pitch %u load %u store %u resolve %u", what, pass->d.width,
+                      pass->d.height, i, c->pixel_format, c->pitch, c->load, c->store, c->resolve);
+    }
+    const struct mfrp_attachment *z = &pass->d.depth, *t = &pass->d.stencil;
+    mfcpu_log("GPU: %s pass depth: format %u pitch %u load %u store %u clear %g; stencil: format %u pitch %u "
+              "load %u store %u clear %g; %u draws", what, z->pixel_format, z->pitch, z->load, z->store, z->clear[0],
+              t->pixel_format, t->pitch, t->load, t->store, t->clear[1], pass->rec_count);
+    for (uint32_t i = 0; i < pass->rec_count && i < 12; ++i) {
+        const struct mfrp_draw_state *st = &pass->rec[i].st;
+        const struct mfrp_pipeline_desc *d = &st->pipeline->d;
+        char colours[160] = "";
+        int n = 0;
+        for (unsigned k = 0; k < MFRP_MAX_RTS && n >= 0 && (size_t)n < sizeof(colours); ++k)
+            if (d->color[k].pixel_format)
+                n += snprintf(colours + n, sizeof(colours) - (size_t)n, " c%u fmt %u blend %u (%u %u %u/%u %u %u) mask %u;", k,
+                              d->color[k].pixel_format, d->color[k].blend, d->color[k].src_rgb, d->color[k].dst_rgb,
+                              d->color[k].op_rgb, d->color[k].src_a, d->color[k].dst_a, d->color[k].op_a,
+                              d->color[k].write_mask);
+        const struct mfrp_stencil_face *f = &st->stencil_front, *b = &st->stencil_back;
+        mfcpu_log("GPU:   draw %u %s:%s depth cmp %u write %u; stencil %u front cmp %u ops %u %u %u masks %02x %02x ref %u, "
+                  "back cmp %u ops %u %u %u masks %02x %02x ref %u; cull %u", i, st->pipeline->name, colours,
+                  st->depth_compare, st->depth_write, st->stencil_enabled, f->compare, f->fail, f->depth_fail, f->pass,
+                  f->read_mask, f->write_mask, st->stencil_ref_front, b->compare, b->fail, b->depth_fail, b->pass,
+                  b->read_mask, b->write_mask, st->stencil_ref_back, st->cull_mode);
+        mfcpu_log("GPU:   draw %u: primitive %u, %u vertices from %u, %u instances, indexed %u, scissor %u (%u,%u %ux%u)", i,
+                  pass->rec[i].dr.primitive, pass->rec[i].dr.vertex_count, pass->rec[i].dr.vertex_start,
+                  pass->rec[i].dr.instance_count, pass->rec[i].dr.indexed, st->has_scissor, st->scissor[0], st->scissor[1],
+                  st->scissor[2], st->scissor[3]);
+    }
+}
 
 static bool target(const struct mfrp_attachment *a, const struct mfrp_pass_desc *d, struct mfcpu_target *t,
                    const char *what, char *err, size_t err_size) {
@@ -180,7 +218,7 @@ static void clear_targets(struct mfrp_pass *pass) {
         mfcpu_clear_target(&pass->stencil, w, h, d->depth.clear, false, true);
 }
 
-#ifdef MFCPU_WITH_MALI
+#ifdef MFCPU_WITH_GPU
 static uint64_t stat_gpu_passes, stat_cpu_passes;
 
 /* 1 the GPU drew the pass, 0 the CPU must draw it. A failed fragment job is logged (the first 16) and the
@@ -210,7 +248,7 @@ static void note_first_draws(const struct mfrp_pass *pass) {
         mfcpu_log("GPU: first draw of %s into %ux%u fmt %u: prim %u, %u vertices;%s%s", r->st.pipeline->name,
                   pass->d.width, pass->d.height, pass->d.color[0].pixel_format, r->dr.primitive, r->dr.vertex_count,
                   tex[0] ? tex : " no textures",
-                  __atomic_load_n(&r->st.pipeline->mali, __ATOMIC_ACQUIRE) ? "" : " (no GPU program yet)");
+                  __atomic_load_n(&r->st.pipeline->gpu, __ATOMIC_ACQUIRE) ? "" : " (no GPU program yet)");
     }
 }
 
@@ -257,10 +295,10 @@ static int run_on_gpu(struct mfrp_pass *pass) {
     char why[768] = "";
     note_first_draws(pass);
     const uint64_t t0 = mfcpu_now_us();
-    const int r = mfmali_pass_run(pass, why, sizeof(why));
+    const int r = mfgpu_pass_run(pass, why, sizeof(why));
     pass->shot_after |= note_wallpaper_pass(pass, r);
     if (r == 1 && !stat_gpu_passes)
-        mfcpu_log("GPU: first pass on the Mali-G52: %ux%u, %u draws, %llu us", pass->d.width, pass->d.height,
+        mfcpu_log("GPU: first pass on the GPU: %ux%u, %u draws, %llu us", pass->d.width, pass->d.height,
                   pass->rec_count, (unsigned long long)(mfcpu_now_us() - t0));
     const uint64_t us = mfcpu_now_us() - t0;
     static uint32_t slow;
@@ -275,14 +313,13 @@ static int run_on_gpu(struct mfrp_pass *pass) {
     }
     if (r < 0 && __atomic_add_fetch(&failures, 1, __ATOMIC_RELAXED) <= 16) mfcpu_log("%s; CPU: drawn again", why);
     if (((gpu + cpu) & 255u) == 0 && r >= 0)
-        mfcpu_log("GPU: %llu passes on the Mali-G52, CPU: %llu passes, %u GPU failures", (unsigned long long)gpu,
+        mfcpu_log("GPU: %llu passes on the GPU, CPU: %llu passes, %u GPU failures", (unsigned long long)gpu,
                   (unsigned long long)cpu, failures);
     return r == 1;
 }
 #endif
 
-/* Diagnostics (knob C, mfmali_dev.h): a pass of at most 512x512 with a second colour attachment or a stencil
- * attachment is drawn on the GPU and then again on the CPU from the same start. The colour attachments are
+/* Diagnostics (knob C, mfadreno.h): a pass is drawn on the GPU and then again on the CPU from the same start. The colour attachments are
  * compared, the CPU's result stays, the first 12 such passes are logged in full and the first 6 that differ
  * are written to /private/tmp/mfcmp-N.bin: "MFCMP001", width, height, attachments; per attachment format,
  * pitch, bytes (u32 each); then per attachment its rows before the pass, after the GPU and after the CPU. */
@@ -303,11 +340,9 @@ static void compare_free(struct compare *c) {
 
 static void compare_begin(const struct mfrp_pass *pass, struct compare *c) {
     memset(c, 0, sizeof(*c));
-#ifdef MFCPU_WITH_MALI
+#ifdef MFCPU_WITH_GPU
     static uint32_t serial;
-    if (!mfmali_knob('C') || pass->d.width > 512 || pass->d.height > 512 ||
-        (!pass->color[1].p && !pass->d.stencil.pixel_format))
-        return;
+    if (!mfgpu_knob('C')) return;
     for (unsigned i = 0; i < MFRP_MAX_RTS; i++) {
         if (!pass->color[i].p) continue;
         c->bytes[i] = (size_t)pass->d.color[i].pitch * pass->d.height;
@@ -324,7 +359,7 @@ static void compare_begin(const struct mfrp_pass *pass, struct compare *c) {
     if (c->serial <= 12) {
         char what[32];
         snprintf(what, sizeof(what), "compared #%u", c->serial);
-        mfmali_log_pass(pass, what);
+        mfcpu_log_pass(pass, what);
     }
 #endif
 }
@@ -374,6 +409,12 @@ static uint32_t pixel_delta(uint32_t format, unsigned bpp, const uint8_t *a, con
         }
     }
     return worst;
+}
+
+static bool compare_differs(const struct mfrp_pass *pass, const struct compare *c) {
+    for (unsigned i = 0; i < MFRP_MAX_RTS; i++)
+        if (c->before[i] && memcmp(c->gpu[i], pass->color[i].p, c->bytes[i])) return true;
+    return false;
 }
 
 /* c->gpu against the attachments as they are now (the CPU's result); true if a pixel differs. `what` names
@@ -438,66 +479,59 @@ static void compare_restore(const struct mfrp_pass *pass, uint8_t *const from[MF
         if (c->before[i]) memcpy(pass->color[i].p, from[i], c->bytes[i]);
 }
 
-#ifdef MFCPU_WITH_MALI
+#ifdef MFCPU_WITH_GPU
 
-/* The first three compared passes of a process: the first 0, 1, 2, .. draws on the GPU and on the CPU, each from
- * the pass's start, until the results differ; that draw is named and the attachments before it, after it on
- * the GPU and after it on the CPU are written to /private/tmp/mfcmp-N-draw.bin. Leaves the attachments as
- * they were. */
-static void compare_bisect(struct mfrp_pass *pass, struct compare *c) {
+/* Every draw of a compared pass alone, on the GPU and on the CPU, from what the draws before it left on the CPU. One whose results differ is written to
+ * /private/tmp/mfdraw-PID-N.bin with all it reads, once per pipeline, for tests/adreno/replay.c. Passes with depth or stencil are left out: those live
+ * as long as the pass. Leaves the attachments as they were. */
+static void compare_draws(struct mfrp_pass *pass, struct compare *c) {
+    enum { MOST = 24 };
+    static const struct mfrp_pipeline *seen[MOST];
+    static unsigned written;
+    if (written == MOST || pass->d.depth.pixel_format || pass->d.stencil.pixel_format) return;
     const uint32_t count = pass->rec_count;
-    uint8_t *prev[MFRP_MAX_RTS] = {0};
+    struct mfcpu_recorded_draw *const all = pass->rec;
+    const struct mfrp_pass_desc desc = pass->d;
+    struct compare one = {.serial = c->serial, .on = true};
     bool ok = true;
-    for (unsigned i = 0; i < MFRP_MAX_RTS; i++)
-        if (c->before[i]) {
-            prev[i] = malloc(c->bytes[i]);
-            ok = ok && prev[i];
-            if (prev[i]) memcpy(prev[i], c->before[i], c->bytes[i]);
-        }
-    for (uint32_t n = 0; ok && n <= count; n++) { /* 0: the load and store actions alone */
-        char why[512] = "", what[48];
-        snprintf(what, sizeof(what), "first %u of %u draws", n, count);
-        compare_restore(pass, c->before, c);
-        pass->rec_count = n;
-        const int r = mfmali_pass_run(pass, why, sizeof(why));
-        pass->rec_count = count;
-        if (r != 1) {
-            mfcpu_log("CMP: #%u %s: not on the GPU (%d): %s", c->serial, what, r, why);
-            break;
-        }
-        compare_gpu_done(pass, c);
-        clear_targets(pass);
-        if (!mfcpu_pass_run_first(pass, n, why, sizeof(why))) {
-            mfcpu_log("CMP: #%u %s: the CPU failed: %s", c->serial, what, why);
-            break;
-        }
-        if (compare_targets(pass, c, what)) {
-            if (n)
-                mfcpu_log("CMP: #%u the GPU and the CPU differ from draw %u (%s)", c->serial, n - 1u,
-                          pass->rec[n - 1u].st.pipeline->name);
-            else
-                mfcpu_log("CMP: #%u the GPU and the CPU differ without a draw (load and store actions)", c->serial);
-            compare_write(pass, c, prev, "-draw");
-            for (unsigned t = 0; n && t < 4; t++) { /* the draw's first fragment textures: w, h, pitch, format, rows */
-                const struct mfcs_texture *x = &pass->rec[n - 1u].st.fs.textures[t];
-                const uint64_t bytes = (uint64_t)x->pitch * x->height;
-                const uint8_t *p = x->handle && bytes && bytes < (16u << 20) ? mfcpu_mem_host(x->handle, x->offset, bytes, NULL) : NULL;
-                snprintf(why, sizeof(why), "/private/tmp/mfcmp-%u-tex%u.raw", c->serial, t);
-                FILE *f = p ? fopen(why, "wb") : NULL;
-                if (!f) continue;
-                const uint32_t head[4] = {x->width, x->height, x->pitch, x->pixel_format};
-                fwrite(head, sizeof(head), 1, f);
-                fwrite(p, bytes, 1, f);
-                fclose(f);
-            }
-            break;
-        }
-        for (unsigned i = 0; i < MFRP_MAX_RTS; i++)
-            if (prev[i]) memcpy(prev[i], pass->color[i].p, c->bytes[i]);
+    for (unsigned i = 0; i < MFRP_MAX_RTS; i++) {
+        if (!c->before[i]) continue;
+        one.bytes[i] = c->bytes[i];
+        one.before[i] = malloc(c->bytes[i]);
+        one.gpu[i] = malloc(c->bytes[i]);
+        ok = ok && one.before[i] && one.gpu[i];
     }
+    for (uint32_t n = 0; ok && n < count && written < MOST; n++) {
+        char why[512] = "", what[48];
+        const struct mfrp_pipeline *pl = all[n].st.pipeline;
+        for (unsigned i = 0; i < MFRP_MAX_RTS; i++) {
+            if (one.before[i]) memcpy(one.before[i], pass->color[i].p, one.bytes[i]);
+            if (n) pass->d.color[i].load = 1;
+        }
+        pass->rec = &all[n];
+        pass->rec_count = 1;
+        const int r = mfgpu_pass_run(pass, why, sizeof(why));
+        compare_gpu_done(pass, &one);
+        if (!n) clear_targets(pass);
+        ok = mfcpu_pass_run_first(pass, 1, why, sizeof(why));
+        snprintf(what, sizeof(what), "draw %u alone", n);
+        if (r != 1 || !ok || !compare_differs(pass, &one) || !compare_targets(pass, &one, what)) continue;
+        unsigned k = 0;
+        while (k < written && seen[k] != pl) k++;
+        if (k < written) continue;
+        seen[written] = pl;
+        snprintf(why, sizeof(why), "/private/tmp/mfdraw-%d-%u.bin", (int)getpid(), written++);
+        if (!n)
+            for (unsigned i = 0; i < MFRP_MAX_RTS; i++)
+                pass->d.color[i].load = desc.color[i].load;
+        const bool wrote = mfcpu_capture_draw(pass, &all[n], one.before, why);
+        mfcpu_log("CMP: #%u draw %u (%s) %s %s", c->serial, n, pl->name, wrote ? "written to" : "could not be written to", why);
+    }
+    pass->rec = all;
+    pass->rec_count = count;
+    pass->d = desc;
     compare_restore(pass, c->before, c);
-    for (unsigned i = 0; i < MFRP_MAX_RTS; i++)
-        free(prev[i]);
+    compare_free(&one);
 }
 #endif
 
@@ -586,8 +620,8 @@ int mfrp_pass_end_mip(struct mfrp_pass *pass, const struct mfcs_texture *root, u
     int on_gpu = 0;
     struct compare cmp;
     compare_begin(pass, &cmp);
-#ifdef MFCPU_WITH_MALI
-    if (cmp.on && cmp.serial <= 3) compare_bisect(pass, &cmp);
+#ifdef MFCPU_WITH_GPU
+    if (cmp.on) compare_draws(pass, &cmp);
     on_gpu = run_on_gpu(pass);
 #endif
     if (on_gpu && cmp.on) { /* diagnostics: the CPU draws it again */

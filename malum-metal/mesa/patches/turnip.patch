@@ -1,0 +1,200 @@
+diff --git a/meson.options b/meson.options
+index beb2837..5835ed3 100644
+--- a/meson.options
++++ b/meson.options
+@@ -208,7 +208,7 @@ option(
+   'freedreno-kmds',
+   type : 'array',
+   value : ['msm'],
+-  choices : ['msm', 'kgsl', 'virtio', 'wsl'],
++  choices : ['msm', 'kgsl', 'virtio', 'wsl', 'malum'],
+   description : 'List of kernel-mode drivers to enable for freedreno ' +
+                 'gallium and vulkan driver',
+ )
+diff --git a/src/freedreno/vulkan/meson.build b/src/freedreno/vulkan/meson.build
+index b019710..7c44a8f 100644
+--- a/src/freedreno/vulkan/meson.build
++++ b/src/freedreno/vulkan/meson.build
+@@ -149,6 +149,11 @@ if freedreno_kmds.contains('virtio')
+   tu_deps += dep_libdrm
+ endif
+ 
++if freedreno_kmds.contains('malum')
++  tu_flags += '-DTU_HAS_MALUM'
++  libtu_files += files('tu_knl_malum.cc')
++endif
++
+ tu_build_id = get_option('tu-build-id')
+ if tu_build_id != ''
+   tu_flags += '-DTU_BUILD_ID_OVERRIDE="' + tu_build_id + '"'
+@@ -199,7 +204,7 @@ if cpp.get_id() == 'gcc'
+   tu_cpp_args += cpp.get_supported_arguments(['-Wno-misleading-indentation'])
+ endif
+ 
+-libvulkan_freedreno = shared_library(
++libvulkan_freedreno = static_library(
+   'vulkan_freedreno',
+   [libtu_files, tu_drirc, tu_entrypoints, tu_tracepoints, freedreno_xml_header_files, sha1_h, u_format_pack_h, bvh_spv],
+   include_directories : libtu_includes,
+@@ -226,9 +231,6 @@ libvulkan_freedreno = shared_library(
+   c_args : [no_override_init_args, tu_flags, soong_compat_c_args],
+   cpp_args : [tu_cpp_args, tu_flags, soong_compat_cpp_args],
+   gnu_symbol_visibility : 'hidden',
+-  link_args : [vulkan_icd_link_args, ld_args_bsymbolic, ld_args_gc_sections, ld_args_build_id],
+-  link_depends : vulkan_icd_link_depends,
+-  install : true,
+ )
+ 
+ if with_symbols_check
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index 714b103..6681414 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -5863,6 +5863,21 @@ tu_end_load_store_cond_exec(struct tu_cmd_buffer *cmd,
+    tu_cs_emit_qw(cs, global_iova(cmd, dbg_one));
+ }
+ 
++/* Memory of the caller ends with the image's last row and pixel: without the
++ * padding of tu_image's own layout, blit events, which work in blocks of
++ * gmem_align_w x gmem_align_h, would reach what lies next to it.
++ */
++static bool
++tu_image_lacks_padding(const struct tu_image *image)
++{
++#ifdef TU_HAS_MALUM
++   return image->mem && image->mem->bo &&
++          image->mem->bo->malum_memory == TU_MALUM_CALLER;
++#else
++   return false;
++#endif
++}
++
+ template <chip CHIP>
+ void
+ tu_load_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -5903,7 +5918,10 @@ tu_load_gmem_attachment(struct tu_cmd_buffer *cmd,
+        cmd->state.pass->has_fdm ||
+        /* Replicating unresolve seems to not work and the blob never uses it.
+         */
+-       (a != gmem_a)) {
++       (a != gmem_a) ||
++       /* Rows are padded by their pitch, so only the height matters to reads. */
++       (tu_image_lacks_padding(iview->image) &&
++        iview->view.height % cmd->device->physical_device->info->gmem_align_h)) {
+       if (load_common || load_stencil)
+          tu_disable_draw_states(cmd, cs);
+ 
+@@ -6117,11 +6135,13 @@ tu_attachment_store_unaligned(struct tu_cmd_buffer *cmd, uint32_t a)
+        * write into padding space. The one exception is linear levels which don't
+        * have the required y padding in the layout (except for the last level)
+        */
++      const bool exact = tu_image_lacks_padding(iview->image);
+       bool need_y2_align =
+-         y2 != iview->view.height || iview->view.need_y2_align;
++         y2 != iview->view.height || iview->view.need_y2_align || exact;
+ 
+       if (x1 % phys_dev->info->gmem_align_w ||
+-          (x2 % phys_dev->info->gmem_align_w && x2 != iview->view.width) ||
++          (x2 % phys_dev->info->gmem_align_w &&
++           (x2 != iview->view.width || exact)) ||
+           y1 % phys_dev->info->gmem_align_h ||
+           (y2 % phys_dev->info->gmem_align_h && need_y2_align))
+          return true;
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index de5f396..ffbb336 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -3243,6 +3243,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+                                  "pthread condattr init");
+       goto fail_timeline_cond;
+    }
++#ifndef __APPLE__ /* no such call; nothing waits on this condition with the malum kernel driver */
+    if (pthread_condattr_setclock(&condattr, CLOCK_MONOTONIC) != 0) {
+       pthread_condattr_destroy(&condattr);
+       result = vk_startup_errorf(physical_device->instance,
+@@ -3250,6 +3251,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+                                  "pthread condattr clock setup");
+       goto fail_timeline_cond;
+    }
++#endif
+    if (pthread_cond_init(&device->timeline_cond, &condattr) != 0) {
+       pthread_condattr_destroy(&condattr);
+       result = vk_startup_errorf(physical_device->instance,
+@@ -3773,6 +3775,13 @@ tu_AllocateMemory(VkDevice _device,
+                            BUFFER_DEVICE_ADDRESS_ALIGNMENT_ALLOCATE_INFO_VALVE);
+    uint64_t alignment = align_info ? align_info->alignment : 0;
+ 
++#ifdef TU_HAS_MALUM
++   const VkImportMemoryHostPointerInfoEXT *host_info =
++      vk_find_struct_const(pAllocateInfo->pNext, IMPORT_MEMORY_HOST_POINTER_INFO_EXT);
++   if (host_info) {
++      result = tu_malum_bo_init_host(device, &mem->bo, host_info->pHostPointer, pAllocateInfo->allocationSize);
++   } else
++#endif
+    if (fd_info && fd_info->handleType) {
+       assert(fd_info->handleType ==
+                 VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
+diff --git a/src/freedreno/vulkan/tu_knl.cc b/src/freedreno/vulkan/tu_knl.cc
+index 37a9dbe..9be9f11 100644
+--- a/src/freedreno/vulkan/tu_knl.cc
++++ b/src/freedreno/vulkan/tu_knl.cc
+@@ -338,7 +338,9 @@ tu_queue_submit(struct tu_queue *queue, void *submit,
+ VkResult
+ tu_enumerate_devices(struct vk_instance *vk_instance)
+ {
+-#ifdef TU_HAS_KGSL
++#ifdef TU_HAS_MALUM
++   return tu_knl_malum_load(container_of(vk_instance, struct tu_instance, vk));
++#elif defined(TU_HAS_KGSL)
+    struct tu_instance *instance =
+       container_of(vk_instance, struct tu_instance, vk);
+ 
+diff --git a/src/freedreno/vulkan/tu_knl.h b/src/freedreno/vulkan/tu_knl.h
+index 27f035f..ff9a98f 100644
+--- a/src/freedreno/vulkan/tu_knl.h
++++ b/src/freedreno/vulkan/tu_knl.h
+@@ -37,7 +37,15 @@ enum tu_mem_sync_op {
+    TU_MEM_SYNC_CACHE_FROM_GPU,
+ };
+ 
++/* TU_HAS_MALUM: who made the memory of a buffer. */
++enum tu_malum_memory {
++   TU_MALUM_KERNEL,
++   TU_MALUM_PROCESS,
++   TU_MALUM_CALLER,
++};
++
+ struct tu_bo {
++   enum tu_malum_memory malum_memory;
+    uint32_t gem_handle;
+ #ifdef TU_HAS_VIRTIO
+    uint32_t res_id;
+@@ -269,6 +277,9 @@ void tu_sparse_vma_finish(struct tu_device *device,
+                           struct tu_sparse_vma *vma);
+ 
+ VkResult tu_knl_kgsl_load(struct tu_instance *instance, int fd);
++VkResult tu_knl_malum_load(struct tu_instance *instance);
++/* Whole 4 KiB pages of the process, which stay the caller's and outlive the buffer. */
++VkResult tu_malum_bo_init_host(struct tu_device *dev, struct tu_bo **out_bo, void *host, uint64_t size);
+ 
+ struct _drmVersion;
+ VkResult tu_knl_drm_msm_load(struct tu_instance *instance,
+diff --git a/src/util/cache_ops_aarch64.c b/src/util/cache_ops_aarch64.c
+index d56ab8a..5a09b61 100644
+--- a/src/util/cache_ops_aarch64.c
++++ b/src/util/cache_ops_aarch64.c
+@@ -29,9 +29,14 @@
+ static uint32_t
+ get_ctr_el0(void)
+ {
++#ifdef __APPLE__
++   /* Not readable for programs on macOS. Lines of 64 bytes: the Kryo 485 (Malum's only board with this driver). */
++   return 4u << 24 | 4u << 16;
++#else
+    uint32_t ctr_el0;
+    __asm("mrs\t%x0, ctr_el0" : "=r"(ctr_el0));
+    return ctr_el0;
++#endif
+ }
+ 
+ static uint32_t

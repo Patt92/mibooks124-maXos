@@ -4,6 +4,8 @@
  * qcom/port.hpp. Boot-arg: malum_modem=0 leaves the modem alone. */
 
 #include "modem_sc8180x.hpp"
+#include "char_device.hpp"
+#include "file_loader.hpp"
 #include "mlog_format.hpp"
 #include "qcom/glink.hpp"
 #include "qcom/port.hpp"
@@ -11,14 +13,16 @@
 #include "qcom/qrtr.hpp"
 #include "qcom/smem.hpp"
 #include "qcom/smp2p.hpp"
+#include "qcom/tftp.hpp"
+#include "smem_sc8180x.hpp"
 #include "vma2_kpi.hpp"
 
 namespace {
 using namespace ravyn;
 using namespace ravyn::qcom;
+using namespace ravyn::sc8180x_smem;
 
-constexpr uint64_t kSmemPa = 0x86000000ULL, kMutexPa = 0x01f40000ULL, kIpcPa = 0x17c00000ULL;
-constexpr uint32_t kSmemSize = 0x200000u, kSmemMutex = 3u * 0x1000u, kIpc = 12u, kGlinkBell = 1u << 12, kStateBell = 1u << 14;
+constexpr uint32_t kGlinkBell = 1u << 12, kStateBell = 1u << 14;
 constexpr uint16_t kModem = 1u, kSmp2pFromModem = 435u, kSmp2pToModem = 428u, kCrashReason = 421u;
 
 constexpr int kEio = 5, kEintr = 4, kEbusy = 16, kEinval = 22, kEagain = 35, kEnomem = 12, kEnotconn = 57;
@@ -68,23 +72,9 @@ template <typename... Args> void note(const char *fmt, Args... args) noexcept {
     kpi_IOLockUnlock(s_shared->lock);
 }
 
-/* TCSR mutex: writing the own number succeeds only while it is free. */
-struct Mutex {
-    MmioRegion reg;
-    bool acquire() const noexcept {
-        for (uint32_t i = 0; i < 1000u; ++i) {
-            reg.wr32(0u, 1u);
-            if (reg.rd32(0u) == 1u) return true;
-            udelay(100u);
-        }
-        return false;
-    }
-    void release() const noexcept { reg.wr32(0u, 0u); }
-};
-
 /* Memory the firmware shares with the modem for its storage (live.dts, rmtfs-region). */
 constexpr uint32_t kStoragePa = 0x85500000u, kStorageSize = 0x200000u;
-constexpr uint32_t kStoragePort = 0x4003u, kLocatorPort = 0x4001u, kOutgoing = 640u;
+constexpr uint32_t kStoragePort = 0x4003u, kLocatorPort = 0x4001u, kFilesPort = 0x4002u, kFilesFirst = 0x4010u, kOutgoing = 640u;
 /* modemr.jsn and modemuw.jsn of the device's firmware. */
 constexpr uint32_t kDomainInstance = 180u;
 constexpr qmi::Domain kDomains[] = {{"tms/servreg", "msm/modem/root_pd", kDomainInstance},
@@ -92,6 +82,31 @@ constexpr qmi::Domain kDomains[] = {{"tms/servreg", "msm/modem/root_pd", kDomain
                                     {"kernel/elf_loader", "msm/modem/wlan_pd", kDomainInstance},
                                     {"tms/servreg", "msm/modem/wlan_pd", kDomainInstance},
                                     {"wlan/fw", "msm/modem/wlan_pd", kDomainInstance}};
+
+/* The program of the modem's Wi-Fi part. The modem asks for it only until about 100 s after the start, when macOS does not reliably run programs yet
+ * (2026-12-26: they came between 97 and 118 s); its volume is there at 83 s. */
+constexpr char kWifiProgram[] = "/usr/local/malum/wlan-firmware/wlanmdsp.mbn";
+constexpr uint32_t kWifiProgramMost = 8u << 20;
+struct WifiProgram {
+    uint8_t *bytes;
+    uint32_t size;
+    volatile bool loaded;
+};
+WifiProgram s_wifi_program{};
+
+void load_thread(void *) {
+    const LoadedFile f = load_file(kWifiProgram, kWifiProgramMost, 600u);
+    const bool good = f.bytes && f.size > 64u && f.bytes[0] == 0x7fu && f.bytes[1] == 'E' && f.bytes[2] == 'L' && f.bytes[3] == 'F';
+    note("[MODEM] %s: %u bytes, error %d%s\n", kWifiProgram, f.size, f.error, good ? "" : ", not usable: no Wi-Fi");
+    if (good) {
+        s_wifi_program.bytes = f.bytes;
+        s_wifi_program.size = f.size;
+        __atomic_store_n(&s_wifi_program.loaded, true, __ATOMIC_RELEASE);
+    } else if (f.bytes) {
+        kpi_IOFreeData(f.bytes, f.room);
+    }
+    kpi_IOExitThread();
+}
 
 struct KernelMemory {
     void *allocate(size_t size) noexcept {
@@ -102,6 +117,10 @@ struct KernelMemory {
 };
 
 struct Modem;
+struct FileReply {
+    Modem *modem;
+    void operator()(const tftp::Peer &to, const uint8_t *bytes, uint32_t size) noexcept;
+};
 void answer(Modem &m, const qrtr::Packet &p) noexcept;
 
 struct Modem {
@@ -109,6 +128,8 @@ struct Modem {
     KernelMemory memory;
     qmi::Storage<MmioRegion, KernelMemory> storage;
     port::Queue<16u, kOutgoing> outbox;
+    tftp::Server<FileReply> files;
+    uint32_t files_served;
     uint32_t served, unsent;
     Mutex mutex;
     Smem<MmioRegion, Mutex> items, global;
@@ -239,6 +260,12 @@ struct Modem {
             serve(p);
             return;
         }
+        if (p.type == qrtr::kData && (p.dst_port == kFilesPort || files.owns(p.dst_port))) {
+            FileReply reply{this};
+            if (p.dst_port == kFilesPort) files.request(p.src_node, p.src_port, p.payload, p.size, reply);
+            else files.message(p.src_node, p.src_port, p.dst_port, p.payload, p.size, reply);
+            return;
+        }
         if (p.type == qrtr::kHello) {
             note("[MODEM] hello from node %u\n", p.src_node);
             greeted = false; /* answered by the thread */
@@ -250,6 +277,19 @@ struct Modem {
         }
     }
 };
+
+void FileReply::operator()(const tftp::Peer &to, const uint8_t *bytes, uint32_t size) noexcept {
+    modem->post({qrtr::kData, qrtr::kLocalNode, to.local, to.node, to.port, false, bytes, size});
+}
+void send_files(Modem &m) noexcept {
+    static uint8_t block[tftp::kBlockMost + 4u]; /* one thread */
+    m.files.pump(block, [&m](const tftp::Peer &to, const uint8_t *bytes, uint32_t size) noexcept {
+        const uint32_t n = qrtr::build(m.frame, sizeof(m.frame), {qrtr::kData, qrtr::kLocalNode, to.local, to.node, to.port, false, bytes, size});
+        const auto sent = n ? m.link.send(m.channel, m.frame, n) : decltype(m.link)::Send::Failed;
+        return sent == decltype(m.link)::Send::NoIntent ? tftp::Sent::Later : sent == decltype(m.link)::Send::Sent ? tftp::Sent::Yes : tftp::Sent::Failed;
+    });
+    if (m.files.served() != m.files_served) note("[MODEM] file sent, %u so far\n", m.files_served = m.files.served());
+}
 
 /* A modem that stops with an error leaves a line of text. */
 void crash_reason(const Modem &m) noexcept {
@@ -308,7 +348,7 @@ void answer(Modem &m, const qrtr::Packet &p) noexcept {
 }
 
 bool attach(Modem &m) noexcept {
-    if (!m.smem.map(kSmemPa, kSmemSize) || !m.ipc.map(kIpcPa, 0x1000u) || !m.mutex.reg.map(kMutexPa + kSmemMutex, 0x1000u)) {
+    if (!m.smem.map(kSmemPa, kSmemSize) || !m.ipc.map(kIpcPa, 0x1000u) || !m.mutex.reg.map(kMutexPa, 0x1000u)) {
         note("[MODEM] mapping failed\n");
         return false;
     }
@@ -355,7 +395,7 @@ void modem_thread(void *) {
         m->node = qrtr::kAnyNode;
         if (attach(*m)) {
             uint32_t waited = 0u, rounds = 0u;
-            bool announced = false;
+            bool announced = false, offered = false;
             while (m->link.poll()) {
                 /* The modem greets first; after 2 s without that, this side does. */
                 if (m->ready_ && !m->greeted && (m->node != qrtr::kAnyNode || ++waited > 1000u))
@@ -365,6 +405,14 @@ void modem_thread(void *) {
                     m->announce(qmi::kLocatorService, qmi::kLocatorInstance, kLocatorPort);
                 }
                 announced = m->greeted;
+                const bool offer = m->greeted && __atomic_load_n(&s_wifi_program.loaded, __ATOMIC_ACQUIRE);
+                if (offer && !offered) {
+                    m->files.start("/image/wlanmdsp.mbn", s_wifi_program.bytes, s_wifi_program.size, kFilesFirst);
+                    m->announce(tftp::kService, tftp::kInstance, kFilesPort);
+                    note("[MODEM] %u ms: file server offered\n", static_cast<uint32_t>(now_usec() / 1000u));
+                }
+                offered = offer;
+                send_files(*m);
                 m->flush();
                 m->from_program();
                 if (++rounds % 16u == 0u) watch_state(*m, false);
@@ -458,33 +506,9 @@ int port_write(int, uio *u, int) {
     return error;
 }
 
-/* struct cdevsw of bsd/sys/conf.h */
-struct CharSwitch {
-    int (*open)(int, int, int, void *);
-    int (*close)(int, int, int, void *);
-    int (*read)(int, uio *, int);
-    int (*write)(int, uio *, int);
-    int (*ioctl)();
-    int (*stop)();
-    int (*reset)();
-    void *ttys;
-    int (*select)();
-    int (*mmap)();
-    void (*strategy)();
-    void *reserved[2];
-    int type;
-};
-static_assert(sizeof(CharSwitch) == 112u);
-
 bool publish_port() noexcept {
     static CharSwitch sw{};
-    sw.open = port_open;
-    sw.close = port_close;
-    sw.read = port_read;
-    sw.write = port_write;
-    sw.ioctl = sw.stop = sw.reset = sw.select = sw.mmap = kpi_enodev;
-    const int major = kpi_cdevsw_add(-1, &sw);
-    return major >= 0 && kpi_devfs_make_node(major << 24, 0, 0u, 0u, 0600, "malum-qrtr") != nullptr;
+    return publish_device(sw, {port_open, port_close, port_read, port_write}, "malum-qrtr");
 }
 } // namespace
 
@@ -502,6 +526,8 @@ bool start() noexcept {
     return kpi_IOCreateThread(modem_thread, nullptr) != nullptr;
 }
 void publish() noexcept {
-    if (s_shared) note("[MODEM] /dev/malum-qrtr %s\n", publish_port() ? "ready" : "failed");
+    if (!s_shared) return;
+    note("[MODEM] /dev/malum-qrtr %s\n", publish_port() ? "ready" : "failed");
+    (void)kpi_IOCreateThread(load_thread, nullptr); /* not before the root file system is there */
 }
 } // namespace ravyn::sc8180x_modem

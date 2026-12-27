@@ -2,7 +2,7 @@
  * the CPU and compared. Its regression (2026-12-23): with knob C on, WindowServer crashed in the comparison
  * at its first pass with more than four draws. Here knob C is on, the GPU "draws" every pass (stub), and
  * passes with 1 to 9 draws and two colour attachments run through mfrp_pass_end. Built with the address
- * sanitizer by tests/test_mfcpu.py; mfcpu_pass.c, mfcpu_draw.c and mfcpu_mem.c are the real ones,
+ * sanitizer by tests/test_mfcpu.py; mfcpu_pass.c, mfcpu_capture.c, mfcpu_draw.c and mfcpu_mem.c are the real ones,
  * the rest of the back end is tests/mfcpu/mfcpu_pass_stubs.c. Prints "ALL PASS" when every check holds. */
 #include <stdint.h>
 #include <stdio.h>
@@ -12,7 +12,7 @@
 #include "mfcpu.h"
 #include "mfcpu_mem.h"
 #include "mfcpu_render.h"
-#include "mfmali.h"
+#include "mfgpu.h"
 
 static int failures;
 #define CHECK(c)                                                                                             \
@@ -23,12 +23,13 @@ static int failures;
         }                                                                                                    \
     } while (0)
 
-/* mfmali.h: knob C is on, and the GPU draws every pass. */
-bool mfmali_dev_ready(void) { return true; }
-void mfmali_dev_forget(uint32_t handle) { (void)handle; }
-bool mfmali_knob(char knob) { return knob == 'C'; }
-int mfmali_pass_run(struct mfrp_pass *pass, char *why, size_t why_size) {
-    (void)pass, (void)why, (void)why_size;
+/* mfgpu.h: knob C is on, and the GPU draws every pass, with a wrong first pixel: the CPU picture has to stay. */
+bool mfgpu_dev_ready(void) { return true; }
+void mfgpu_dev_forget(uint32_t handle) { (void)handle; }
+bool mfgpu_knob(char knob) { return knob == 'C'; }
+int mfgpu_pass_run(struct mfrp_pass *pass, char *why, size_t why_size) {
+    (void)why, (void)why_size;
+    pass->color[0].p[0] ^= 0xff;
     return 1;
 }
 
@@ -43,6 +44,8 @@ int main(void) {
     CHECK(pipeline);
     if (!pipeline) return 1;
     pipeline->refs = 1;
+    static struct mfcpu_prog vs; /* a drawable pipeline always has one; the stubs never run it */
+    pipeline->vs = &vs;
     static const uint8_t bytes[16];
     for (unsigned draws = 1; draws <= 9; draws++) {
         struct mfrp_pass_desc pd;
@@ -72,6 +75,7 @@ int main(void) {
         uint64_t us = 0;
         mfrp_pass_end(pass, &us, err, sizeof(err)); /* frees the pass, whatever it returns */
         CHECK(pipeline->refs == 1);                 /* every recorded draw released its reference */
+        CHECK(target0[0] == 0 && target1[0] == 0);
     }
     free(pipeline);
     if (failures) return 1;

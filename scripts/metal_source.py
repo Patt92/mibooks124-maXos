@@ -6,10 +6,10 @@ CDHASHES.txt; ./system-image installs a bundle only if that matches the checked-
 import hashlib
 from pathlib import Path
 
-# Everything the bundle and the archives it links (libmfcpu, libmfmali, libmalum_nir, LLVM) come from
+# Everything the bundle and the archives it links (libmfcpu, libmfadreno, Turnip, LLVM) come from
 # inside the repository; Mesa and LLVM themselves are pinned by the two build scripts.
 INPUTS = ('malum-metal', 'scripts/build-metal-bundle.py',
-          'scripts/build-mfcpu.py', 'scripts/build-mali-darwin.py',
+          'scripts/build-mfcpu.py', 'scripts/build-turnip.py',
           'scripts/build-mesa.py', 'scripts/build-llvm-darwin.py')
 RECORD = 'SOURCE.txt'
 

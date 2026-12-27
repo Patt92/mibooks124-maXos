@@ -10,6 +10,7 @@
 #include "usb_storage.hpp"
 #include "block_io.hpp"
 #include "boot_device.hpp"
+#include "fair_lock.hpp"
 #include "malum_platform.hpp"
 #include "partition_map.hpp"
 #include "storage_media.hpp"
@@ -58,7 +59,7 @@ struct Medium : Geometry {
 // Waiters can outlive a disk. Only the Medium subobject changes on reuse.
 struct UsbDiskCtx : Medium {
     Attachment attachment;
-    IOLock *lock;
+    platform::FairLock lock;
     uint8_t *bounce;
     void *blk_obj;
 };
@@ -267,7 +268,7 @@ storage::Media describe_usb(void *self) noexcept {
 IOReturn usb_blk_doSynchronizeCache(void *self) noexcept {
     UsbDiskCtx *d = disk_from_self(self);
     if (!d) return kIOReturnNotReady;
-    platform::ScopedIoLock guard(d->lock);
+    platform::ScopedFairLock guard(d->lock);
     if (disk_from_self(self) != d) return kIOReturnNotReady;
     if (!resynchronize_locked(*d)) return kIOReturnIOError;
     const auto result = command_locked(*d, bot::flush, false);
@@ -293,7 +294,7 @@ IOReturn usb_blk_doAsyncReadWrite(void *self, IOMemoryDescriptor *buffer, uint64
     if (max_chunk_blks == 0u) return kIOReturnBadArgument;
     storage::Progress result{};
     {
-        platform::ScopedIoLock guard(d->lock);
+        platform::ScopedFairLock guard(d->lock);
         auto copy = [&](uint64_t offset, uint64_t bytes) noexcept {
             if (is_write)
                 kpi_IOMemoryDescriptor_readBytes(buffer, offset, d->bounce, bytes);
@@ -413,9 +414,8 @@ void deferred_publish_thread(void *) noexcept {
 }
 
 bool prepare(UsbDiskCtx &slot, const BulkDeviceConfig &cfg, Attachment::Ticket id) noexcept {
-    if (!slot.lock) slot.lock = kpi_IOLockAlloc();
-    if (!slot.lock) return false;
-    platform::ScopedIoLock guard(slot.lock);
+    if (!slot.lock.prepare()) return false;
+    platform::ScopedFairLock guard(slot.lock);
     if (!slot.bounce) slot.bounce = static_cast<uint8_t *>(kpi_IOMallocData(kMaxBotBufBytes));
     if (!slot.bounce) return false;
 
@@ -477,7 +477,7 @@ bool advance(UsbDiskCtx &slot, bot::Readiness &probe) noexcept {
     const auto id = cfg.ticket;
     bool deferred = false;
     {
-        platform::ScopedIoLock guard(slot.lock);
+        platform::ScopedFairLock guard(slot.lock);
         const auto now = now_usec();
         const auto state = probe.poll(now, [&](const bot::Command &cmd, void *data, uint32_t size) {
             return command_locked(slot, cmd, true, data, size);

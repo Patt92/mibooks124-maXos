@@ -24,7 +24,7 @@ static const char kRenderer[] = "cpu-software-v1";
 // WindowServer gets this device only after an explicit opt-in on the device.
 static const char kWindowServerOptIn[] = "/private/var/db/malum-ws-metal";
 
-// With the Mali-G52 path on, WindowServer draws every render pipeline from its AIR (the plug-in's level
+// With the GPU path on, WindowServer draws every render pipeline from its AIR (the plug-in's level
 // "2m", MalumV3DMetal.m rv_ws_air_mode) instead of only Liquid Glass: the hand-written rasteriser that draws
 // the others kept a small core busy on an idle desktop. Without the GPU the default
 // stays, as those hand paths are faster than the shader interpreter. MALUM_WS_AIR set by hand wins;
@@ -57,7 +57,15 @@ static bool renderer_matches(mach_port_t port) {
     } else {
         switch (metal_policy(prog, getenv("MALUM_NO_METAL_APP") != NULL)) {
         case METAL_NONE: return nil;
-        case METAL_ONE_THREAD: setenv("MFCPU_THREADS", "1", 0); break; /* before mfcs_init starts the pool */
+        case METAL_SOME_THREADS: { /* before mfcs_init starts the pool */
+            int cores = -1;
+            size_t size = sizeof(cores);
+            char threads[16];
+            if (sysctlbyname("hw.activecpu", &cores, &size, NULL, 0)) cores = -1;
+            snprintf(threads, sizeof(threads), "%ld", metal_threads(cores));
+            setenv("MFCPU_THREADS", threads, 0);
+            break;
+        }
         case METAL_ALL_THREADS: break;
         }
     }

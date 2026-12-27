@@ -10,6 +10,6 @@
 <key>ProgramArguments</key><array>
 <string>/usr/local/malum/malum-modemd.pl</string>
 <string>--firmware</string><string>/usr/local/malum/wlan-firmware</string>
-<string>--state</string><string>/usr/local/malum/wlan-state</string>
+<string>--control</string><string>/var/run/malum-modemd.sock</string>
 </array>
 </dict></plist>

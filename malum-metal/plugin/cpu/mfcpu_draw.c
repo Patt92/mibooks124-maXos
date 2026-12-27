@@ -1,9 +1,10 @@
 /* mfcpu_draw.c - mfrp_draw on the CPU back end. A draw is recorded (state copied, setBytes data
  * copied, a pipeline reference taken) and run when its pass ends, after the plug-in has uploaded
  * the buffer mirrors the draw reads - what a GPU sees when the render job executes. Running a
- * draw: vertex ids, vertex shading, primitive assembly and the rasteriser spread over the CPU
- * threads (row bands; each pixel is drawn by one thread, so the order of the draw's primitives is
- * kept per pixel). */
+ * draw: vertex ids, vertex shading and primitive assembly, which leave a list of triangles. The rasteriser
+ * then takes the lists of many draws at once, spread over the CPU threads in row bands: each pixel is drawn
+ * by one thread, so the order of the draws and their primitives is kept per pixel. Waking the threads for every
+ * draw cost more than the small draws of user interfaces themselves. */
 #include "mfcpu_render.h"
 #include "mfcpu_internal.h"
 
@@ -17,45 +18,128 @@
 
 enum { PRIM_POINT, PRIM_LINE, PRIM_LINE_STRIP, PRIM_TRIANGLE, PRIM_TRIANGLE_STRIP };
 
-struct band_job {
-    struct mfrp_pass *pass;
+/* The triangles of one draw, or of a part of it, ready for the rasteriser. */
+struct shaded {
     const struct mfrp_pipeline *pl;
     const struct mfrp_draw_state *st;
-    const struct mfcpu_vertex *v;
-    const uint32_t (*tri)[3];
-    unsigned count, bands;
-    bool ok[16];
-    char err[16][256];
+    const struct mfrp_draw *whole; /* the draw, if these are all its triangles (diagnostics) */
+    struct mfcpu_vertex *v;
+    uint32_t (*tri)[3];
+    unsigned count, vertices;
+    int32_t top, bottom; /* rows it can touch */
+    double area;         /* pixels it can touch, at most */
+    uint64_t fragments;
 };
 
-static void band(unsigned i, void *ctx) {
-    struct band_job *j = ctx;
-    j->ok[i] = mfcpu_draw_triangles(j->pass, j->pl, j->st, j->v, j->tri, j->count, i, j->bands, j->err[i],
-                                    sizeof(j->err[i]));
+#define MAX_BANDS 16u
+#define BATCH_DRAWS 1024u
+#define BATCH_VERTICES 16384u
+#define SERIAL_AREA 6000.0 /* pixels that one thread draws before the others are awake */
+
+struct batch {
+    struct mfrp_pass *pass;
+    struct shaded *draw;
+    unsigned count, vertices, bands;
+    double area;
+    bool ok[MAX_BANDS];
+    char err[MAX_BANDS][256];
+};
+
+static bool touches(const struct shaded *d, unsigned band, unsigned bands) {
+    const int first = d->top >> 4, last = d->bottom >> 4;
+    if (last - first + 1 >= (int)bands) return true;
+    for (int stripe = first; stripe <= last; stripe++)
+        if ((unsigned)stripe % bands == band) return true;
+    return false;
 }
 
-static bool raster(struct mfrp_pass *pass, const struct mfrp_pipeline *pl, const struct mfrp_draw_state *st,
-                   const struct mfcpu_vertex *v, const uint32_t (*tri)[3], unsigned count, char *err,
-                   size_t err_size) {
-    if (!count) return true;
-    struct band_job *j = calloc(1, sizeof(*j));
-    if (!j) {
-        snprintf(err, err_size, "CPU: out of memory");
-        return false;
-    }
-    unsigned bands = mfcpu_workers();
-    bands = bands > 16 ? 16 : bands;
-    if (pass->d.height <= 32) bands = 1;
-    *j = (struct band_job){pass, pl, st, v, tri, count, bands, {0}, {{0}}};
-    mfcpu_parallel(bands, j, band);
+static void band(unsigned i, void *ctx) {
+    struct batch *b = ctx;
     bool ok = true;
-    for (unsigned i = 0; i < bands && ok; i++)
-        if (!j->ok[i]) {
-            snprintf(err, err_size, "%s", j->err[i][0] ? j->err[i] : "CPU: draw failed");
-            ok = false;
-        }
-    free(j);
+    for (unsigned k = 0; ok && k < b->count; k++) {
+        struct shaded *d = &b->draw[k];
+        if (!touches(d, i, b->bands)) continue;
+        uint64_t fragments;
+        ok = mfcpu_draw_triangles(b->pass, d->pl, d->st, d->v, (const uint32_t(*)[3])d->tri, d->count, i, b->bands, &fragments,
+                                  b->err[i], sizeof(b->err[i]));
+        __atomic_fetch_add(&d->fragments, fragments, __ATOMIC_RELAXED);
+    }
+    b->ok[i] = ok;
+}
+
+static void report_empty(const struct mfrp_pass *pass, const struct shaded *d);
+
+/* Draws what the batch holds and empties it. */
+static bool flush(struct batch *b, char *err, size_t err_size) {
+    bool ok = true;
+    if (b->count) {
+        b->bands = 1;
+        if (b->area > SERIAL_AREA && mfcpu_workers() > 1) b->bands = mfcpu_workers() * 2 < MAX_BANDS ? mfcpu_workers() * 2 : MAX_BANDS;
+        for (unsigned i = 0; i < b->bands; i++)
+            b->err[i][0] = 0;
+        mfcpu_parallel(b->bands, b, band);
+        for (unsigned i = 0; i < b->bands && ok; i++)
+            if (!b->ok[i]) {
+                snprintf(err, err_size, "%s", b->err[i][0] ? b->err[i] : "CPU: draw failed");
+                ok = false;
+            }
+    }
+    for (unsigned k = 0; k < b->count; k++) {
+        struct shaded *d = &b->draw[k];
+        b->pass->fragments += d->fragments;
+        if (ok && !d->fragments && d->whole) report_empty(b->pass, d);
+        free(d->v);
+        free(d->tri);
+    }
+    b->count = b->vertices = 0;
+    b->area = 0;
     return ok;
+}
+
+/* The rows and at most how many pixels the triangles can touch. */
+static void measure(struct shaded *d, const struct mfrp_pass *pass) {
+    const struct mfrp_draw_state *st = d->st;
+    const double w = pass->d.width, h = pass->d.height;
+    double top = h, bottom = -1;
+    d->area = 0;
+    for (unsigned t = 0; t < d->count; t++) {
+        double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+        for (int k = 0; k < 3; k++) {
+            const float *p = d->v[d->tri[t][k]].pos;
+            const double x = st->viewport[0] + (p[0] / p[3] + 1) * st->viewport[2] * 0.5;
+            const double y = st->viewport[1] + (1 - p[1] / p[3]) * st->viewport[3] * 0.5;
+            if (!(p[3] > 1e-6f) || !(fabs(x) < 1e7 && fabs(y) < 1e7)) { /* clipped: anywhere */
+                x0 = y0 = 0, x1 = w, y1 = h;
+                break;
+            }
+            x0 = x < x0 ? x : x0, x1 = x > x1 ? x : x1;
+            y0 = y < y0 ? y : y0, y1 = y > y1 ? y : y1;
+        }
+        x0 = x0 < 0 ? 0 : x0 - 1, y0 = y0 < 1 ? 0 : y0 - 1, x1 = x1 + 1 > w ? w : x1 + 1, y1 = y1 + 1 > h ? h : y1 + 1;
+        if (x1 <= x0 || y1 <= y0) continue;
+        d->area += (x1 - x0) * (y1 - y0);
+        top = y0 < top ? y0 : top;
+        bottom = y1 > bottom ? y1 : bottom;
+    }
+    d->top = (int32_t)top;
+    d->bottom = bottom < top ? d->top - 1 : (int32_t)bottom;
+    if (d->bottom < d->top) d->count = 0;
+}
+
+/* Whether a fragment texture shares memory with an attachment: the draw sees what earlier draws left there. */
+static bool reads_target(const struct mfrp_pass *pass, const struct mfrp_draw_state *st) {
+    for (unsigned i = 0; i < MFCS_MAX_TEXTURES; i++) {
+        struct mfcpu_image im;
+        if (!st->fs.textures[i].handle || !mfcpu_resolve_texture(&st->fs.textures[i], &im) || !im.base) continue;
+        for (unsigned rt = 0; rt < MFRP_MAX_RTS + 2; rt++) {
+            const struct mfcpu_target *t = rt < MFRP_MAX_RTS ? &pass->color[rt] : rt == MFRP_MAX_RTS ? &pass->depth : &pass->stencil;
+            if (!t->p) continue;
+            const uint8_t *end = t->p + (uint64_t)t->pitch * t->height * (t->ms ? 2u : 1u);
+            const uint8_t *im_end = im.base + (uint64_t)im.pitch * im.height * (im.layers ? im.layers : 1u) * (im.depth ? im.depth : 1u);
+            if (im.base < end && t->p < im_end) return true;
+        }
+    }
+    return false;
 }
 
 /* A point as a square of [[point_size]] pixels, a line as a quad 1 pixel wide (clip space). */
@@ -261,8 +345,10 @@ bool mfcpu_draw_extent(const struct mfrp_pass *pass, const struct mfrp_draw_stat
     return true;
 }
 
-static bool run_draw(struct mfrp_pass *pass, const struct mfrp_draw_state *st, const struct mfrp_draw *dr, char *err,
+/* Shades the draw's vertices and adds its triangles to the batch. */
+static bool run_draw(struct batch *b, const struct mfrp_draw_state *st, const struct mfrp_draw *dr, char *err,
                      size_t err_size) {
+    struct mfrp_pass *pass = b->pass;
     const struct mfrp_pipeline *pl = st->pipeline;
     if (!mfcpu_pipeline_cpu(st->pipeline, err, err_size)) return false;
     const bool strip = dr->primitive == PRIM_TRIANGLE_STRIP || dr->primitive == PRIM_LINE_STRIP;
@@ -270,59 +356,94 @@ static bool run_draw(struct mfrp_pass *pass, const struct mfrp_draw_state *st, c
     const uint32_t chunk = strip ? dr->vertex_count : CHUNK - CHUNK % per;
     const uint32_t cap = chunk < dr->vertex_count ? chunk : dr->vertex_count;
     const bool expands = dr->primitive == PRIM_POINT || dr->primitive == PRIM_LINE || dr->primitive == PRIM_LINE_STRIP;
-    uint32_t *ids = malloc((size_t)cap * 4);
-    struct mfcpu_vertex *v = malloc((size_t)(expands ? cap * 5 : cap) * sizeof(*v));
-    uint32_t(*tri)[3] = malloc((size_t)(cap * 2 + 2) * sizeof(*tri));
-    bool ok = ids && v && tri;
-    if (!ok) snprintf(err, err_size, "CPU: out of memory for a draw of %u vertices", dr->vertex_count);
     const bool draws = pl->d.rasterization_enabled && (pl->fs || pass->depth.p || pass->stencil.p);
-    const uint64_t fragments_before = __atomic_load_n(&pass->fragments, __ATOMIC_RELAXED);
-    float first_pos[3][4] = {{0}};
-    unsigned first_tris = 0;
+    /* a draw that depends on the draws before it, or that later ones can depend on, is drawn by itself */
+    const bool alone = pl->vs->writes_memory || (pl->fs && pl->fs->writes_memory) || reads_target(pass, st);
+    uint32_t *ids = malloc((size_t)cap * 4);
+    bool ok = ids != NULL;
+    if (!ok) snprintf(err, err_size, "CPU: out of memory for a draw of %u vertices", dr->vertex_count);
+    if (alone) ok = ok && flush(b, err, err_size);
     for (uint32_t inst = 0; ok && inst < dr->instance_count; inst++)
         for (uint32_t first = 0; ok && first < dr->vertex_count; first += chunk) {
             const uint32_t n = dr->vertex_count - first < chunk ? dr->vertex_count - first : chunk;
-            ok = read_ids(dr, dr->vertex_start + first, n, dr->indexed ? dr->base_vertex : 0, ids, err, err_size);
+            struct mfcpu_vertex *v = malloc((size_t)(expands ? n * 5 : n) * sizeof(*v));
+            uint32_t(*tri)[3] = malloc((size_t)(n * 2 + 2) * sizeof(*tri));
+            ok = v && tri;
+            if (!ok) snprintf(err, err_size, "CPU: out of memory for a draw of %u vertices", dr->vertex_count);
+            ok = ok && read_ids(dr, dr->vertex_start + first, n, dr->indexed ? dr->base_vertex : 0, ids, err, err_size);
             ok = ok && mfcpu_shade_vertices(pl, st, ids, n, inst, dr->base_instance, dr->base_vertex, v, err, err_size);
-            if (!ok || !draws) continue;
-            const unsigned t = assemble(dr->primitive, st, ids, v, n, tri);
-            if (!inst && !first && n)
-                for (unsigned k = 0; k < 3 && k < n; k++)
-                    memcpy(first_pos[k], v[k].pos, sizeof(first_pos[k]));
-            if (!inst && !first) first_tris = t;
-            ok = raster(pass, pl, st, v, (const uint32_t(*)[3])tri, t, err, err_size);
+            if (ok && draws) {
+                struct shaded d = {.pl = pl, .st = st, .v = v, .tri = tri, .vertices = n};
+                d.count = assemble(dr->primitive, st, ids, v, n, tri);
+                d.whole = dr->instance_count == 1 && n == dr->vertex_count ? dr : NULL;
+                measure(&d, pass);
+                if (d.count) {
+                    b->draw[b->count++] = d;
+                    b->vertices += n;
+                    b->area += d.area;
+                    v = NULL;
+                    tri = NULL;
+                    if (b->count == BATCH_DRAWS || b->vertices >= BATCH_VERTICES) ok = flush(b, err, err_size);
+                } else if (d.whole) report_empty(pass, &d);
+            }
+            free(v);
+            free(tri);
         }
     free(ids);
-    free(v);
-    free(tri);
+    if (alone) ok = flush(b, err, err_size) && ok;
     if (!ok) mfcpu_log("CPU: draw with %s failed: %s", pl->name, err);
-    /* diagnostics: a draw that rasterises nothing (the login wallpaper's draw did), the first 16 */
+    return ok;
+}
+
+/* Diagnostics: a draw that rasterises nothing (the login wallpaper's draw did), the first 16. */
+static void report_empty(const struct mfrp_pass *pass, const struct shaded *d) {
     static uint32_t empty_logged;
-    if (ok && draws && dr->vertex_count && __atomic_load_n(&pass->fragments, __ATOMIC_RELAXED) == fragments_before &&
-        __atomic_add_fetch(&empty_logged, 1, __ATOMIC_RELAXED) <= 16)
-        mfcpu_log("CPU: empty draw %s in %ux%u: prim %u, %u vertices%s, %u triangles; viewport %.0f,%.0f %.0fx%.0f "
-                  "z %.2f..%.2f; scissor %u %u,%u %ux%u; v0 (%g %g %g %g) v1 (%g %g %g %g) v2 (%g %g %g %g)",
-                  pl->name, pass->d.width, pass->d.height, dr->primitive, dr->vertex_count,
-                  dr->indexed ? " indexed" : "", first_tris, st->viewport[0], st->viewport[1], st->viewport[2],
-                  st->viewport[3], st->viewport[4], st->viewport[5], st->has_scissor, st->scissor[0], st->scissor[1],
-                  st->scissor[2], st->scissor[3], first_pos[0][0], first_pos[0][1], first_pos[0][2], first_pos[0][3],
-                  first_pos[1][0], first_pos[1][1], first_pos[1][2], first_pos[1][3], first_pos[2][0], first_pos[2][1],
-                  first_pos[2][2], first_pos[2][3]);
-    if (ok && draws && dr->vertex_count && __atomic_load_n(&pass->fragments, __ATOMIC_RELAXED) == fragments_before &&
-        empty_logged <= 4) {
-        dump_empty_draw(pl, st, dr);
-        /* the vertex function's buffers as it read them: binding and the first 8 words at the binding */
-        for (unsigned i = 0; i < MFCS_MAX_BUFFERS; i++) {
-            const struct mfcs_buffer *b = &st->vs.buffers[i];
-            struct mfcpu_buf r;
-            if ((!b->handle && !b->bytes) || !mfcpu_resolve_buffer(b, &r) || !r.p) continue;
-            float w[8] = {0};
-            memcpy(w, r.p, r.size < sizeof(w) ? r.size : sizeof(w));
-            mfcpu_log("CPU:   vs buffer %u: handle %u offset %u size %u bytes %u -> %u bytes: %g %g %g %g %g %g %g %g", i,
-                      b->handle, b->offset, b->size, b->bytes_len, r.size, w[0], w[1], w[2], w[3], w[4], w[5], w[6],
-                      w[7]);
-        }
+    const uint32_t seen = __atomic_add_fetch(&empty_logged, 1, __ATOMIC_RELAXED);
+    if (seen > 16) return;
+    const struct mfrp_pipeline *pl = d->pl;
+    const struct mfrp_draw_state *st = d->st;
+    const struct mfrp_draw *dr = d->whole;
+    float first_pos[3][4] = {{0}};
+    for (unsigned k = 0; k < 3 && k < d->vertices; k++)
+        memcpy(first_pos[k], d->v[k].pos, sizeof(first_pos[k]));
+    mfcpu_log("CPU: empty draw %s in %ux%u: prim %u, %u vertices%s, %u triangles; viewport %.0f,%.0f %.0fx%.0f "
+              "z %.2f..%.2f; scissor %u %u,%u %ux%u; v0 (%g %g %g %g) v1 (%g %g %g %g) v2 (%g %g %g %g)",
+              pl->name, pass->d.width, pass->d.height, dr->primitive, dr->vertex_count, dr->indexed ? " indexed" : "", d->count,
+              st->viewport[0], st->viewport[1], st->viewport[2], st->viewport[3], st->viewport[4], st->viewport[5],
+              st->has_scissor, st->scissor[0], st->scissor[1], st->scissor[2], st->scissor[3], first_pos[0][0],
+              first_pos[0][1], first_pos[0][2], first_pos[0][3], first_pos[1][0], first_pos[1][1], first_pos[1][2],
+              first_pos[1][3], first_pos[2][0], first_pos[2][1], first_pos[2][2], first_pos[2][3]);
+    if (seen > 4) return;
+    dump_empty_draw(pl, st, dr);
+    /* the vertex function's buffers as it read them: binding and the first 8 words at the binding */
+    for (unsigned i = 0; i < MFCS_MAX_BUFFERS; i++) {
+        const struct mfcs_buffer *b = &st->vs.buffers[i];
+        struct mfcpu_buf r;
+        if ((!b->handle && !b->bytes) || !mfcpu_resolve_buffer(b, &r) || !r.p) continue;
+        float w[8] = {0};
+        memcpy(w, r.p, r.size < sizeof(w) ? r.size : sizeof(w));
+        mfcpu_log("CPU:   vs buffer %u: handle %u offset %u size %u bytes %u -> %u bytes: %g %g %g %g %g %g %g %g", i, b->handle,
+                  b->offset, b->size, b->bytes_len, r.size, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
     }
+}
+
+/* The first n recorded draws, in order. The recording stays. */
+static bool run_recorded(struct mfrp_pass *pass, uint32_t n, char *err, size_t err_size) {
+    struct batch *b = calloc(1, sizeof(*b));
+    if (b) b->draw = malloc(BATCH_DRAWS * sizeof(*b->draw));
+    if (!b || !b->draw) {
+        free(b);
+        snprintf(err, err_size, "CPU: out of memory");
+        return false;
+    }
+    b->pass = pass;
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < n && i < pass->rec_count; i++)
+        ok = run_draw(b, &pass->rec[i].st, &pass->rec[i].dr, err, err_size);
+    char ignored[256];
+    if (!flush(b, ok ? err : ignored, ok ? err_size : sizeof(ignored))) ok = false;
+    free(b->draw);
+    free(b);
     return ok;
 }
 
@@ -390,24 +511,14 @@ int mfrp_draw(struct mfrp_pass *pass, const struct mfrp_draw_state *st, const st
 }
 
 bool mfcpu_pass_run_draws(struct mfrp_pass *pass, char *err, size_t err_size) {
-    bool ok = true;
-    for (uint32_t i = 0; i < pass->rec_count; i++) {
-        struct mfcpu_recorded_draw *r = &pass->rec[i];
-        if (ok) ok = run_draw(pass, &r->st, &r->dr, err, err_size);
-        release(r);
-    }
-    free(pass->rec);
-    pass->rec = NULL;
-    pass->rec_count = pass->rec_cap = 0;
+    const bool ok = run_recorded(pass, pass->rec_count, err, err_size);
+    mfcpu_pass_drop_draws(pass);
     return ok;
 }
 
 /* Diagnostics: the first n recorded draws, the recording kept (mfcpu_pass.c compares them with the GPU's). */
 bool mfcpu_pass_run_first(struct mfrp_pass *pass, uint32_t n, char *err, size_t err_size) {
-    bool ok = true;
-    for (uint32_t i = 0; ok && i < n && i < pass->rec_count; i++)
-        ok = run_draw(pass, &pass->rec[i].st, &pass->rec[i].dr, err, err_size);
-    return ok;
+    return run_recorded(pass, n, err, err_size);
 }
 
 void mfcpu_pass_drop_draws(struct mfrp_pass *pass) {

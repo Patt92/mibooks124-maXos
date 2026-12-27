@@ -285,6 +285,24 @@ class TestServicesAndSleep(unittest.TestCase):
         self.assertTrue(bni.build_parser().parse_args(["--no-screensaver"]).no_screensaver)
         self.assertFalse(bni.build_parser().parse_args([]).no_screensaver)
 
+    def test_settings_index_agent_waits_for_the_first_pass(self) -> None:
+        with mock.patch("os.chown"), mock.patch("builtins.print"):
+            bni.keep_settings_index(self.data)
+        agent = plistlib.loads((self.data / f"Library/LaunchAgents/{bni.SETTINGS_INDEX}.plist").read_bytes())
+        self.assertTrue(agent["RunAtLoad"])
+        written = Path(self.tmp.name, "written")
+        defaults = Path(self.tmp.name, "defaults")
+        defaults.write_text('#!/bin/sh\ncase "$*" in\n*" read "*done) echo "$DONE" ;;\n*" read "*osVersion) echo 27-3-1 ;;\n'
+                            f'*) echo "$*" > "{written}" ;;\nesac\n')
+        defaults.chmod(0o755)
+        shell, flag, script = agent["ProgramArguments"]
+        script = script.replace("/usr/bin/defaults", str(defaults))
+        subprocess.run([shell, flag, script], env={"DONE": ""})
+        self.assertFalse(written.exists())
+        subprocess.run([shell, flag, script], env={"DONE": "1"}, check=True)
+        self.assertEqual(written.read_text(), "-currentHost write com.apple.systemsettings.extensions LastIndexed "
+                                              "-dict com.apple.systempreferences 27-3-1\n")
+
     def test_login_wallpaper_goes_under_the_account_uuid(self) -> None:
         guid = "2B493C47-23D2-46EC-9165-B0D78851BFA5"
         account = Path(self.tmp.name, "account.plist")

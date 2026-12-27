@@ -1,15 +1,23 @@
-# Daemon Diet
+# Background services
 
-On small ARM boards, stock macOS 27.2.1 (`26B131`) desktop sessions can see load averages of 100–600 soon after login. Most of it comes from background daemons and agents that spin on Apple Silicon hardware these devices do not have: the Neural Engine, AWDL, Bluetooth LE/UWB Find My beacons, and the media engine.
+The image builder disables selected background jobs that depend on unavailable Apple hardware
+or consume CPU time during login. Review the settings before building if you use iCloud,
+Siri, Photos or other affected services.
 
-## One list, two tools
+## Base policy and profile overrides
 
-The list lives in one place: `IDLE_DAEMONS` (system LaunchDaemons) and `IDLE_AGENTS` (per-user LaunchAgents) in `malum-xlate/build_nvme_image.py`. Both are launchd labels.
+The base policy uses two lists, `IDLE_DAEMONS` (system LaunchDaemons) and `IDLE_AGENTS` (per-user LaunchAgents) in `malum-xlate/build_nvme_image.py`. Both are launchd labels.
 
 - **New images:** `build_nvme_image.py` writes the labels into launchd's disabled overrides when it builds the image: `disabled.plist` for daemons, `disabled.501.plist` for the first user's agents. Nothing else is needed.
 - **Running installs:** `scripts/malum-quiet.sh` reads the same two tuples out of `build_nvme_image.py` and runs `launchctl disable system/<label>` / `launchctl disable gui/<uid>/<label>`. Use it on an image built before the lists existed or changed, or with `--undo` to re-enable them for an A/B benchmark.
 
-To change what is disabled, edit `IDLE_DAEMONS` / `IDLE_AGENTS`; `tests/test_malum_quiet.py` checks that the script targets exactly those lists.
+For a new image, add release-specific labels to `services.disabled` in the
+[build profile](../INSTALL.md#build-profile). The image builder adds matching labels to the base
+policy and reports missing ones. An empty list leaves the base policy in place.
+`malum-quiet.sh` only handles the base policy. It does not import profile overrides or save
+changes from a running installation back to the profile.
+
+To change the base policy, edit `IDLE_DAEMONS` / `IDLE_AGENTS`; `tests/test_malum_quiet.py` checks that the script targets exactly those lists.
 
 ## Usage
 
@@ -34,8 +42,10 @@ The script refuses any label that matches its denylist, even if it appears in th
 - **Networking:** configd, mDNSResponder, networkd, netbiosd, discoveryd, airportd, wifid, WiFiAgent, symptomsd, nehelper, nesessionmanager, racoon, bootpd, dhcpd, IPConfiguration, sshd
 - **Auth and keychain:** opendirectoryd, securityd, secd, SecurityAgent, authd, authorizationhost, trustd, akd, ctkd, usermanagerd, coreauthd, accountsd, tccd, amfid, endpointsecurityd, sandboxd
 
-## Candidates not in the list yet
+## Choosing additional services
 
-The earlier `feat/daemon-diet` branch carried a wider, unmeasured list. These are candidates to add to `IDLE_*` only after a bench shows them in `ps` on the device: `backupd-helper`, `mediaanalysisd`, `photoanalysisd`, `photolibraryd`, `suggestd`, `siriknowledged`, `assistantd`, `BiomeAgent`, `triald`, `analyticsd`, `geod`, `cloudd`, `bird`, `sharingd`, `studentd`, `tipsd`, `gamecontrollerd`. The lists take launchd labels, so look up each one's `Label` key in its plist under `/System/Library/Launch{Daemons,Agents}` before adding it.
-
-`VTDecoderXPCService` (about 195% CPU peak on a four-core board) is an on-demand XPC service inside `VideoToolbox.framework`, not a launchd job, so it cannot be disabled directly. Disabling its triggers (`imagent`, and the media analysers above) avoids most spawns.
+Check the effective profile first. The example already includes labels for services such as
+`com.apple.photoanalysisd`. Measure CPU use under the same workload
+before and after each change. Use the plist's `Label` in `/System/Library/LaunchDaemons` or
+`/System/Library/LaunchAgents`. An on-demand XPC process such as `VTDecoderXPCService`
+has no standalone launchd label to add.

@@ -84,21 +84,24 @@ struct UncachedDmaRegion {
     size_t size_bytes = 0u;
 
     bool alloc(size_t bytes, size_t alignment = 4096u) noexcept {
-        return allocate(bytes, alignment, 16u * 1024u * 1024u);
+        return allocate(bytes, alignment, 16u * 1024u * 1024u, false);
     }
+    // For devices that take 32-bit addresses.
+    bool alloc_low(size_t bytes) noexcept { return allocate(bytes, 16384u, 16u * 1024u * 1024u, true); }
 
     // One 4096 x 2160 BGRA plane. Keep other DMA clients at 16 MiB.
     bool alloc_scanout(size_t bytes, size_t alignment) noexcept {
-        return allocate(bytes, alignment, 4096u * 2160u * 4u);
+        return allocate(bytes, alignment, 4096u * 2160u * 4u, false);
     }
 
   private:
-    bool allocate(size_t bytes, size_t alignment, size_t limit) noexcept {
+    bool allocate(size_t bytes, size_t alignment, size_t limit, bool low) noexcept {
         release();
         if (bytes == 0u || bytes > limit) return false;
         const size_t aligned_sz = (bytes + 4095u) & ~static_cast<size_t>(4095u);
-        auto *buf = kpi_IOBufferMemoryDescriptor_withOptions(
-            kIODirectionInOut | 0x00000010u /* kIOMemoryPhysicallyContiguous */, aligned_sz, alignment);
+        constexpr uint32_t kOptions = kIODirectionInOut | 0x00000010u /* kIOMemoryPhysicallyContiguous */;
+        auto *buf = low ? kpi_IOBufferMemoryDescriptor_inTaskWithPhysicalMask(kpi_kernel_task, kOptions, aligned_sz, 0xffffffffULL & ~(alignment - 1u))
+                        : kpi_IOBufferMemoryDescriptor_withOptions(kOptions, aligned_sz, alignment);
         if (!buf) return false;
 
         auto *md = reinterpret_cast<IOMemoryDescriptor *>(buf);
@@ -108,7 +111,7 @@ struct UncachedDmaRegion {
         }
         uint64_t seg_len = 0ULL;
         const phys_addr_t pa = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(md, 0ULL, &seg_len, 0u);
-        if (pa == 0ULL || seg_len < aligned_sz) {
+        if (pa == 0ULL || seg_len < aligned_sz || (low && (pa + aligned_sz) >> 32)) {
             kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
             kpi_OSObject_release(reinterpret_cast<const OSObject *>(buf));
             return false;

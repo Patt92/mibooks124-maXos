@@ -53,21 +53,14 @@ DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True
 # flood the serial console with AppleVPKeyStore failures (no device keybag). mobileactivationd can never work
 # here: with no SEP there is no OS identity certificate, so it aborts on every XPC request that launches it
 # (a crash report each time, 20+ per boot). Disabled, its clients get an immediate error instead.
-IDLE_DAEMONS = ("com.apple.rapportd", "com.apple.icloud.searchpartyd", "com.apple.backupd", "com.apple.coreduetd",
-                "com.apple.dasd", "com.apple.mobileactivationd")
+IDLE_DAEMONS = ("com.apple.icloud.searchpartyd", "com.apple.mobileactivationd")
 # The same for per-user agents, disabled for the first account (uid 501) before it's created.
 # intelligenceplatformd runs into its own per-process memory limit during first-boot indexing and gets
 # jetsammed.
 #
-# com.apple.wallpaper.agent was here until 2026-12-23: its extensions time out without a user keybag, so the
-# agent only ever showed the fallback still. That was on 26B131 with no SEP; on 26C91 the agent starts, reads
-# the bundles under /System/Library/Desktop Pictures and caches their thumbnails. With the label disabled the
-# service is not in the gui domain at all, and System Settings' Wallpaper pane then shows nothing ("Extension
-# process ... exited", com.apple.extensionKit.errorDomain 15): the pane asks WallpaperAgent for its picture
-# list. Enable it for an existing image with `malum-quiet.sh --enable com.apple.wallpaper.agent --uid <uid>`.
-IDLE_AGENTS = ("com.apple.rapportd", "com.apple.duetexpertd", "com.apple.parsecd",
-               "com.apple.accessibility.axassetsd", "com.apple.intelligenceflowd",
-               "com.apple.intelligenceplatformd", "com.apple.imagent",
+# Only what cannot work here or serves no app. The lists were longer for a board with 3.7 GiB; agents of Calendar, Reminders, Messages,
+# Photos, Shortcuts, iCloud, sharing, Spotlight and the desktop picture (com.apple.wallpaper.agent) belong to macOS's own apps and stay on.
+IDLE_AGENTS = ("com.apple.intelligenceflowd", "com.apple.intelligenceplatformd",
                "com.apple.ap.promotedcontentd", "com.apple.ap.adprivacyd")
 
 
@@ -321,9 +314,9 @@ def disable_services(data: Path, system: Path, labels: list[str]) -> list[str]:
 def disable_feature_flags(data: Path, flags: list[str]) -> None:
     """Turn macOS feature flags off the way `ffctl` stores an override: `Flag: {Enabled: false}` in
     /Library/Preferences/FeatureFlags/Domain/<Domain>.plist. flags are "Domain/Flag".
-    BluetoothFeatures/SmartRoutingMacOS: with it on, audiomxd at the login window asks audioaccessoryd, an
-    agent of user sessions only, for the Bluetooth audio route about 70 times a second (audiomxd 70 % and
-    configd 40 % of a small core); with it off audiomxd is not even started there."""
+    Leave BluetoothFeatures/SmartRoutingMacOS on: without it audiomxd of 27.3.1 exits at once, and every app that
+    asks it for the audio route (Safari, soon after it opens) waits for the answer forever. Its price is
+    audiomxd's polling at the login window (once measured at 70 % of a small core)."""
     domains: dict[str, list[str]] = {}
     for flag in flags:
         domain, _, name = flag.partition("/")
@@ -369,6 +362,21 @@ def disable_screensaver(data: Path) -> None:
                                   "-int", "0"]}
     root_file(data / f"Library/LaunchAgents/{NO_SCREENSAVER}.plist", plistlib.dumps(agent))
     print(f"[NVME-IMG] {NO_SCREENSAVER}: no screen saver for any user", flush=True)
+
+
+# systemsettingsagent rebuilds the search index of System Settings at every login while LastIndexed is empty (27.3.1), and nothing
+# in it ever adds an entry: 92 s with dozens of extensions, and Spotlight at a whole core. This agent adds one after the
+# first complete pass. A new macOS still starts a pass, because the agent compares osVersion as well.
+SETTINGS_INDEX = "local.malum.settings-index"
+
+
+def keep_settings_index(data: Path) -> None:
+    script = ('d="/usr/bin/defaults -currentHost"; p=com.apple.systemsettings.extensions; '
+              '[ "$($d read $p "force-state-indexing done" 2>/dev/null)" = 1 ] && '
+              '$d write $p LastIndexed -dict com.apple.systempreferences "$($d read $p osVersion)"')
+    agent = {"Label": SETTINGS_INDEX, "RunAtLoad": True, "ProgramArguments": ["/bin/sh", "-c", script]}
+    root_file(data / f"Library/LaunchAgents/{SETTINGS_INDEX}.plist", plistlib.dumps(agent))
+    print(f"[NVME-IMG] {SETTINGS_INDEX}: the search index of System Settings is built once", flush=True)
 
 
 def install_login_wallpaper(data: Path, system: Path, account: Path) -> None:
@@ -640,6 +648,7 @@ def main() -> None:
             disable_sleep(data_mnt)
         if args.no_screensaver:
             disable_screensaver(data_mnt)
+        keep_settings_index(data_mnt)
         if args.account:
             name = macos_account.install(data_mnt, sys_mnt, args.account, args.kcpassword, user_key)
             print(f"[NVME-IMG] created administrator {name} (uid {macos_account.UID})", flush=True)

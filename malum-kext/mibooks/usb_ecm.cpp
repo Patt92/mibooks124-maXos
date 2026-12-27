@@ -10,6 +10,7 @@
  * Boot-arg: malum_eth=0 leaves the adapter unused. */
 
 #include "usb_ecm.hpp"
+#include "bsd_ether.hpp"
 #include "eth.hpp" /* the ravyn::eth API */
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
@@ -20,32 +21,10 @@ namespace ravyn::eth {
 namespace {
 
 using namespace usb_ecm;
-
-/* Darwin BSD networking constants. */
-inline constexpr uint32_t kIftEther = 6u, kIfnetFamilyEther = 2u, kDltEn10mb = 1u, kMbufDontWait = 1u;
-inline constexpr uint8_t kAfLink = 18u;
-inline constexpr uint16_t kIffUp = 0x0001u, kIffBroadcast = 0x0002u, kIffRunning = 0x0040u;
-inline constexpr uint16_t kIffPromisc = 0x0100u, kIffSimplex = 0x0800u, kIffMulticast = 0x8000u;
-inline constexpr unsigned long kSiocSifFlags = 0x80206910UL, kSiocAddMulti = 0x80206931UL;
-inline constexpr unsigned long kSiocDelMulti = 0x80206932UL, kSiocSifMtu = 0x80206934UL;
-inline constexpr unsigned long kSiocSifMedia = 0xc0206937UL, kSiocSifLladdr = 0x8020693cUL;
-inline constexpr unsigned long kSiocGifMedia64 = 0xc02c6938UL, kSiocGifMedia32 = 0xc0286938UL;
-inline constexpr int kIfmEther = 0x20, kIfmAuto = 0, kIfm10T = 3, kIfm100Tx = 6, kIfm1000T = 16;
-inline constexpr int kIfmFdx = 0x00100000, kIfmAvalid = 1, kIfmActive = 2;
-inline constexpr int kEinval = 22, kEnetdown = 50, kEnobufs = 55, kEopnotsupp = 102;
-
-struct IfMediaReq { /* common prefix of XNU's ifmediareq32/64 */
-    char name[16];
-    int current, mask, status, active, count;
-};
-struct IfReqInt {
-    char name[16];
-    int value;
-};
+using namespace bsd_ether;
 
 /* All transfers of one adapter together stay below the 63 events the controller's event ring holds. */
 inline constexpr uint32_t kRxBuffers = 32u, kTxBuffers = 16u, kNotifyBytes = 64u;
-inline constexpr uint32_t kIpAlign = 2u; /* XNU on arm64 needs a 32-bit aligned IP header */
 inline constexpr uint64_t kTxStuckUs = 5000000u;
 
 template <uint32_t N> struct Channel {
@@ -177,26 +156,6 @@ void ecm_event(uint8_t dci, const xhci::Trb &event) noexcept {
 }
 
 /* ---- Receive (driver thread only) ---- */
-mbuf_t copy_frame(const uint8_t *frame, uint32_t length) noexcept {
-    mbuf_t m = nullptr;
-    unsigned int one_chunk = 1u;
-    if (kpi_mbuf_allocpacket(kMbufDontWait, kBufBytes, &one_chunk, &m) != 0 || !m) return nullptr;
-    auto *data = static_cast<uint8_t *>(kpi_mbuf_data(m));
-    uint8_t *header = data + kIpAlign;
-    if (!data || (reinterpret_cast<uintptr_t>(data) & 3u) != 0u ||
-        kpi_mbuf_setdata(m, header + kMinFrame, length - kMinFrame) ||
-        kpi_mbuf_pkthdr_setrcvif(m, g_state.ifp)) {
-        kpi_mbuf_freem(m);
-        return nullptr;
-    }
-    mem_copy(header, frame, length);
-    kpi_mbuf_pkthdr_setheader(m, header);
-    kpi_mbuf_pkthdr_setlen(m, length - kMinFrame);
-    kpi_mbuf_setnextpkt(m, nullptr);
-    kpi_bpf_tap_in(g_state.ifp, kDltEn10mb, m, header, kMinFrame);
-    return m;
-}
-
 /* True if frames arrived. Only this thread consumes buffers, so a ready one can be read without the lock. */
 bool receive() noexcept {
     State &s = g_state;
@@ -219,7 +178,7 @@ bool receive() noexcept {
         }
         if (length >= kMinFrame && length <= kMaxFrame + 1u && deliver) {
             s.rx.memory.sync(index * kBufBytes, length);
-            if (mbuf_t m = copy_frame(s.rx.memory.cpu + index * kBufBytes, length)) {
+            if (mbuf_t m = packet(s.ifp, s.rx.memory.cpu + index * kBufBytes, length)) {
                 if (tail)
                     kpi_mbuf_setnextpkt(tail, m);
                 else
@@ -408,48 +367,9 @@ void log_statistics() noexcept {
 
 bool attach_interface() noexcept {
     State &s = g_state;
-    static constexpr uint8_t kBroadcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
     static constexpr char kUniqueId[] = "malum-usb-ecm-en0";
-    ifnet_init_params init{};
-    init.uniqueid = kUniqueId;
-    init.uniqueid_len = sizeof(kUniqueId) - 1u;
-    init.name = "en";
-    init.unit = 0u;
-    init.family = kIfnetFamilyEther;
-    init.type = kIftEther;
-    init.output = ecm_output;
-    init.demux = kpi_ether_demux;
-    init.add_proto = kpi_ether_add_proto;
-    init.del_proto = kpi_ether_del_proto;
-    init.check_multi = kpi_ether_check_multi;
-    init.framer = kpi_ether_frameout;
-    init.softc = &s;
-    init.ioctl = ecm_ioctl;
-    init.broadcast_addr = kBroadcast;
-    init.broadcast_len = 6u;
-    errno_t err = kpi_ifnet_allocate(&init, &s.ifp);
-    if (err != 0 || !s.ifp) {
-        s.ifp = nullptr;
-        klog("[RAVYN-ECM] ifnet_allocate(en0) failed: err=%d\n", err);
-        return false;
-    }
-    sockaddr_dl address{};
-    address.sdl_len = sizeof(address);
-    address.sdl_family = kAfLink;
-    address.sdl_type = kIftEther;
-    address.sdl_alen = 6u;
-    mem_copy(address.sdl_data, s.port.mac, 6u);
-    if ((err = kpi_ifnet_set_mtu(s.ifp, 1500u)) || (err = kpi_ifnet_set_addrlen(s.ifp, 6u)) ||
-        (err = kpi_ifnet_set_hdrlen(s.ifp, kMinFrame)) || (err = kpi_ifnet_set_baudrate(s.ifp, 0u)) ||
-        (err = kpi_ifnet_set_flags(s.ifp, kIffBroadcast | kIffSimplex | kIffMulticast | kIffRunning, 0xffffu)) ||
-        (err = kpi_ifnet_attach(s.ifp, &address))) {
-        klog("[RAVYN-ECM] attaching en0 failed: err=%d\n", err);
-        kpi_ifnet_release(s.ifp);
-        s.ifp = nullptr;
-        return false;
-    }
-    kpi_bpfattach(s.ifp, kDltEn10mb, kMinFrame);
-    return true;
+    s.ifp = bsd_ether::attach(0u, kUniqueId, sizeof(kUniqueId) - 1u, &s, s.port.mac, ecm_output, ecm_ioctl);
+    return s.ifp != nullptr;
 }
 
 void ecm_thread(void *) {

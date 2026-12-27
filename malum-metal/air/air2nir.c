@@ -14,7 +14,7 @@
 #include <llvm-c/Transforms/PassBuilder.h>
 
 /* air2nir_passes.cpp */
-int mf_air_run_cleanup_passes(LLVMModuleRef mod);
+int mf_air_run_cleanup_passes(LLVMModuleRef mod, LLVMValueRef entry);
 
 #include "compiler/glsl_types.h"
 #include "compiler/nir/nir.h"
@@ -5278,6 +5278,8 @@ static void unroll_private_array_loops(nir_shader *s) {
     s->options = own;
 }
 
+void (*mf_air_probe)(struct nir_shader *shader);
+
 struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitcode, size_t size,
                                         const char *name, const struct mf_air_constants *constants,
                                         const struct mf_air_linked_function *linked, unsigned linked_count,
@@ -5340,7 +5342,7 @@ struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitco
     * individually, PassBuilder would pull in all of LLVM's transforms).
     * instcombine folds the insertvalue/extractvalue chains Metal's stitcher
     * emits for by-value structs. */
-    if (!mf_air_run_cleanup_passes(c.mod)) {
+    if (!mf_air_run_cleanup_passes(c.mod, fn)) {
         snprintf(err, err_size, "LLVM passes failed");
         goto out_mod;
     }
@@ -5443,6 +5445,7 @@ struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitco
 
     nir_shader *result = NULL;
     if (!c.failed) {
+        if (mf_air_probe) mf_air_probe(c.b.shader);
         nir_validate_shader(c.b.shader, "air2nir");
         result = c.b.shader;
     } else {

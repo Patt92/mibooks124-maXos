@@ -5,6 +5,7 @@
  * the CPU cores (threadgroups spread over the workers, each threadgroup one interpreter batch),
  * so it is complete when mfcs_dispatch returns. Every message says "CPU" (AGENTS.md: the CPU path
  * stays identifiable). */
+#include "mfcpu_cache.h"
 #include "mfcpu_render.h"
 
 #include <pthread.h>
@@ -188,12 +189,17 @@ struct mfcpu_prog *mfcpu_translate(const void *bitcode, size_t size, const char 
                                    struct mfcs_sampler inline_samplers[MFCPU_INLINE_SAMPLERS], char *err,
                                    size_t err_size) {
     pthread_once(&types_once, types_init);
+    uint8_t key[MFCPU_CACHE_KEY_BYTES];
+    const bool keyed = mfcpu_cache_key(bitcode, size, name, constants, linked, linked_count, varyings, key);
+    struct mfcpu_prog *p = keyed ? mfcpu_cache_load(key, varyings, info, inline_samplers) : NULL;
+    if (p) return p;
+    const uint64_t t0 = mfcpu_now_us();
     memset(info, 0, sizeof(*info));
     nir_shader *s = mf_air_to_nir_linked(NULL, bitcode, size, name, constants, linked, linked_count, varyings, info,
                                          err, err_size);
     if (!s) return NULL;
     mfcpu_prepare(s);
-    struct mfcpu_prog *p = mfcpu_compile(s, err, err_size);
+    p = mfcpu_compile(s, err, err_size);
     ralloc_free(s);
     if (!p) return NULL;
     snprintf(p->name, sizeof(p->name), "%s", name ? name : "?");
@@ -206,6 +212,7 @@ struct mfcpu_prog *mfcpu_translate(const void *bitcode, size_t size, const char 
     memset(inline_samplers, 0, MFCPU_INLINE_SAMPLERS * sizeof(*inline_samplers));
     for (unsigned i = 0; i < info->inline_sampler_count; i++)
         mfcpu_inline_sampler(info->inline_sampler_bits[i], &inline_samplers[i]);
+    if (keyed) mfcpu_cache_store(key, mfcpu_now_us() - t0, p, varyings, info, inline_samplers);
     return p;
 }
 
@@ -229,7 +236,7 @@ int mfcs_init(uint32_t conn) {
 
 int mfcs_set_shader_cache_dir(const char *dir) {
     (void)dir;
-    return 1; /* nothing is cached on disk: programs are made from the AIR in milliseconds */
+    return 1; /* the CPU programs have their own directory (mfcpu_cache.h) */
 }
 
 struct mfcs_pipeline *mfcs_pipeline_create_linked(const void *bitcode, size_t size, const char *name,

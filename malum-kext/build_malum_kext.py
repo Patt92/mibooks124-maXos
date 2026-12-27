@@ -41,14 +41,15 @@ SHARED_SOURCES = [
     "usb_storage.cpp",
     "osmetaclass_lock.cpp",
     "kext_runtime.cpp",
+    "wifi_station.cpp",
 ]
 
 # name: compiler flags and sources in malum-kext/<name>/. MALUM_PANEL_HEADER: what display/ needs to know about the panel.
 BOARDS = {
     "mibooks": {  # Xiaomi Mi Book S 12.4 (SC8180X, docs/MIBOOKS.md)
         "flags": ["-mcpu=cortex-a55", '-DMALUM_PANEL_HEADER="mibooks/panel_sc8180x.hpp"'],
-        "sources": ["usb_ecm.cpp", "present_sc8180x.cpp", "xhci_host_sc8180x.cpp", "modem_sc8180x.cpp",
-                    "malum_mibooks_entry.cpp"],
+        "sources": ["usb_ecm.cpp", "present_sc8180x.cpp", "xhci_host_sc8180x.cpp", "modem_sc8180x.cpp", "adsp_sc8180x.cpp", "audio_sc8180x.cpp",
+                    "wlan_sc8180x.cpp", "gpu_sc8180x.cpp", "gpu_driver_sc8180x.cpp", "malum_mibooks_entry.cpp"],
     },
 }
 BOARD_SOURCES = {name: SHARED_SOURCES + [f"{name}/{src}" for src in board["sources"]] for name, board in BOARDS.items()}

@@ -63,6 +63,7 @@ struct IOReportChannelList;
 struct IOAudioDevice;
 struct IOAudioEngine;
 struct IOAudioStream;
+struct IOAudioControl;
 struct IOAudioEngineUserClient;
 struct _IOAudioSampleRate;
 struct _IOAudioStreamFormat;
@@ -218,6 +219,17 @@ struct uio;
 int kpi_cdevsw_add(int index, const void *cdevsw);
 void *kpi_devfs_make_node(int dev, int block, uint32_t uid, uint32_t gid, int mode, const char *fmt, ...);
 int kpi_uiomove(void *address, int size, uio *u);
+/* XNU bsd/sys/vnode.h, bsd/sys/kauth.h */
+struct vnode;
+struct vfs_context;
+struct ucred;
+struct proc;
+int kpi_vnode_open(const char *path, int flags, int create_mode, int lookup_flags, vnode **vp, vfs_context *ctx);
+int kpi_vnode_close(vnode *vp, int flags, vfs_context *ctx);
+int kpi_vn_rdwr(int write, vnode *vp, char *base, int length, int64_t offset, int segment, int flags, ucred *cred, int *left, proc *p);
+vfs_context *kpi_vfs_context_current(void);
+ucred *kpi_vfs_context_ucred(vfs_context *ctx);
+proc *kpi_current_proc(void);
 int64_t kpi_uio_resid(uio *u);
 int kpi_enodev(void);
 ravyn::IOLock *kpi_IOLockAlloc(void);
@@ -463,9 +475,13 @@ ravyn::IOMemoryDescriptor *kpi_IOMemoryDescriptor_withPhysicalAddress(ravyn::add
 ravyn::IOMemoryDescriptor *kpi_IOMemoryDescriptor_withAddressRange(uint64_t address, uint64_t length,
                                                                    ravyn::IOOptionBits options, ravyn::task_t task);
 ravyn::IOMemoryMap *kpi_IOMemoryDescriptor_map(ravyn::IOMemoryDescriptor *self, ravyn::IOOptionBits options);
+ravyn::IOMemoryMap *kpi_IOMemoryDescriptor_createMappingInTask(ravyn::IOMemoryDescriptor *self, ravyn::task_t task, uint64_t address,
+                                                               ravyn::IOOptionBits options, uint64_t offset, uint64_t length);
 uintptr_t kpi_IOMemoryMap_getVirtualAddress(ravyn::IOMemoryMap *self);
 ravyn::IOBufferMemoryDescriptor *kpi_IOBufferMemoryDescriptor_withOptions(ravyn::IOOptionBits options,
                                                                           size_t capacity, size_t alignment);
+ravyn::IOBufferMemoryDescriptor *kpi_IOBufferMemoryDescriptor_inTaskWithPhysicalMask(ravyn::task_t task, ravyn::IOOptionBits options,
+                                                                                     uint64_t capacity, uint64_t physicalMask);
 void *kpi_IOBufferMemoryDescriptor_getBytesNoCopy(ravyn::IOBufferMemoryDescriptor *self);
 ravyn::IODirection kpi_IOMemoryDescriptor_getDirection(const ravyn::IOMemoryDescriptor *self);
 ravyn::IOByteCount kpi_IOMemoryDescriptor_getLength(const ravyn::IOMemoryDescriptor *self);
@@ -595,6 +611,15 @@ ravyn::IOReturn kpi_IOTimerEventSource_setTimeoutMS(ravyn::IOTimerEventSource *t
 void kpi_IOTimerEventSource_cancelTimeout(ravyn::IOTimerEventSource *timer);
 ravyn::IOReturn kpi_IOWorkLoop_addEventSource(ravyn::IOWorkLoop *wl, ravyn::IOEventSource *es);
 ravyn::IOReturn kpi_IOWorkLoop_removeEventSource(ravyn::IOWorkLoop *wl, ravyn::IOEventSource *es);
+int kpi_copyin(uint64_t user, void *kernel, size_t size);
+void kpi_ml_phys_write(uint64_t phys, uint32_t value);
+void kpi_flush_dcache(uint64_t address, unsigned size, int physical);
+ravyn::IOReturn kpi_IOAudioEngine_addDefaultAudioControl(void *self, ravyn::IOAudioControl *control);
+ravyn::IOAudioControl *kpi_IOAudioLevelControl_createVolumeControl(int32_t initial, int32_t min, int32_t max, int32_t minDb, int32_t maxDb,
+                                                                   uint32_t channel, const char *channelName, uint32_t id, uint32_t usage);
+ravyn::IOAudioControl *kpi_IOAudioToggleControl_createMuteControl(bool initial, uint32_t channel, const char *channelName, uint32_t id, uint32_t usage);
+void kpi_IOAudioControl_setValueChangeHandler(ravyn::IOAudioControl *self,
+                                              int (*handler)(ravyn::OSObject *, ravyn::IOAudioControl *, int32_t, int32_t), ravyn::OSObject *target);
 void kpi_IOAudioEngine_ctor(void *self, const ravyn::OSMetaClass *meta);
 void kpi_IOAudioEngine_dtor(void *self);
 void kpi_IOAudioEngine_free(void *self);
@@ -611,6 +636,7 @@ ravyn::IOReturn kpi_IOAudioEngine_startClient(void *self, ravyn::IOAudioEngineUs
 void kpi_IOAudioEngine_setSampleRate(void *self, const ravyn::_IOAudioSampleRate *rate);
 ravyn::IOReturn kpi_IOAudioEngine_addAudioStream(void *self, ravyn::IOAudioStream *stream);
 void kpi_IOAudioEngine_setDescription(void *self, const char *description);
+void kpi_IOAudioEngine_setOutputSampleLatency(void *self, uint32_t numSamples);
 void kpi_IOAudioEngine_setSampleOffset(void *self, uint32_t numSamples);
 void kpi_IOAudioEngine_setNumSampleFramesPerBuffer(void *self, uint32_t numFrames);
 void kpi_IOAudioEngine_takeTimeStamp(void *self, bool incrementLoopCount, uint64_t *timestamp);

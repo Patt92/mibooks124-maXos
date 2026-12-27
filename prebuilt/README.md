@@ -7,10 +7,10 @@ its `SOURCE.txt` matches the checked-out sources ([metal_source.py](../scripts/m
 
 | | |
 |---|---|
-| Build | 2026-12-26, `scripts/build-metal-bundle.py` on Linux; a second build gave the same file |
-| Executable SHA-256 | `7d32dd74d5b7dd07de30639ab8a455d4486941905912e3fe4060eb6968e24556` |
-| CDHashes | arm64 `f0d5ee3e1da1416776b253bfc3c81c07da8feda6`, arm64e `0a2f41a69a901340b4bd6480fa826fbfa2f9c882` |
-| Run on a device | not yet |
+| Build | 2026-12-27, `scripts/build-metal-bundle.py` on Linux |
+| Executable SHA-256 | `b066445499989a609ef638401eba18a429559d641733c11bebb7a70a8e120a00` |
+| CDHashes | arm64 `d288dd51ef7acbf5f565320956d6eac6055551c5`, arm64e `79a32b4205c17ed14ac0534153911539567395cc` |
+| Run on a device | Mi Book S 12.4, 2026-12-27: WindowServer uses this file |
 
 It contains no Apple code. Parts of Mesa (MIT) and LLVM (Apache-2.0 WITH LLVM-exception) are linked in; their notices are in the bundle.
 The signature is ad hoc and does not cover the resources; trust comes from the CDHashes in the boot trust cache. Do not sign it again

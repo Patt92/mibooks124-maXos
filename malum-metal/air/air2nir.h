@@ -144,6 +144,9 @@ struct mf_air_linked_function {
     size_t size;
 };
 
+/* For tests/adreno/replay.c: called with every finished translation, may change it. */
+extern void (*mf_air_probe)(struct nir_shader *shader);
+
 struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitcode, size_t size,
                                         const char *name, const struct mf_air_constants *constants,
                                         const struct mf_air_linked_function *linked, unsigned linked_count,

@@ -50,6 +50,16 @@ class TestUsbBootAndStorage(unittest.TestCase):
     def run_case(self, name: str) -> None:
         subprocess.run([str(self.exe), name], check=True)
 
+    def test_fair_lock(self):
+        header = (KEXT / "fair_lock.hpp").read_text().replace('#include "malum_platform.hpp"\n', "")
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "fair_lock_under_test.hpp").write_text(header)
+            exe = Path(tmp) / "fair_lock"
+            cxx = shutil.which("clang++") or shutil.which("g++")
+            subprocess.run([cxx, "-std=c++20", "-O2", "-pthread", "-Wall", "-Wextra", "-Werror", "-I", tmp,
+                            str(TESTS / "fair_lock_driver.cpp"), "-o", str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+
     def test_bootdev_partuuid(self):
         self.run_case("bootdev_partuuid")
 

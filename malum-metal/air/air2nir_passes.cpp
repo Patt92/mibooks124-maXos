@@ -7,7 +7,7 @@
  * pipeline-creation time, so it is spelled out here with only the passes it
  * uses, plus the analyses those passes query. Equivalent pipeline string:
  *
- *   globalopt,always-inline,cgscc(inline),
+ *   globalopt,<inline_live_calls>,always-inline,cgscc(inline),
  *   function(sroa,early-cse,instcombine<no-verify-fixpoint>,dse,lower-switch,simplifycfg)
  *
  * dse: a store that nothing reads, e.g. of a texture into a struct whose other
@@ -56,6 +56,7 @@
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
 #include "llvm/Transforms/Scalar/SROA.h"
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
+#include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/LowerSwitch.h"
 
 using namespace llvm;
@@ -82,9 +83,52 @@ static void keep_inf_nan_semantics(Module &m) {
     }
 }
 
-extern "C" int mf_air_run_cleanup_passes(LLVMModuleRef mod) {
+/* Inlines what `entry` still calls, callers first, and simplifies it between the levels. QuartzCore's
+ * fixed_frag_* holds 70 helpers behind function constants: inlined callees first, the whole tree is copied and
+ * simplified only to be dropped, 0.9 s on a PC for five remaining instructions. Here a specialised branch is gone
+ * before its calls are expanded, and constant arguments prune the callee's body while it is copied. What is left
+ * after the last round (recursion) stays for the caller's inliner. */
+static void inline_live_calls(Module &m, Function &entry, FunctionAnalysisManager &fam) {
+    enum { kMaxDepth = 64 };
+    FunctionPassManager simplify;
+    simplify.addPass(SROAPass(SROAOptions::PreserveCFG));
+    simplify.addPass(EarlyCSEPass(/*UseMemorySSA=*/false));
+    simplify.addPass(SimplifyCFGPass());
+    for (unsigned depth = 0; depth < kMaxDepth; depth++) {
+        fam.invalidate(entry, simplify.run(entry, fam));
+        SmallVector<CallBase *, 32> calls;
+        for (Instruction &i : instructions(entry)) {
+            CallBase *call = dyn_cast<CallBase>(&i);
+            Function *callee = call ? call->getCalledFunction() : nullptr;
+            if (callee && callee != &entry && !callee->isDeclaration()) calls.push_back(call);
+        }
+        if (calls.empty()) break;
+        bool inlined = false;
+        for (CallBase *call : calls) {
+            InlineFunctionInfo info;
+            inlined |= InlineFunction(*call, info).isSuccess();
+        }
+        fam.invalidate(entry, PreservedAnalyses::none());
+        if (!inlined) break;
+    }
+    /* the helpers nobody calls any more, so that the passes below skip them */
+    for (bool erased = true; erased;) {
+        erased = false;
+        for (Function &f : make_early_inc_range(m)) {
+            if (&f == &entry || f.isDeclaration() || !f.hasLocalLinkage()) continue;
+            f.removeDeadConstantUsers();
+            if (!f.use_empty()) continue;
+            fam.clear(f, f.getName());
+            f.eraseFromParent();
+            erased = true;
+        }
+    }
+}
+
+extern "C" int mf_air_run_cleanup_passes(LLVMModuleRef mod, LLVMValueRef entry) {
     Module *m = unwrap(mod);
-    if (!m) return 0;
+    Function *f = entry ? dyn_cast<Function>(unwrap(entry)) : nullptr;
+    if (!m || !f) return 0;
     keep_inf_nan_semantics(*m);
 
     LoopAnalysisManager lam;
@@ -152,8 +196,13 @@ extern "C" int mf_air_run_cleanup_passes(LLVMModuleRef mod) {
     fpm.addPass(LowerSwitchPass());
     fpm.addPass(SimplifyCFGPass());
 
+    ModulePassManager constants;
+    constants.addPass(GlobalOptPass());
+    constants.run(*m, mam);
+    inline_live_calls(*m, *f, fam);
+    mam.invalidate(*m, PreservedAnalyses::none());
+
     ModulePassManager mpm;
-    mpm.addPass(GlobalOptPass());
     mpm.addPass(AlwaysInlinerPass());
     mpm.addPass(createModuleToPostOrderCGSCCPassAdaptor(InlinerPass()));
     mpm.addPass(createModuleToFunctionPassAdaptor(std::move(fpm)));

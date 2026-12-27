@@ -50,11 +50,13 @@ SOURCES = [(CPU/'CpuDevice.m', OBJC), (CPU/'cpu_bo.c', STRICT_C), (CPU/'GpuStubs
 # LLVM/Mesa/mfcpu build needs the macOS SDK); the build says which of the two the bundle has.
 ABSENT = (CPU/'mfcpu_absent.c', STRICT_C)
 DARWIN = ROOT/'build/mfcpu/darwin'
-# The Mali-G52 render path mfcpu calls (scripts/build-mali-darwin.py); its IOKit calls get stubs too.
-MALI = ROOT/'build/mali/darwin/libmfmali.a'
+# The Adreno render path mfcpu calls (malum-metal/plugin/adreno, built by build-mfcpu.py) and Turnip below it (scripts/build-turnip.py: what to
+# link, in turnip.link). Turnip brings the Mesa libraries mfcpu needs as well.
+ADRENO = DARWIN/'lib/libmfadreno.a'
+TURNIP = ROOT/'build/adreno/lib/turnip.link'
 SDK = ROOT/'build/MacOSX.sdk'
 # Load commands a bundle with mfcpu may have besides IMAGES': the C++ runtime of LLVM and Mesa.
-CXX_IMAGES = {'/usr/lib/libc++.1.dylib'}
+CXX_IMAGES = {'/usr/lib/libc++.1.dylib', '/usr/lib/libz.1.dylib'}
 # Every imported symbol must belong to exactly one of these system images. Anything else (Mesa,
 # LLVM, a V3D back end) fails the build instead of becoming a missing bind on the board.
 IMAGES = {
@@ -292,22 +294,29 @@ def symbols(flag, files):
 
 
 def imports(objects, archives=()):
-    """Symbols the objects (and libmfmali.a, whose IOKit calls no SDK library provides) import:
+    """Symbols the objects (and Turnip, whose IOKit calls no SDK library provides) import:
     undefined in one and defined in none (nor in the archives the bundle links), minus linker-provided ones."""
     defined = symbols('--defined-only', [*objects, *archives])
     iokit = IMAGES['IOKit'][1]
-    mali = set()
-    if any(a == MALI for a in archives):
-        mali = {n for n in symbols('--undefined-only', [MALI]) if re.fullmatch(iokit, n)}
-    return (symbols('--undefined-only', objects) | mali) - defined - {'___dso_handle'}
+    turnip = {n for n in symbols('--undefined-only', archives) if re.fullmatch(iokit, n)} if archives else set()
+    return (symbols('--undefined-only', objects) | turnip) - defined - {'___dso_handle'}
 
 
 def mfcpu_archives():
     """The Darwin CPU shader back end, or None when its build or the SDK is incomplete."""
-    archives = [DARWIN/'lib/libmfcpu.a', MALI, DARWIN/'lib/libmalum_nir.a',
+    archives = [DARWIN/'lib/libmfcpu.a', ADRENO, *(Path(a) for a in turnip_link() if a.endswith('.a') and not a.startswith('-')),
                 *sorted((DARWIN/'llvm/lib').glob('libLLVM*.a'))]
-    ready = len(archives) > 3 and all(a.is_file() for a in archives) and (SDK/'usr/lib/libSystem.tbd').is_file()
+    ready = len(archives) > 3 and TURNIP.is_file() and all(a.is_file() for a in archives) and (SDK/'usr/lib/libSystem.tbd').is_file()
     return archives if ready else None
+
+
+def turnip_link():
+    return TURNIP.read_text().split('\n')[:-1] if TURNIP.is_file() else []
+
+
+def turnip_whole():
+    """libvulkan_freedreno.a, which is linked as a whole (build-turnip.py says why)."""
+    return [Path(a.split(',', 2)[2]) for a in turnip_link() if a.startswith('-Wl,-force_load,')]
 
 
 def archive_members(data):
@@ -330,24 +339,23 @@ def archive_members(data):
         pos += 60 + size + (size & 1)
 
 
-# Members of the plug-in's own archives that run passes but take no part in turning AIR into a Mali program
-# (mfmali_pipe.c build_program: air2nir, its passes and options, mfmali_nir/desc/cache, Mesa, LLVM). Changing them
-# keeps the users' pipeline caches. tests/test_metal_bundle.py checks with the real archives that the
-# members kept never call into these, apart from logging, the clock and the knob switch (RUNTIME_ONLY_CALLS).
+# Members of the plug-in's own archives that run passes but take no part in turning AIR into a program for the Adreno (mfadreno_pipe.c: air2nir, its
+# passes and options, Mesa, LLVM). Changing them keeps the users' pipeline caches. tests/test_metal_bundle.py checks with the real archives that the
+# members kept never call into these, apart from RUNTIME_ONLY_CALLS.
 RUNTIME_ONLY = {
-    'libmfmali.a': {'mfmali_mfmali_pass.o', 'mfmali_mfmali_draw.o', 'mfmali_mfmali_dev.o', 'mfmali_mfmali_frag.o',
-                    'mfmali_mfmali_job.o', 'mfmali_mfmali_blend.o', 'mfmali_mfmali_knob.o'},
+    'libmfadreno.a': {'mfadreno_pass.o', 'mfadreno_mem.o'},
     'libmfcpu.a': {'mfcpu_pass.o', 'mfcpu_draw.o', 'mfcpu_raster.o', 'mfcpu_vertex.o', 'mfcpu_exec.o', 'mfcpu_texop.o',
-                   'mfcpu_mem.o', 'mfcpu_api.o', 'mfcpu_prog.o', 'mfcpu_pipeline.o'},
+                   'mfcpu_mem.o', 'mfcpu_cache.o', 'mfcpu_api.o', 'mfcpu_prog.o', 'mfcpu_pipeline.o', 'mfcpu_capture.o'},
 }
-RUNTIME_ONLY_CALLS = {'_mfcpu_log', '_mfcpu_now_us', '_mfmali_knob'}
+RUNTIME_ONLY_CALLS = {'_mfcpu_log', '_mfcpu_now_us', '_mfadreno_lock', '_mfadreno_unlock', '_mfcpu_cache_open', '_mfcpu_cache_file', '_mfcpu_cache_hash'}
 
 
-def compiler_id(archives):
-    """16 bytes that change with the code translating AIR for the Mali (mfmali_cache.c find_build_id)."""
+def compiler_id(archives, runtime_only=RUNTIME_ONLY):
+    """16 bytes that change with the code translating AIR for the GPU; without
+    runtime_only with any code of the archives, for CPU programs, which the interpreter has to match (mfcpu_cache.c)."""
     h = hashlib.sha256(b'malum compiler id 3\0')
     for archive in archives:
-        skip = RUNTIME_ONLY.get(Path(archive).name, set())
+        skip = runtime_only.get(Path(archive).name, set())
         members = [body for name, body in archive_members(Path(archive).read_bytes()) if name not in skip]
         h.update(struct.pack('<Q', len(members)))
         for member in members:
@@ -417,30 +425,17 @@ size_t strlen(const char *s);
             '-I', METAL/'compositor', '-I', ROOT/'malum-metal/air']
 
 
-def add_mali_cache(bundle, cache):
-    """Precompiled Bifrost programs (malum-metal/plugin/mali/mfmali_cache.h) into Contents/Resources/mali-cache.
-    Resources are not sealed into the signature either: the CDHashes do not change with the cache."""
-    files = sorted(f for f in cache.iterdir() if re.fullmatch(r'[0-9a-f]{64}\.bin', f.name))
-    require(files, f'{cache}: no shader cache files')
-    dest = bundle/'Contents/Resources/mali-cache'
-    dest.mkdir()
-    for f in files:
-        require(f.read_bytes()[:8] == b'MFMC0001', f'{f}: not a shader cache file')
-        (dest/f.name).write_bytes(f.read_bytes())
-    print(f'MALI_CACHE={len(files)} programs')
-
-
 def rebuild_archives():
-    """libmfcpu.a and libmfmali.a from the checked-out sources (about 30 s): an archive left from an older
+    """Turnip, libmfcpu.a and libmfadreno.a from the checked-out sources (about 30 s): an archive left from an older
     state would otherwise go into a bundle whose SOURCE.txt names the current one."""
     if not ((DARWIN/'llvm/lib').is_dir() and (SDK/'usr/lib/libSystem.tbd').is_file()):
         return
-    for script in (['build-mfcpu.py', '--target', 'darwin'], ['build-mali-darwin.py']):
+    for script in (['build-turnip.py'], ['build-mfcpu.py', '--target', 'darwin']):
         sp.run(['python3', ROOT/'scripts'/script[0], *script[1:], '--sdk', SDK], check=True, timeout=3600,
                stdout=sp.DEVNULL)
 
 
-def build(out, mali_cache=None):
+def build(out):
     if out.exists() or out.is_symlink():
         raise FileExistsError(out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -456,19 +451,22 @@ def build(out, mali_cache=None):
             sp.run(['clang', *FLAGS, *extra, *search, '-c', source, '-o', obj], check=True, timeout=600)
             objects.append(obj)
         if archives:
-            ident = work/'mfmali_compiler_id.c'
-            ident.write_text('const unsigned char mfmali_compiler_id[16] = {%s};\n'
-                             % ', '.join(str(b) for b in compiler_id(archives)))
-            sp.run(['clang', *FLAGS, *STRICT_C, '-c', ident, '-o', work/'mfmali_compiler_id.o'], check=True, timeout=60)
-            objects.append(work/'mfmali_compiler_id.o')
+            ident = work/'compiler_id.c'
+            ident.write_text(''.join('const unsigned char %s[16] = {%s};\n' % (name, ', '.join(map(str, value)))
+                                     for name, value in (('mfadreno_compiler_id', compiler_id([*archives, *turnip_whole()])),
+                                                         ('mfcpu_build_id', compiler_id(archives, {})))))
+            sp.run(['clang', *FLAGS, *STRICT_C, '-c', ident, '-o', work/'compiler_id.o'], check=True, timeout=60)
+            objects.append(work/'compiler_id.o')
         thin = work/NAME  # file name becomes the signature identifier
         link = ['ld64.lld', '-arch', 'arm64', '-platform_version', 'macos', '15.0', '15.0', '-bundle',
                 '-fixup_chains', '-adhoc_codesign', '-o', thin, *objects]
         if archives:
             # the plug-in's own imports still each map to one system image; libSystem and libc++
             # come from the SDK for what LLVM and Mesa need
-            link += [*stubs(work, objects, archives, skip={'System'}), *archives, '-dead_strip',
-                     '-syslibroot', SDK, '-lSystem', '-lc++']
+            whole = [a for w in turnip_whole() for a in ('-force_load', w)]
+            absent = [a for a in turnip_link() if a.endswith('.tbd')]
+            link += [*stubs(work, objects, [*archives, *turnip_whole()], skip={'System'}), *archives, *whole, '-dead_strip',
+                     '-syslibroot', SDK, '-lSystem', '-lc++', '-lz', *absent]
         else:
             link += stubs(work, objects)
         sp.run(link, check=True, timeout=600)
@@ -490,8 +488,6 @@ def build(out, mali_cache=None):
         (bundle/'Contents/Info.plist').write_text(INFO_PLIST)
         (bundle/notices.RESOURCE).parent.mkdir(parents=True)
         (bundle/notices.RESOURCE).write_bytes(notices.runtime_notices())
-        if mali_cache:
-            add_mali_cache(bundle, mali_cache)
         sp.run(['llvm-lipo', '-create', slices['arm64'][0], slices['arm64e'][0], '-output', exe],
                check=True, timeout=30)
         exe.chmod(0o755)
@@ -519,6 +515,5 @@ def build(out, mali_cache=None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--out', type=Path, required=True, help='new MalumMetal.bundle path')
-    parser.add_argument('--mali-cache', type=Path, help='directory of precompiled Mali programs (mfmali_cache.h)')
     args = parser.parse_args()
-    build(args.out.resolve(), args.mali_cache.resolve() if args.mali_cache else None)
+    build(args.out.resolve())

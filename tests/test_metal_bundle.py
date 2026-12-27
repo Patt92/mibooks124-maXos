@@ -47,7 +47,7 @@ def ar_archive(members, mtime, names=None):
 
 
 class TestCompilerId(unittest.TestCase):
-    """The pipeline cache (.prog, mfmali_cache.c) is keyed by the archives that translate AIR, not the bundle's
+    """A pipeline cache is keyed by the archives that translate AIR, not the bundle's
     LC_UUID: before, every new bundle threw the board's pipelines away and WindowServer drew on the CPU for
     minutes after the next login while it translated them again (2026-12-24)."""
 
@@ -76,8 +76,8 @@ class TestCompilerId(unittest.TestCase):
     def test_runtime_only_members_do_not_count(self):
         with tempfile.TemporaryDirectory() as tmp:
             def ident(pass_o, pipe_o):
-                path = Path(tmp)/'libmfmali.a'
-                path.write_bytes(ar_archive([pass_o, pipe_o], 1, ['mfmali_mfmali_pass.o', 'mfmali_mfmali_pipe.o']))
+                path = Path(tmp)/'libmfadreno.a'
+                path.write_bytes(ar_archive([pass_o, pipe_o], 1, ['mfadreno_pass.o', 'mfadreno_pipe.o']))
                 return bundle.compiler_id([path])
             base = ident(b'pass v1', b'pipe v1')
             self.assertEqual(base, ident(b'pass v2 with timing', b'pipe v1'))
@@ -88,7 +88,7 @@ class TestCompilerId(unittest.TestCase):
         could change a cached program without changing its key."""
         archives = {Path(a).name: Path(a) for a in (bundle.mfcpu_archives() or [])}
         if not shutil.which('llvm-nm') or not all(n in archives for n in bundle.RUNTIME_ONLY):
-            self.skipTest('Darwin libmfmali.a/libmfcpu.a not built')
+            self.skipTest('Darwin libmfadreno.a/libmfcpu.a not built')
         defined, undefined = {}, {}
         for name in bundle.RUNTIME_ONLY:
             out = subprocess.run(['llvm-nm', '-A', archives[name]], check=True, capture_output=True, text=True).stdout

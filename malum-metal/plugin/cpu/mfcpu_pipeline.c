@@ -1,5 +1,5 @@
 /* mfcpu_pipeline.c - render pipelines of the mfrp interface (mfcs.h): the CPU programs of both functions and,
- * with MFCPU_WITH_MALI, the GPU program (mali/mfmali.h).
+ * with MFCPU_WITH_GPU, the GPU program (mfgpu.h).
  *
  * A pipeline whose GPU program is in the user's program cache is drawable as soon as that is read. Its CPU
  * program (up to a second of AIR translation on a Cortex-A55) is then made only when a draw runs on the CPU
@@ -18,8 +18,8 @@
 #include <unistd.h>
 
 #include "compiler/shader_enums.h"
-#ifdef MFCPU_WITH_MALI
-#include "mfmali.h"
+#ifdef MFCPU_WITH_GPU
+#include "mfgpu.h"
 #endif
 
 static pthread_mutex_t translate_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -38,8 +38,8 @@ static bool varying_slot(unsigned loc) {
            loc != VARYING_SLOT_LAYER && loc != VARYING_SLOT_PRIMITIVE_ID;
 }
 
-#ifdef MFCPU_WITH_MALI
-/* Diagnostics: the function constants of the first 32 pipelines the Mali compiler refused, for
+#ifdef MFCPU_WITH_GPU
+/* Diagnostics: the function constants of the first 32 pipelines the GPU path refused, for
  * reproducing their compile on the host (malum-metal/plugin/mali/mali_pipe_survey.c). File:
  * "MFPIPE02", vs name[64], fs name[64], has_vs, has_fs (u32 each), the colour targets' pixel formats
  * (u32 each, MFRP_MAX_RTS: a fragment function that reads its target is compiled for that format), vs
@@ -67,18 +67,18 @@ static void dump_constants_to(const struct mfrp_pipeline *pl, const char *path) 
 static void dump_constants(const struct mfrp_pipeline *pl) {
     static uint32_t dumped;
     const uint32_t n = __atomic_fetch_add(&dumped, 1, __ATOMIC_RELAXED);
-    if (n >= 32) return; /* also the shader cache's input (mfmali_cache.h) */
+    if (n >= 32) return;
     char path[64];
-    snprintf(path, sizeof(path), "/private/tmp/mfmali-pipe-%u.bin", n);
+    snprintf(path, sizeof(path), "/private/tmp/mfgpu-pipe-%u.bin", n);
     dump_constants_to(pl, path);
 }
 
-/* Diagnostics (knob X, mfmali_dev.h): the AIR and constants of the pipelines a process builds (its first 64), as
+/* Diagnostics (knob X): the AIR and constants of the pipelines a process builds (its first 64), as
  * the host survey reads them: /private/tmp/mfair/<function>.bc and <vertex>-<fragment>.pipe. Functions an
  * application stitches at run time exist nowhere else. */
 static void dump_air(const struct mfrp_pipeline *pl, const struct mfrp_pipeline_desc *d) {
     static uint32_t dumped;
-    if (!mfmali_knob('X') || __atomic_fetch_add(&dumped, 1, __ATOMIC_RELAXED) >= 64) return;
+    if (!mfgpu_knob('X') || __atomic_fetch_add(&dumped, 1, __ATOMIC_RELAXED) >= 64) return;
     mkdir("/private/tmp/mfair", 0777);
     const char *names[2] = {d->vs_name, d->fs_name};
     const void *code[2] = {d->vs_bitcode, d->fs_bitcode};
@@ -99,53 +99,48 @@ static void dump_air(const struct mfrp_pipeline *pl, const struct mfrp_pipeline_
 }
 #endif
 
-#ifdef MFCPU_WITH_MALI
-/* GPU programs of WindowServer's (deferred) pipelines are compiled on one background thread: QuartzCore's
- * largest fixed_frag_lph_cpf specialisations take minutes in the Bifrost compiler on a Cortex-A55 (19 s and
- * 520 MB on the host), and translate() runs on the drawing thread. Until a program is there its draws stay on
- * the CPU (mfmali_draw.c reads pl->mali with acquire). Deferred pipelines live for the process and their
- * bitcode stays mapped, so the job needs no copies. The same thread translates for the CPU what a pipeline from
- * the program cache skipped (`cpu`, mfcpu_pipeline_want_cpu). */
-struct mali_job {
-    struct mali_job *next;
+#ifdef MFCPU_WITH_GPU
+/* One background thread makes the CPU programs that the pipelines with a GPU program skipped (mfcpu_pipeline_want_cpu). */
+struct gpu_job {
+    struct gpu_job *next;
     struct mfrp_pipeline *pl;
     bool cpu;
 };
-static pthread_mutex_t mali_jobs_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t mali_jobs_cond = PTHREAD_COND_INITIALIZER;
-static struct mali_job *mali_jobs, **mali_jobs_tail = &mali_jobs;
-static bool mali_worker_running;
+static pthread_mutex_t gpu_jobs_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gpu_jobs_cond = PTHREAD_COND_INITIALIZER;
+static struct gpu_job *gpu_jobs, **gpu_jobs_tail = &gpu_jobs;
+static bool gpu_worker_running;
 
-/* The pipeline's GPU program from the user's program cache (mfmali_cache.h): milliseconds, because neither the
+/* The pipeline's GPU program from the user's program cache: milliseconds, because neither the
  * AIR is translated nor NIR compiled. A pipeline found there is ready at once; its CPU program is made only if
  * the CPU has to draw it or shade its vertices. */
-static bool load_mali(struct mfrp_pipeline *pl, const struct mfrp_pipeline_desc *d) {
+static bool load_gpu(struct mfrp_pipeline *pl, const struct mfrp_pipeline_desc *d) {
     struct mf_air_constants *vfc = calloc(1, sizeof(*vfc)), *ffc = calloc(1, sizeof(*ffc));
     const uint64_t t0 = mfcpu_now_us();
-    struct mfmali_program *p = NULL;
+    struct mfgpu_program *p = NULL;
     if (vfc && ffc) {
         if (pl->has_vs_constants) to_air_constants(&pl->vs_constants, vfc);
         if (pl->has_fs_constants) to_air_constants(&pl->fs_constants, ffc);
-        p = mfmali_program_cached(d, pl->has_vs_constants ? vfc : NULL, pl->has_fs_constants ? ffc : NULL);
+        p = mfgpu_program_cached(d, pl->has_vs_constants ? vfc : NULL, pl->has_fs_constants ? ffc : NULL);
     }
     free(vfc);
     free(ffc);
     if (!p) return false;
     dump_air(pl, d);
-    __atomic_store_n(&pl->mali, p, __ATOMIC_RELEASE);
+    __atomic_store_n(&pl->gpu, p, __ATOMIC_RELEASE);
     mfcpu_log("GPU: pipeline %s from the program cache (%llu us)", pl->name, (unsigned long long)(mfcpu_now_us() - t0));
     return true;
 }
 
-static void build_mali(struct mfrp_pipeline *pl, const struct mfrp_pipeline_desc *d, bool background) {
+static void build_gpu(struct mfrp_pipeline *pl, const struct mfrp_pipeline_desc *d, bool background) {
     struct mf_air_constants *vfc = calloc(1, sizeof(*vfc)), *ffc = calloc(1, sizeof(*ffc));
-    char err[sizeof(pl->mali_err)] = "";
+    char err[sizeof(pl->gpu_err)] = "";
     const uint64_t t0 = mfcpu_now_us();
-    struct mfmali_program *p = NULL;
+    struct mfgpu_program *p = NULL;
     if (vfc && ffc) {
         if (pl->has_vs_constants) to_air_constants(&pl->vs_constants, vfc);
         if (pl->has_fs_constants) to_air_constants(&pl->fs_constants, ffc);
-        p = mfmali_program_build(d, pl->has_vs_constants ? vfc : NULL, pl->has_fs_constants ? ffc : NULL, err,
+        p = mfgpu_program_build(d, pl->has_vs_constants ? vfc : NULL, pl->has_fs_constants ? ffc : NULL, err,
                                  sizeof(err));
     } else {
         snprintf(err, sizeof(err), "GPU: out of memory");
@@ -154,36 +149,36 @@ static void build_mali(struct mfrp_pipeline *pl, const struct mfrp_pipeline_desc
     free(ffc);
     dump_air(pl, d);
     if (!p) {
-        memcpy(pl->mali_err, err, sizeof(err));
+        memcpy(pl->gpu_err, err, sizeof(err));
         mfcpu_log("CPU: pipeline %s stays on the CPU: %s", pl->name, err);
         dump_constants(pl);
     } else {
-        __atomic_store_n(&pl->mali, p, __ATOMIC_RELEASE);
-        mfcpu_log("GPU: pipeline %s compiled for the Mali-G52%s (%llu us)", pl->name,
+        __atomic_store_n(&pl->gpu, p, __ATOMIC_RELEASE);
+        mfcpu_log("GPU: pipeline %s compiled for the GPU%s (%llu us)", pl->name,
                   background ? " in the background" : "", (unsigned long long)(mfcpu_now_us() - t0));
     }
 }
 
-static void *mali_worker(void *arg) {
+static void *gpu_worker(void *arg) {
     (void)arg;
 #ifdef __APPLE__
-    pthread_setname_np("mfmali compile");
+    pthread_setname_np("GPU compile");
     pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0); /* below the drawing threads */
 #endif
     for (;;) {
-        pthread_mutex_lock(&mali_jobs_lock);
-        while (!mali_jobs)
-            pthread_cond_wait(&mali_jobs_cond, &mali_jobs_lock);
-        struct mali_job *job = mali_jobs;
-        mali_jobs = job->next;
-        if (!mali_jobs) mali_jobs_tail = &mali_jobs;
-        pthread_mutex_unlock(&mali_jobs_lock);
+        pthread_mutex_lock(&gpu_jobs_lock);
+        while (!gpu_jobs)
+            pthread_cond_wait(&gpu_jobs_cond, &gpu_jobs_lock);
+        struct gpu_job *job = gpu_jobs;
+        gpu_jobs = job->next;
+        if (!gpu_jobs) gpu_jobs_tail = &gpu_jobs;
+        pthread_mutex_unlock(&gpu_jobs_lock);
         if (job->cpu) {
             char err[160];
             mfcpu_pipeline_cpu(job->pl, err, sizeof(err));
             mfrp_pipeline_destroy(job->pl); /* the job's reference */
         } else {
-            build_mali(job->pl, &job->pl->d, true);
+            build_gpu(job->pl, &job->pl->d, true);
         }
         free(job);
     }
@@ -193,31 +188,31 @@ static void *mali_worker(void *arg) {
 /* Queue pl's GPU program or CPU translation; false when no job or thread could be made (the caller compiles a
  * GPU program then). */
 static bool queue_job(struct mfrp_pipeline *pl, bool cpu) {
-    struct mali_job *job = calloc(1, sizeof(*job));
+    struct gpu_job *job = calloc(1, sizeof(*job));
     if (!job) return false;
     job->pl = pl;
     job->cpu = cpu;
     if (!cpu)
-        snprintf(pl->mali_err, sizeof(pl->mali_err), "GPU: %s is still being compiled for the Mali-G52", pl->name);
-    pthread_mutex_lock(&mali_jobs_lock);
-    if (!mali_worker_running) {
+        snprintf(pl->gpu_err, sizeof(pl->gpu_err), "GPU: %s is still being compiled for the GPU", pl->name);
+    pthread_mutex_lock(&gpu_jobs_lock);
+    if (!gpu_worker_running) {
         pthread_t t;
         pthread_attr_t attr;
         pthread_attr_init(&attr);
         pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
         pthread_attr_setstacksize(&attr, 8u << 20); /* the compiler recurses deeply on large shaders */
-        mali_worker_running = pthread_create(&t, &attr, mali_worker, NULL) == 0;
+        gpu_worker_running = pthread_create(&t, &attr, gpu_worker, NULL) == 0;
         pthread_attr_destroy(&attr);
-        if (!mali_worker_running) {
-            pthread_mutex_unlock(&mali_jobs_lock);
+        if (!gpu_worker_running) {
+            pthread_mutex_unlock(&gpu_jobs_lock);
             free(job);
             return false;
         }
     }
-    *mali_jobs_tail = job;
-    mali_jobs_tail = &job->next;
-    pthread_cond_signal(&mali_jobs_cond);
-    pthread_mutex_unlock(&mali_jobs_lock);
+    *gpu_jobs_tail = job;
+    gpu_jobs_tail = &job->next;
+    pthread_cond_signal(&gpu_jobs_cond);
+    pthread_mutex_unlock(&gpu_jobs_lock);
     return true;
 }
 #endif
@@ -292,7 +287,7 @@ bool mfcpu_pipeline_has_cpu(const struct mfrp_pipeline *pl) {
 }
 
 void mfcpu_pipeline_want_cpu(struct mfrp_pipeline *pl) {
-#ifdef MFCPU_WITH_MALI
+#ifdef MFCPU_WITH_GPU
     if (__atomic_load_n(&pl->cpu_state, __ATOMIC_ACQUIRE) || __atomic_exchange_n(&pl->cpu_wanted, true, __ATOMIC_RELAXED))
         return;
     mfcpu_pipeline_retain(pl);
@@ -302,7 +297,7 @@ void mfcpu_pipeline_want_cpu(struct mfrp_pipeline *pl) {
 #endif
 }
 
-#ifdef MFCPU_WITH_MALI
+#ifdef MFCPU_WITH_GPU
 static bool has_linked(const struct mfrp_pipeline_desc *d) {
     return d->vs_linked_count || d->fs_linked_count;
 }
@@ -326,21 +321,20 @@ static bool own_functions(struct mfrp_pipeline *pl, const struct mfrp_pipeline_d
 }
 #endif
 
-/* Make the pipeline drawable: its GPU program from the cache alone, or the CPU program and the GPU's. */
+/* Make the pipeline drawable. */
 static void translate(struct mfrp_pipeline *pl, const struct mfrp_pipeline_desc *d) {
-#ifdef MFCPU_WITH_MALI
-    const bool gpu = mfmali_dev_ready();
-    if (gpu && d->fs_bitcode && !has_linked(d) && load_mali(pl, d) && (pl->cached || own_functions(pl, d))) {
-        __atomic_store_n(&pl->state, 1, __ATOMIC_RELEASE);
-        return;
+#ifdef MFCPU_WITH_GPU
+    /* The GPU's program is made here, on the drawing thread (a few ms to some tens); the CPU's, which takes as long, only when a pass has to run there.
+     * Linked functions live only for this call, so with those both are made now. */
+    if (d->fs_bitcode && mfgpu_dev_ready()) {
+        if (!load_gpu(pl, d)) build_gpu(pl, d, false);
+        if (pl->gpu && !has_linked(d) && (pl->cached || own_functions(pl, d))) {
+            __atomic_store_n(&pl->state, 1, __ATOMIC_RELEASE);
+            return;
+        }
     }
 #endif
     translate_cpu(pl, d);
-#ifdef MFCPU_WITH_MALI
-    /* deferred pipelines (WindowServer) in the background; others, with linked functions that only live for
-     * this call, here */
-    if (pl->vs && gpu && !pl->mali && !(pl->cached && !has_linked(d) && queue_job(pl, false))) build_mali(pl, d, false);
-#endif
     __atomic_store_n(&pl->state, pl->cpu_state, __ATOMIC_RELEASE);
 }
 
@@ -430,8 +424,8 @@ void mfrp_pipeline_destroy(struct mfrp_pipeline *p) {
     if (!p || p->cached || __atomic_sub_fetch(&p->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
     mfcpu_prog_free(p->vs);
     mfcpu_prog_free(p->fs);
-#ifdef MFCPU_WITH_MALI
-    mfmali_program_free(p->mali);
+#ifdef MFCPU_WITH_GPU
+    mfgpu_program_free(p->gpu);
 #endif
     pthread_mutex_destroy(&p->cpu_lock);
     free(p->own);

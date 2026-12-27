@@ -1,0 +1,359 @@
+/* Audio processor (ADSP) of the SC8180X. The boot chain has started it already, like the modem; this attaches to its GLINK link.
+ * /dev/malum-adsp (root only, one program at a time) passes the messages of its channels on, so the audio protocol can run as a program.
+ * EXPERIMENTAL, until the audio driver exists: the program also reaches the registers of the audio blocks and memory they share (kPrepare to kPoke).
+ * It is trusted like the kernel: a register of a block without power stops the machine.
+ * Addresses: the device's live.dts. Boot-arg: malum_adsp=0 leaves the processor alone. */
+
+#include "adsp_sc8180x.hpp"
+#include "char_device.hpp"
+#include "qcom/glink.hpp"
+#include "qcom/port.hpp"
+#include "qcom/rpmh.hpp"
+#include "qcom/smem.hpp"
+#include "qcom/smp2p.hpp"
+#include "smem_sc8180x.hpp"
+#include "usb_sc8180x.hpp"
+#include "vma2_kpi.hpp"
+
+namespace {
+using namespace ravyn;
+using namespace ravyn::qcom;
+using namespace ravyn::sc8180x_smem;
+using namespace ravyn::sc8180x_adsp; /* record kinds */
+
+constexpr uint16_t kAdsp = 2u, kStatesIn = 443u, kStatesOut = 429u;
+constexpr uint32_t kGlinkBell = 1u << 8, kStateBell = 1u << 10;
+constexpr int kEio = 5, kEbusy = 16, kEinval = 22, kEagain = 35, kEnomem = 12, kEnotconn = 57;
+
+/* Records: kind, channel (little-endian words), then the payload. kName, kReady, kClosed: only read; what happened to a channel, also sent for
+ * the past when a program opens the device. kAccept: only written; opens a channel the processor offers. kMessage: both ways.
+ * kPrepare: lets the streams of the audio blocks through the address translation, makes the shared memory and switches clock and supply of codec and
+ * amplifiers on; the answer has the memory's address (64 bits), its size and the step that failed (0: none).
+ * kPeek: block in place of the channel; offset, count; the answer has offset and words. kPoke: offset and value, repeated. */
+constexpr uint32_t kPrepare = 6u, kPeek = 7u, kPoke = 8u;
+constexpr uint32_t kSharedBytes = 512u * 1024u, kStreams[] = {0x1b46u, 0x1b21u}; /* SLIMbus with its DMA engine; the ADSP's memory for sound */
+constexpr uint64_t kRequestsPa = 0x18220000ULL, kNamesPa = 0x85f20000ULL;
+constexpr uint32_t kNamesSize = 0x20000u, kTcsOffset = 0xd00u, kDrv = 2u, kTcs = 1u; /* slot 0 is Wi-Fi's */
+
+struct Block {
+    uint64_t pa;
+    uint32_t size;
+    bool writable;
+};
+enum : uint32_t { kSlimbus, kDma, kTranslation, kReset, kInterrupt, kPmic, kPmicReader, kShared, kBlocks = kShared }; /* kPmicReader takes read commands only */
+constexpr Block kBlock[kBlocks] = {{0x171c0000u, 0x2c000u, true}, {0x17184000u, 0x2a000u, true}, {sc8180x_usb::kSmmuPa, 0x1000u, false},
+                                   {0x0318f000u, 0x1000u, true}, {0x03d7b000u, 0x1000u, true}, {0x0c440000u, 0x1100u, false},
+                                   {0x0e600000u, 0x100000u, true}};
+
+struct Adsp {
+    IOLock *lock;
+    bool open; /* a program has the device */
+    volatile bool connected;
+    port::Queue<128u, kHeader + kMost> to_program;
+    port::Queue<16u, kHeader + kMost> to_adsp;
+    uint32_t lost, unsent;
+
+    MmioRegion smem, ipc;
+    Mutex mutex;
+    Smem<MmioRegion, Mutex> items;
+    Smp2p<MmioRegion> states;
+    using Link = Glink<MmioRegion, Adsp>;
+    Link link;
+    bool offered[Link::kChannels], usable[Link::kChannels];
+
+    MmioRegion block[kBlocks];
+    platform::UncachedDmaRegion shared;
+
+    /* 0: done; otherwise the step that failed. */
+    uint32_t prepare() noexcept {
+        for (uint32_t i = 0; i < kBlocks; ++i)
+            if (!block[i].valid() && !block[i].map(kBlock[i].pa, kBlock[i].size)) return 1u;
+        if (!shared.valid() && !shared.alloc_low(kSharedBytes)) return 2u;
+        const auto delay = [](unsigned us) { udelay(us); };
+        for (const uint32_t stream : kStreams) {
+            const auto s = sc8180x_usb::ensure_bypass(block[kTranslation], stream, delay);
+            klog("[ADSP] stream 0x%x: SMR=0x%08x S2CR=0x%08x -> %s\n", stream, s.smr, s.s2cr, sc8180x_usb::stream_name(s.result));
+            if (!s.ok()) return 3u;
+        }
+        MmioRegion registers, names;
+        rpmh::Requests<MmioRegion> requests;
+        if (!registers.map(kRequestsPa, 0x10000u) || !names.map(kNamesPa, kNamesSize) || !requests.open(registers, kTcsOffset, kDrv, kTcs)) return 4u;
+        /* The codec's reference clock; the amplifiers' 1.8 V and what feeds it. Without the latter they live on the current of their signal
+         * lines: they show up on the bus and lose bits (2026-12-27). */
+        constexpr struct {
+            const char *name;
+            uint32_t millivolt;
+        } kSupplies[] = {{"lnbclka2", 0u}, {"smpe5", 2040u}, {"ldoe14", 1800u}};
+        for (const auto &s : kSupplies) {
+            const uint32_t address = rpmh::find(names, kNamesSize, s.name);
+            const auto r = rpmh::is_supply(address) ? requests.switch_on(address, s.millivolt, delay) : decltype(requests)::Result::Stuck;
+            klog("[ADSP] %s at 0x%x: result %u\n", s.name, address, static_cast<uint32_t>(r));
+            if (r != decltype(r)::Done) return 5u;
+        }
+        return 0u;
+    }
+    bool reachable(uint32_t b, uint32_t offset, uint32_t bytes) const noexcept {
+        const uint32_t size = b < kBlocks ? kBlock[b].size : b == kShared ? kSharedBytes : 0u;
+        return shared.valid() && !(offset & 3u) && offset < size && bytes <= size - offset;
+    }
+    /* A command for the registers, answered at once. */
+    int inspect(uint32_t kind, uint32_t b, const uint8_t *body, uint32_t size) noexcept {
+        uint8_t out[kMost];
+        if (kind == kPrepare) {
+            const uint32_t failed = prepare();
+            const uint32_t words[4] = {static_cast<uint32_t>(shared.phys), static_cast<uint32_t>(shared.phys >> 32), kSharedBytes, failed};
+            hand_out(kPrepare, 0u, words, sizeof(words));
+            return 0;
+        }
+        auto *memory = shared.as<volatile uint32_t>();
+        if (kind == kPeek) {
+            const uint32_t offset = size == 8u ? get32(body) : ~0u, count = size == 8u ? get32(body + 4) : 0u;
+            if (count == 0u || count > kMost / 4u - 1u || !reachable(b, offset, count * 4u)) return kEinval;
+            put32(out, offset);
+            for (uint32_t i = 0; i < count; ++i)
+                put32(out + 4u + i * 4u, b == kShared ? memory[offset / 4u + i] : block[b].rd32(offset + i * 4u));
+            hand_out(kPeek, b, out, 4u + count * 4u);
+            return 0;
+        }
+        if (size == 0u || (size & 7u) || (b < kBlocks && !kBlock[b].writable)) return kEinval;
+        for (uint32_t i = 0; i < size; i += 8u)
+            if (!reachable(b, get32(body + i), 4u)) return kEinval;
+        for (uint32_t i = 0; i < size; i += 8u) {
+            const uint32_t offset = get32(body + i), value = get32(body + i + 4u);
+            if (b == kShared) memory[offset / 4u] = value;
+            else block[b].wr32(offset, value);
+        }
+        platform::dsb_sy();
+        return 0;
+    }
+
+    void bell() noexcept { ipc.wr32(kIpc, kGlinkBell); }
+    void idle() noexcept { kpi_IOSleep(1u); }
+    void hand_out(uint32_t kind, uint32_t channel, const void *bytes, uint32_t size) noexcept { /* with the lock held */
+        if (!open) return;
+        uint8_t *at = to_program.back();
+        if (!at || size > kMost) {
+            ++lost;
+            return;
+        }
+        put32(at, kind);
+        put32(at + 4, channel);
+        if (size) mem_copy(at + kHeader, bytes, size);
+        to_program.push(kHeader + size);
+        kpi_IOLockWakeup(lock, this, false);
+    }
+    void hand_out_name(uint32_t c) noexcept {
+        uint32_t n = 0;
+        while (link.name(c)[n])
+            ++n;
+        hand_out(kName, c, link.name(c), n);
+    }
+    void tell(uint32_t kind, uint32_t c, const void *bytes, uint32_t size) noexcept {
+        kpi_IOLockLock(lock);
+        if (kind == kName) offered[c] = true;
+        if (kind == kReady) usable[c] = true;
+        if (kind == kClosed) offered[c] = usable[c] = false;
+        if (kind == kName) hand_out_name(c);
+        else hand_out(kind, c, bytes, size);
+        kpi_IOLockUnlock(lock);
+    }
+    void opened(uint32_t c, const char *name) noexcept {
+        klog("[ADSP] channel %u: %s\n", c, name);
+        tell(kName, c, nullptr, 0u);
+    }
+    void ready(uint32_t c) noexcept { tell(kReady, c, nullptr, 0u); }
+    void closed(uint32_t c) noexcept {
+        klog("[ADSP] channel %u closed\n", c);
+        tell(kClosed, c, nullptr, 0u);
+    }
+    void data(uint32_t c, const uint8_t *bytes, uint32_t size) noexcept { tell(kMessage, c, bytes, size); }
+
+    static void put32(uint8_t *at, uint32_t v) noexcept {
+        for (uint32_t i = 0; i < 4u; ++i)
+            at[i] = static_cast<uint8_t>(v >> (8u * i));
+    }
+    static uint32_t get32(const uint8_t *at) noexcept {
+        return at[0] | static_cast<uint32_t>(at[1]) << 8 | static_cast<uint32_t>(at[2]) << 16 | static_cast<uint32_t>(at[3]) << 24;
+    }
+    void from_program() noexcept {
+        for (;;) {
+            uint32_t size = 0u;
+            kpi_IOLockLock(lock);
+            const uint8_t *record = to_adsp.front(size);
+            kpi_IOLockUnlock(lock);
+            if (!record) return; /* device_open may clear the queue meanwhile; the bytes stay in place */
+            const uint32_t kind = get32(record), c = get32(record + 4);
+            auto sent = Link::Send::Sent;
+            if (kind == kAccept) link.accept(c);
+            else sent = link.send(c, record + kHeader, size - kHeader);
+            if (sent == Link::Send::NoIntent) return; /* again on the next round */
+            kpi_IOLockLock(lock);
+            if (sent == Link::Send::Failed) ++unsent;
+            uint32_t now = 0u;
+            if (to_adsp.front(now) == record) to_adsp.pop();
+            kpi_IOLockWakeup(lock, this, false);
+            kpi_IOLockUnlock(lock);
+        }
+    }
+
+    bool attach() noexcept {
+        if (!smem.map(kSmemPa, kSmemSize) || !ipc.map(kIpcPa, 0x1000u) || !mutex.reg.map(kMutexPa, 0x1000u) ||
+            !items.open(smem, kSmemSize, mutex, kAdsp)) {
+            klog("[ADSP] no shared memory with it\n");
+            return false;
+        }
+        static const char *const kWords[] = {"master-kernel"};
+        if (states.start(smem, items.get_or_alloc(kStatesOut, Smp2p<MmioRegion>::kSize), 0u, kAdsp, kWords)) ipc.wr32(kIpc, kStateBell);
+        SmemItem rx{};
+        const SmemItem d = items.get_or_alloc(kGlinkDescriptor, 32u), tx = items.get_or_alloc(kGlinkTxFifo, kGlinkTxFifoSize);
+        for (uint32_t i = 0; i < 100u && !(rx = items.get(kGlinkRxFifo)).size; ++i) {
+            if (i == 0u) bell();
+            kpi_IOSleep(100u);
+        }
+        if (d.size != 32u || tx.size < 1024u || (tx.size & 7u) || rx.size < 1024u || (rx.size & 7u)) {
+            klog("[ADSP] not running: descriptor %u, rings %u and %u bytes\n", d.size, tx.size, rx.size);
+            return false;
+        }
+        klog("[ADSP] rings %u and %u bytes, positions %u %u %u %u\n", tx.size, rx.size, smem.rd32(d.offset), smem.rd32(d.offset + 4u),
+             smem.rd32(d.offset + 8u), smem.rd32(d.offset + 12u));
+        link.start(smem, *this, d.offset, tx.offset, tx.size, rx.offset, rx.size);
+        return true;
+    }
+    void run() noexcept {
+        if (!attach()) return;
+        connected = true;
+        for (uint32_t rounds = 0u; link.poll(); ++rounds) {
+            from_program();
+            if (rounds % 16u == 0u && states.step(items.get(kStatesIn))) ipc.wr32(kIpc, kStateBell);
+            kpi_IOSleep(2u);
+        }
+        connected = false;
+        klog("[ADSP] link damaged, stopped\n");
+    }
+};
+Adsp *s_adsp = nullptr;
+
+void adsp_thread(void *) {
+    s_adsp->run();
+    kpi_IOExitThread();
+}
+
+int device_open(int, int, int, void *) { return sc8180x_adsp::claim() ? 0 : kEbusy; }
+int device_close(int, int, int, void *) {
+    sc8180x_adsp::unclaim();
+    return 0;
+}
+/* One record; EAGAIN after a second without one. */
+int device_read(int, uio *u, int) {
+    auto *copy = static_cast<uint8_t *>(kpi_IOMallocData(kRecord));
+    if (!copy) return kEnomem;
+    const int64_t room = kpi_uio_resid(u);
+    int error = room < static_cast<int64_t>(kRecord) ? kEinval : 0;
+    const uint32_t size = error ? 0u : sc8180x_adsp::take(copy, kRecord, 1000u);
+    if (error == 0) error = size ? kpi_uiomove(copy, static_cast<int>(size), u) : kEagain;
+    kpi_IOFreeData(copy, kRecord);
+    return error;
+}
+int device_write(int, uio *u, int) {
+    const int64_t left = kpi_uio_resid(u);
+    if (left < kHeader || left > kRecord) return kEinval;
+    const uint32_t size = static_cast<uint32_t>(left);
+    auto *copy = static_cast<uint8_t *>(kpi_IOMallocData(size));
+    if (!copy) return kEnomem;
+    int error = kpi_uiomove(copy, static_cast<int>(size), u);
+    if (error == 0) error = sc8180x_adsp::put(copy, size);
+    kpi_IOFreeData(copy, size);
+    return error;
+}
+} // namespace
+
+namespace ravyn::sc8180x_adsp {
+bool claim() noexcept {
+    if (!s_adsp) return false;
+    Adsp &a = *s_adsp;
+    kpi_IOLockLock(a.lock);
+    const bool busy = a.open;
+    if (!busy) {
+        a.open = true;
+        a.to_program.clear();
+        a.to_adsp.clear();
+        for (uint32_t c = 0; c < Adsp::Link::kChannels; ++c) {
+            if (a.offered[c]) a.hand_out_name(c);
+            if (a.usable[c]) a.hand_out(kReady, c, nullptr, 0u);
+        }
+    }
+    kpi_IOLockUnlock(a.lock);
+    return !busy;
+}
+void unclaim() noexcept {
+    kpi_IOLockLock(s_adsp->lock);
+    s_adsp->open = false;
+    kpi_IOLockUnlock(s_adsp->lock);
+}
+uint32_t take(uint8_t *record, uint32_t room, uint32_t milliseconds) noexcept {
+    Adsp &a = *s_adsp;
+    uint32_t size = 0u;
+    kpi_IOLockLock(a.lock);
+    const uint8_t *next = a.to_program.front(size);
+    if (!next && milliseconds) {
+        (void)kpi_IOLockSleepDeadline(a.lock, &a, kpi_mach_absolute_time() + milliseconds * 19200u, 2u); /* the timebase is 19.2 MHz */
+        next = a.to_program.front(size);
+    }
+    if (next && size <= room) mem_copy(record, next, size);
+    else size = 0u;
+    if (next) a.to_program.pop();
+    kpi_IOLockUnlock(a.lock);
+    return size;
+}
+int put(const uint8_t *record, uint32_t size) noexcept {
+    Adsp &a = *s_adsp;
+    if (size < kHeader || size > kRecord) return kEinval;
+    if (!a.connected) return kEnotconn;
+    const uint32_t kind = Adsp::get32(record), c = Adsp::get32(record + 4);
+    int error = 0;
+    kpi_IOLockLock(a.lock);
+    if (kind >= kPrepare && kind <= kPoke) {
+        error = a.inspect(kind, c, record + kHeader, size - kHeader);
+        kpi_IOLockUnlock(a.lock);
+        return error;
+    }
+    const bool good = c < Adsp::Link::kChannels &&
+                      ((kind == kAccept && a.offered[c] && size == kHeader) || (kind == kMessage && a.usable[c] && size > kHeader));
+    uint8_t *at = good ? a.to_adsp.back() : nullptr;
+    for (uint32_t i = 0; good && !at && i < 5u; ++i) {
+        if (kpi_IOLockSleepDeadline(a.lock, &a, kpi_mach_absolute_time() + 19200000u, 2u) == 2) break;
+        at = a.to_adsp.back();
+    }
+    if (at) {
+        mem_copy(at, record, size);
+        a.to_adsp.push(size);
+    } else error = good ? kEio : kEinval;
+    kpi_IOLockUnlock(a.lock);
+    return error;
+}
+uint32_t prepare(Blocks &b) noexcept {
+    Adsp &a = *s_adsp;
+    const uint32_t failed = a.prepare();
+    b = {&a.block[kSlimbus], &a.block[kDma], &a.block[kReset], a.shared.as<volatile uint32_t>(), static_cast<uint32_t>(a.shared.phys), kSharedBytes};
+    return failed;
+}
+
+bool start() noexcept {
+    int wanted = 1;
+    (void)kpi_PE_parse_boot_argn("malum_adsp", &wanted, sizeof(wanted));
+    if (wanted == 0) return false;
+    auto *a = static_cast<Adsp *>(kpi_IOMallocData(sizeof(Adsp)));
+    if (!a) return false;
+    mem_zero(a, sizeof(*a));
+    a->lock = kpi_IOLockAlloc();
+    if (!a->lock) return false;
+    s_adsp = a;
+    return kpi_IOCreateThread(adsp_thread, nullptr) != nullptr;
+}
+void publish() noexcept {
+    static CharSwitch sw{};
+    if (!s_adsp) return;
+    const bool made = publish_device(sw, {device_open, device_close, device_read, device_write}, "malum-adsp");
+    klog("[ADSP] /dev/malum-adsp %s\n", made ? "ready" : "failed");
+}
+} // namespace ravyn::sc8180x_adsp
