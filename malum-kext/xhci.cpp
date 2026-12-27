@@ -3,6 +3,7 @@
  * One command and one event ring per controller, polled from a worker thread; interrupt-IN endpoints for HID, two bulk
  * endpoints per storage device. Controller addresses, DMA addressing and vendor setup are per board (xhci_host.hpp). */
 
+#include "display/pointer_visibility.hpp"
 #include "xhci.hpp"
 #include "malum_platform.hpp"
 #include "quiesce_policy.hpp"
@@ -559,6 +560,7 @@ void deliver_mouse_locked(HidDeviceCtx &h, const touchpad::Mouse &mouse) noexcep
     mem_copy(h.mouse_buf.nc_va, report, sizeof(report));
     __asm__ volatile("dsb sy" ::: "memory");
     xhci_host::sync_for_cpu(h.mouse_buf.md, sizeof(report));
+    display::pointer_hidden(false);
     (void)kpi_IOHIDDevice_handleReport(h.iohid_obj, h.mouse_md, 0u, 0u);
 }
 
@@ -592,6 +594,7 @@ void dispatch_xfer_event_locked(XhciController &hc, const Trb &ev) noexcept {
                 } else if (h.iohid_obj && h.report_md) {
                     __asm__ volatile("dsb ld" ::: "memory");
                     xhci_host::sync_for_cpu(h.report_buf.md, h.ep_mps);
+                    if (h.proto == 2u) display::pointer_hidden(false);
                     (void)kpi_IOHIDDevice_handleReport(h.iohid_obj, h.report_md, 0u, 0u);
                 }
             } else {

@@ -31,8 +31,8 @@ struct CharCalls {
     int (*select)(int dev, int which, void *wait, void *process) = nullptr;
 };
 
-/* sw must stay for good. Only root may open the device. */
-inline bool publish_device(CharSwitch &sw, const CharCalls &calls, const char *name) noexcept {
+/* sw must stay for good. Only root, or the one user named, may open the device. */
+inline bool publish_device(CharSwitch &sw, const CharCalls &calls, const char *name, uint32_t user = 0u) noexcept {
     sw.open = calls.open;
     sw.close = calls.close;
     sw.read = calls.read;
@@ -41,7 +41,7 @@ inline bool publish_device(CharSwitch &sw, const CharCalls &calls, const char *n
     sw.ioctl = calls.ioctl ? calls.ioctl : [](int, unsigned long, void *, int, void *) { return kpi_enodev(); };
     sw.select = calls.select ? calls.select : [](int, int, void *, void *) { return kpi_enodev(); };
     const int major = kpi_cdevsw_add(-1, &sw);
-    return major >= 0 && kpi_devfs_make_node(major << 24, 0, 0u, 0u, 0600, name) != nullptr;
+    return major >= 0 && kpi_devfs_make_node(major << 24, 0, user, 0u, 0600, name) != nullptr;
 }
 
 } // namespace ravyn

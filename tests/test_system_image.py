@@ -204,6 +204,8 @@ class TestBootArgs(unittest.TestCase):
         self.assertEqual(image.boot_args(cfg), f"{image.BOARD.BOOT_ARGS} mibooks_gui=1")
         cfg["graphics"]["display"] = False
         self.assertEqual(image.boot_args(cfg), image.BOARD.BOOT_ARGS)
+        cfg["touch"] = {"scroll_percent": 80, "momentum_percent": 0}
+        self.assertEqual(image.boot_args(cfg), f"{image.BOARD.BOOT_ARGS} malum_touch_scroll=80 malum_touch_momentum=0")
 
     def test_extracted_ipsw_data_is_reused_only_for_its_own_release(self) -> None:
         tmp = tempfile.TemporaryDirectory()

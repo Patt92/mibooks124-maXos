@@ -39,6 +39,8 @@ before expecting new defaults to appear in an image.
 | `graphics.display`, `graphics.metal` | Display adds `mibooks_gui=1` and requires Metal. With display off the panel stays on the text console. See bundle selection below. |
 | `skip_setup`, `account`, `hostname`, `language`, `timezone` | Configure first login and system defaults. With setup skipped, replace the template password `Test` before deployment. |
 | `ssh` | Optional. Set `enabled` to `false` for local use. The template enables root access with the public key in `downloads/authorized_keys`. |
+| `touch.scroll_percent` | How far content scrolls compared with the finger, 25 to 300. At 100 it stays under the finger. |
+| `touch.momentum_percent` | How long a swipe runs on after letting go, 0 (not at all) to 300. For a new value, build with `./system-image boot` and replace `MALUM.EFI` on the stick. |
 | `power.sleep`, `power.screensaver` | Both default to off. Wake from sleep is unreliable. |
 | `services.disabled`, `services.feature_flags_off` | Apply additional launchd overrides and feature flags to the new Data volume. Check the build output for labels absent from the selected release. See [base policy](docs/DAEMON-DIET.md). |
 | `size`, `out` | Size and path of the intermediate macOS image. The final filename adds `-stick.img` to the stem. |

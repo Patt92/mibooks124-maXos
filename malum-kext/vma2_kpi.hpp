@@ -580,6 +580,10 @@ ravyn::IOHIDEvent *kpi_IOHIDEvent_keyboardEvent(uint64_t timestamp, uint32_t usa
 ravyn::IOHIDEvent *kpi_IOHIDEvent_temperatureEvent(uint64_t timestamp, int32_t level_fixed16_16,
                                                    uint32_t options);
 int32_t kpi_IOHIDEvent_getIntegerValue(ravyn::IOHIDEvent *event, uint32_t field, uint32_t options);
+/* Values in 16.16. */
+ravyn::IOHIDEvent *kpi_IOHIDEvent_scrollEventWithFixed(uint64_t timestamp, int32_t x, int32_t y, int32_t z, uint32_t options);
+ravyn::IOHIDEvent *kpi_IOHIDEvent_axisEvent(uint32_t type, uint64_t timestamp, int32_t x, int32_t y, int32_t z, uint32_t options);
+void kpi_IOHIDEvent_setPhase(ravyn::IOHIDEvent *event, uint16_t phase);
 ravyn::IOWorkLoop *kpi_IOWorkLoop_workLoop(void);
 
 /* Serial (IORS232SerialStreamSync) & sysctl/proc helpers */

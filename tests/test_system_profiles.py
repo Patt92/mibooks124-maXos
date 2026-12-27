@@ -133,6 +133,7 @@ class ProfileTests(LocalTest):
         for changes in ({'size': '0g'}, {'size': '23g'}, {'out': '/dev/disk1'}, {'out': 'images/boot/a.img'},
                         {'ssh': {'enabled': False, 'root': True}},
                         {'graphics': {'metal': False}},
+                        {'touch': {'scroll_percent': 24}}, {'touch': {'momentum_percent': 301}},
                         {'account': {'full_name': ''}}):
             with self.subTest(changes=changes), self.assertRaises(config.ConfigError):
                 config.validate_settings(config.merge(config.defaults(), changes))

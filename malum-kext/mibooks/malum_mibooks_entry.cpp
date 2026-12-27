@@ -10,6 +10,7 @@
 #include "eth.hpp"
 #include "modem_sc8180x.hpp"
 #include "present_sc8180x.hpp"
+#include "touch_sc8180x.hpp"
 #include "usb_sc8180x.hpp"
 #include "usb_storage.hpp"
 #include "vma2_kpi.hpp"
@@ -211,6 +212,7 @@ extern "C" int malum_before_find_bsd_root(char *rootName, unsigned int rootNameS
             int choice = 1; /* malum_cores=0 leaves XNU to treat all cores as equal */
             (void)kpi_PE_parse_boot_argn("malum_cores", &choice, sizeof(choice));
             if (choice != 0) (void)kpi_IOCreateThread(core_thread, nullptr);
+            klog("[MIBOOKS] touchscreen thread%s\n", sc8180x_touch::start() ? "+" : "-");
             // The root disk is on USB here, so the controllers start before IOFindBSDRoot.
             klog("[MIBOOKS] usb%s\n", xhci::register_usb() ? "+" : "-");
             int gui = 0;
@@ -227,6 +229,7 @@ extern "C" int malum_before_find_bsd_root(char *rootName, unsigned int rootNameS
         sc8180x_adsp::publish();
         klog("[MIBOOKS] audio thread%s\n", sc8180x_audio::start() ? "+" : "-");
         klog("[MIBOOKS] /dev/malum-bt%s\n", sc8180x_bluetooth::publish() ? "+" : "-");
+        klog("[MIBOOKS] /dev/malum-touch%s\n", sc8180x_touch::publish() ? "+" : "-");
         klog("[MIBOOKS] /dev/malum-wlan%s\n", sc8180x_wlan::publish() ? "+" : "-");
         if (sc8180x_adreno::start()) klog("[MIBOOKS] GPU thread+\n");
         else if (sc8180x_gpu::publish()) klog("[MIBOOKS] /dev/malum-gpu+ (experimental)\n");

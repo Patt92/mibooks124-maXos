@@ -54,7 +54,8 @@ BOARD = boards.load("mibooks")
 
 def boot_args(cfg: dict) -> str:
     """XNU arguments for this image. Without graphics.display the text console keeps the panel."""
-    return " ".join([BOARD.BOOT_ARGS, *([BOARD.DISPLAY_ARG] if cfg["graphics"]["display"] else []),
+    touch = [f"malum_touch_{name}={cfg['touch'][f'{name}_percent']}" for name in ("scroll", "momentum") if cfg["touch"][f"{name}_percent"] != 100]
+    return " ".join([BOARD.BOOT_ARGS, *([BOARD.DISPLAY_ARG] if cfg["graphics"]["display"] else []), *touch,
                      *os.environ.get("MALUM_EXTRA_BOOT_ARGS", "").split()])  # for experiments, e.g. malum_gpu_port=1
 
 

@@ -140,6 +140,9 @@ def validate_settings(cfg: dict) -> None:
             raise ConfigError('Ohne vorab angelegtes Konto ist kein Benutzer-SSH möglich. SSH ausschalten.')
     if cfg['ssh']['root'] and not cfg['ssh']['enabled']:
         raise ConfigError('ssh.root benötigt ssh.enabled')
+    for key, low in (('scroll_percent', 25), ('momentum_percent', 0)):
+        if not low <= cfg['touch'][key] <= 300:
+            raise ConfigError(f'touch.{key}: {low} bis 300 (100: wie vorgesehen)')
     if cfg['graphics']['display'] and not cfg['graphics']['metal']:
         raise ConfigError('graphics.display benötigt graphics.metal')
     labels = cfg['services']['disabled']
@@ -253,6 +256,7 @@ def summary(cfg):
     print(f"Automatische Anmeldung: {mode(account['auto_login'])} · SSH: {mode(ssh['enabled'])}" +
           (f" ({'root' if ssh['root'] else account['name']}, {ssh['authorized_keys']})" if ssh['enabled'] else ''))
     print(f"Bildausgabe: {mode(gfx['display'])} · Metal: {mode(gfx['metal'])}")
+    print(f"Touchscreen: Scrollweg {cfg['touch']['scroll_percent']} % · Schwung {cfg['touch']['momentum_percent']} %")
     print(f"Ruhezustand: {mode(cfg['power']['sleep'])} · Bildschirmschoner: {mode(cfg['power']['screensaver'])}"
           f" · abgeschaltete Dienste: {len(cfg['services']['disabled'])}"
           f" (services.disabled im Profil) · abgeschaltete Feature-Flags: "

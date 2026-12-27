@@ -263,6 +263,9 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOHIDEvent_keyboardEvent", "__ZN10IOHIDEvent13keyboardEventEyjjbj"),
     ("kpi_IOHIDEvent_temperatureEvent", "__ZN10IOHIDEvent16temperatureEventEyij"),
     ("kpi_IOHIDEvent_getIntegerValue", "__ZN10IOHIDEvent15getIntegerValueEjj"),
+    ("kpi_IOHIDEvent_scrollEventWithFixed", "__ZN10IOHIDEvent20scrollEventWithFixedEyiiij"),
+    ("kpi_IOHIDEvent_axisEvent", "__ZN10IOHIDEvent10_axisEventEjyiiij"),
+    ("kpi_IOHIDEvent_setPhase", "__ZN10IOHIDEvent8setPhaseEt"),
     ("kpi_IOWorkLoop_workLoop", "__ZN10IOWorkLoop8workLoopEv"),
     # IOMobileFramebufferLegacy & IOAVFamily display driver
     ("kpi_IOMobileFramebufferLegacy_init", "__ZN25IOMobileFramebufferLegacy4initEP12OSDictionary"),

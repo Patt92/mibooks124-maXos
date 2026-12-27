@@ -25,6 +25,10 @@
     "display": true,
     "metal": true
   },
+  "touch": {
+    "scroll_percent": 100,
+    "momentum_percent": 100
+  },
   "power": {
     "sleep": false,
     "screensaver": false

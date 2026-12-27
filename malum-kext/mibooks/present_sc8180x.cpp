@@ -7,6 +7,7 @@
 
 #include "malum_platform.hpp"
 #include "gpu_driver_sc8180x.hpp"
+#include "display/pointer_visibility.hpp"
 #include "pointer_sc8180x.hpp"
 #include "present_sc8180x.hpp"
 #include "display/metal_device.hpp"
@@ -240,7 +241,9 @@ bool restore_console() noexcept {
     return console_visible(true);
 }
 
-IOReturn submit(task_t task, const Request &r) noexcept {
+IOReturn submit(task_t task, const Request &wanted) noexcept {
+    Request r = wanted;
+    if (r.cursor_changed && display::pointer_hidden()) r.pointer = {}; /* a finger is on the screen */
     if (!task || task != kpi_current_task() || !root || !composer || !panel) return kIOReturnNotPrivileged;
     const uint64_t start = now_usec();
     Source base, mouse;
