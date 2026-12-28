@@ -97,7 +97,7 @@ struct Audio {
     struct {
         IOAudioControl *selector; /* shows macOS where the sound goes */
         uint64_t next;
-        bool wanted, taken, moving, headphones;
+        bool wanted, taken, moving, headphones, wish; /* wish: where the sound shall go, by the contact or the user */
     } jack;
 
     adsp::Blocks blocks;
@@ -433,10 +433,14 @@ struct Audio {
             using Jack = decltype(codec)::Jack;
             const Jack now = codec.jack();
             if (now != Jack::same) {
+                /* What it says right after the start does not count: on 2026-12-28 the contact stuck at "taken" with nothing in the jack, under
+                 * GooglebookOS too, and the speakers must not stay silent for that. */
                 jack.taken = now == Jack::taken;
-                klog("[AUDIO] headphone jack %s\n", jack.taken ? "taken" : "empty");
-            } else if (jack.taken != jack.headphones) { /* the contact has been quiet for one look */
-                jack.headphones = jack.taken;
+                const bool counts = at > 3u * kRate;
+                if (counts) __atomic_store_n(&jack.wish, jack.taken, __ATOMIC_RELAXED);
+                klog("[AUDIO] headphone jack %s%s\n", jack.taken ? "taken" : "empty", counts ? "" : " at the start");
+            } else if (const bool wish = __atomic_load_n(&jack.wish, __ATOMIC_RELAXED); wish != jack.headphones) { /* the contact has been quiet for one look */
+                jack.headphones = wish;
                 (void)(jack.headphones ? codec.to_headphones(false) : codec.to_speakers(false));
                 jack.moving = true;
             }
@@ -666,9 +670,11 @@ int change_in_mute(OSObject *o, IOAudioControl *c, int32_t, int32_t now) noexcep
     s_audio->mic.muted = now != 0;
     return change_in_level(o, c, 0, s_audio->mic.level);
 }
-/* The jack decides, not the user: only its choice is accepted. */
+/* The output chosen in macOS. The thread moves the sound; the contact's next report may move it again. */
 int change_route(OSObject *, IOAudioControl *, int32_t, int32_t now) noexcept {
-    return now == (s_audio->jack.headphones ? kHeadphones : kSpeakers) ? 0 : static_cast<int>(kIOReturnUnsupported);
+    if (now != kHeadphones && now != kSpeakers) return static_cast<int>(kIOReturnUnsupported);
+    __atomic_store_n(&s_audio->jack.wish, now == kHeadphones, __ATOMIC_RELAXED);
+    return 0;
 }
 void add_route(IOAudioEngine *e) noexcept {
     IOAudioControl *c = kpi_IOAudioSelectorControl_createOutputSelector(kSpeakers, 0u, "All", 2u);
@@ -826,8 +832,7 @@ bool start() noexcept {
     a->lock = kpi_IOLockAlloc();
     if (!a->lock) return false;
     a->level = kFirstLevel;
-    /* Off by default: after a change to the headphones both they and the speakers stayed silent (2026-12-27, cause open). */
-    int jack = 0;
+    int jack = 1;
     (void)kpi_PE_parse_boot_argn("malum_jack", &jack, sizeof(jack));
     a->jack.wanted = jack == 1;
     a->gain = kGain[kFirstLevel];

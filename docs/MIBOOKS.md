@@ -15,7 +15,7 @@ build is 27.3.1 (26C91). See [Build and flash](../INSTALL.md) for the complete i
 | Touchscreen | Tap, scrolling with a run-out, zoom, drag and right click ([gestures and helper](../malum-touch/README.md)). Clicks, zoom and scrolling confirmed by hand on 2026-12-28. | macOS has no touch gestures of its own; the driver imitates a trackpad. The pen is ignored. The helper for small buttons is not part of the image build yet. |
 | Video | Decoded on the CPU. | [Plan for the hardware decoder](VIDEO-DECODER-PLAN.md). |
 | Bluetooth | Headphones pair and play, with volume ([malum-bluetooth](../malum-bluetooth/README.md)). Confirmed by ear on 2026-12-27. | Their microphone (hands-free mode) does not work; an app that asks for it silences them. |
-| Sound | macOS lists the built-in speakers and the microphones, each with volume and mute. Confirmed by ear on 2026-12-27. | The headphone jack is off (boot argument malum_jack=1, silent so far). See below. |
+| Sound | macOS lists the built-in speakers and the microphones, each with volume and mute. Headphones in the jack work. Confirmed by ear on 2026-12-27 and 28. | The jack's contact stuck at "taken" on 2026-12-28, under GooglebookOS too. A change it reports moves the sound; otherwise choose the output in macOS. After a start the speakers play. YouTube's sound stutters (2026-12-28, open). See below. |
 | Power | The driver reads temperature sensors and adjusts core clocks. | Leave sleep disabled. Reliable resume has not been demonstrated. |
 | Networking | Optional USB Ethernet and built-in Wi-Fi have carried IP traffic. | Wi-Fi needs extra files. Neither interface is required to boot or log in locally. |
 

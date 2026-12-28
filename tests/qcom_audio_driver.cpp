@@ -207,24 +207,26 @@ static void test_headphones() {
     prepare(m);
     Wcd934x<Slim, Sleep> codec;
     CHECK(codec.start(slim, 0xce, 0xcf));
-    /* What GooglebookOS shows with the sound off, and with sound on the headphones in the mode Class-H Hi-Fi (2026-12-27). */
+    /* What GooglebookOS shows with the sound off, and while sound was heard on the headphones, mode Class-H Hi-Fi Low
+     * Power (2026-12-28). The volumes are ours. */
     static const struct {
         uint16_t reg;
         uint8_t idle, on;
-    } kRecorded[] = {{0x609, 0, 0xf8},  {0x6c7, 0xaa, 0x0a}, {0x6d4, 0xe0, 0xe1}, {0x6d7, 0xe0, 0xe1}, {0x6d3, 0x80, 0x84}, {0x6d6, 0x80, 0x84}, {0x6dd, 0xa8, 0xad},
+    } kRecorded[] = {{0x609, 0, 0xf0},  {0x6c7, 0xaa, 0x0a}, {0x6d4, 0xe0, 0xe1}, {0x6d7, 0xe0, 0xe1}, {0x6d3, 0x80, 4}, {0x6d6, 0x80, 4}, {0x6dd, 0xad, 0xa8},
                      {0x71e, 0, 1},     {0xb55, 4, 0x24},    {0xb69, 4, 0x24},    {0xb56, 8, 0x4c},    {0xb6a, 8, 0x4c},    {0xb5d, 0xfd, 0xfd}, {0xb60, 0, 0x14},
                      {0xb74, 0, 0x14},  {0xb67, 0, 1},       {0xb7b, 0, 1},       {0xc01, 0, 1},       {0xc08, 1, 0},       {0xc09, 0, 0xc0},    {0xc0f, 7, 4},
-                     {0xd03, 0, 5},     {0xd05, 0, 6},       {0xd0f, 5, 0},       {0xd11, 6, 0},       {0xd8b, 0, 0x80},    {0xd90, 0, 0x80}};
+                     {0xd03, 0, 5},     {0xd05, 0, 6},       {0xd0f, 5, 5},       {0xd11, 6, 6},       {0xd8b, 0, 0x80},    {0xd90, 0, 0x80},
+                     {0xbd1, 0, 0xac},  {0xbe5, 0, 0xac},    {0xb59, 0, 0xf4},    {0xb6d, 0, 0xf4}};
     for (const auto &r : kRecorded)
         m.codec[r.reg] = r.idle;
     m.codec[0x608] = 1;
-    CHECK(codec.to_headphones(false) && (m.codec[0xb55] & 0x10) && (m.codec[0xb69] & 0x10)); /* silent until the output stage is ready */
-    CHECK(codec.to_headphones(true) && m.codec[0x608] == 0xcd);
+    CHECK(codec.to_headphones(false) && (m.codec[0xb55] & 0x10) && (m.codec[0xb69] & 0x10) && m.codec[0xb59] == 0xac && m.codec[0xd0f] == 5); /* silent until the output stage is ready */
+    CHECK(codec.to_headphones(true) && m.codec[0x608] == 0xc1);
     for (const auto &r : kRecorded)
         if (m.codec[r.reg] != r.on) std::printf("register %x is %x\n", r.reg, m.codec[r.reg]), ++failures;
-    CHECK(codec.to_speakers(false) && !(m.codec[0x609] & 0xc0) && (m.codec[0xb55] & 0x10) && m.codec[0xd0f] == 0);
+    CHECK(codec.to_speakers(false) && !(m.codec[0x609] & 0xc0) && (m.codec[0xb55] & 0x10) && m.codec[0xb6d] == 0xac && m.codec[0xbd1] == 0xac);
     CHECK(codec.to_speakers(true) && m.codec[0x608] == 1 && m.codec[0x609] == 0 && m.codec[0xb55] == 4 && m.codec[0xc01] == 0);
-    CHECK(m.codec[0xd03] == 0 && m.codec[0xd0f] == 5 && m.codec[0xd11] == 6 && m.codec[0x6d4] == 0xe0);
+    CHECK(m.codec[0xd03] == 0 && m.codec[0xd0f] == 5 && m.codec[0xd11] == 6 && m.codec[0x6d4] == 0xe0 && m.codec[0xbd1] == 0 && m.codec[0xbe5] == 0);
     /* The contact: each report counts once and turns the direction the codec looks for. */
     using Jack = decltype(codec)::Jack;
     codec.jack_start();
@@ -300,6 +302,9 @@ static void test_clock() {
     const uint32_t code[2] = {0x5286c009, 0x72a02dc9};
     for (const uint64_t at : kCode)
         p.put(cache + at - kCacheBase, code, 8);
+    const uint32_t cap[2] = {0x5289f009, 0x72a00249}; /* as in 26C91: 1200000 */
+    for (const uint64_t at : kLimits)
+        p.put(cache + at - kCacheBase, cap, 8);
     const double old = 24000000.0;
     p.put(cache + kConstant - kCacheBase, &old, 8);
     CHECK(find_cache(p) == cache);
@@ -309,13 +314,14 @@ static void test_clock() {
     CHECK(apply(p, cache).refused == 1 && apply(p, cache).replaced == 0 && bytes == odd);
     bytes = before;
     Outcome o = apply(p, cache);
-    CHECK(o.replaced == 12 && o.already == 0 && o.refused == 0);
+    CHECK(o.replaced == 14 && o.already == 0 && o.refused == 0);
     uint32_t w[2];
     double now;
     CHECK(p.read(cache + kCode[10] - kCacheBase, w, 8) && w[0] == 0x529f0009 && w[1] == 0x72a02489);
+    CHECK(p.read(cache + kLimits[1] - kCacheBase, w, 8) && w[0] == 0x5294c009 && w[1] == 0x72a001c9); /* 960000 */
     CHECK(p.read(cache + kConstant - kCacheBase, &now, 8) && now == 19200000.0);
     o = apply(p, cache);
-    CHECK(o.replaced == 0 && o.already == 12);
+    CHECK(o.replaced == 0 && o.already == 14);
     bytes[cache + 90] ^= 1;
     CHECK(find_cache(p) == 0);
 }
