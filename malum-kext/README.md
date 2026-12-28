@@ -27,6 +27,7 @@ Kernel drivers, freestanding C++20 (`-ffreestanding -nostdlib -Wall -Wextra -Wer
 
 | Argument | Default | Effect |
 |---|---|---|
+| `malum_backlight` | `1` | 0 leaves the backlight as the firmware set it (Mi Book S). |
 | `malum_battery` | `1` | 0 leaves macOS without the battery (Mi Book S). |
 | `malum_bootdev` | `1` | 0 turns off startup disk selection. |
 | `malum_buttons` | `1` | 0 leaves the volume buttons on the edge alone (Mi Book S). |

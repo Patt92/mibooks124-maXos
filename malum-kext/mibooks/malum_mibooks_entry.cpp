@@ -3,6 +3,7 @@
 
 #include "adsp_sc8180x.hpp"
 #include "audio_sc8180x.hpp"
+#include "backlight_sc8180x.hpp"
 #include "battery_sc8180x.hpp"
 #include "bluetooth_sc8180x.hpp"
 #include "boot_device.hpp"
@@ -261,6 +262,7 @@ extern "C" int malum_before_find_bsd_root(char *rootName, unsigned int rootNameS
         klog("[MIBOOKS] audio thread%s\n", sc8180x_audio::start() ? "+" : "-");
         klog("[MIBOOKS] /dev/malum-bt%s\n", sc8180x_bluetooth::publish() ? "+" : "-");
         klog("[MIBOOKS] /dev/malum-touch%s\n", sc8180x_touch::publish() ? "+" : "-");
+        klog("[MIBOOKS] backlight thread%s\n", sc8180x_backlight::start() ? "+" : "-");
         klog("[MIBOOKS] battery thread%s\n", sc8180x_battery::start() ? "+" : "-");
         klog("[MIBOOKS] buttons thread%s\n", sc8180x_buttons::start() ? "+" : "-");
         klog("[MIBOOKS] /dev/malum-wlan%s\n", sc8180x_wlan::publish() ? "+" : "-");

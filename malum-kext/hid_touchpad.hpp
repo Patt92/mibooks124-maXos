@@ -18,6 +18,7 @@ inline constexpr uint8_t kSwitches[3] = {kSwitchReport, 3u /* surface and button
 inline constexpr uint32_t kFingers = 5u, kTouchBytes = 30u;
 
 /* What macOS sees: report 1 is a mouse with 16-bit motion, report 16 the keyboard's media keys, passed on as they are. */
+inline constexpr uint8_t kMediaReport = 16u;
 inline constexpr uint32_t kMouseBytes = 8u;
 inline constexpr uint8_t kDescriptor[] = {
     0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x03,

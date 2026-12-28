@@ -1,4 +1,5 @@
 // Register reads through the SPMI arbiter (malum-kext/qcom/spmi.hpp) against one played by this program.
+#include "backlight_level.hpp"
 #include "qcom/spmi.hpp"
 
 #include <cstdio>
@@ -20,7 +21,47 @@ struct Block {
     }
 };
 
+struct Channel {
+    mutable uint32_t data = 0u, command = 0u;
+    uint32_t outcome = 1u;
+    uint32_t rd32(uint32_t o) const { return CHECK(o == 8u), command ? outcome : 0u; }
+    void wr32(uint32_t o, uint32_t v) const {
+        CHECK(o == 0x10u || (o == 0u && data)); /* the value before the command */
+        (o ? data : command) = v;
+    }
+};
+
+static void writes() {
+    const auto delay = [](unsigned) {};
+    Block core, config;
+    core.r[0] = 0x50000000u;
+    for (const uint32_t i : {4u, 9u})
+        core.r[0x900u + 4u * i] = 0x5bdu << 8;
+    config.r[0x700u + 4u * 4u] = 2u; /* another processor's */
+    CHECK(writable(core, config, 0u, 5u, 0xbd00u) == 9 && writable(core, config, 3u, 5u, 0xbd00u) == -1 && writable(core, config, 0u, 4u, 0xbd00u) == -1);
+    Channel c;
+    CHECK(write(c, 0x44, {0xff, 0x01}, delay) && c.data == 0x1ffu && c.command == (0x44u << 4 | 1u));
+    for (const uint32_t bad : {0u, 3u, 5u, 9u})
+        CHECK((c.outcome = bad, !write(c, 0x47, {1}, delay)));
+}
+
+static void levels() {
+    using namespace ravyn::backlight;
+    for (const uint32_t most : {511u, 63u}) {
+        CHECK(duty(16u, most) == most && duty(99u, most) == most && duty(0u, most) * 100u >= most * 19u); /* never dark */
+        for (uint32_t l = 0; l <= kSteps; ++l)
+            CHECK(level_of(duty(l, most), most) == l && (!l || duty(l, most) > duty(l - 1u, most)));
+        CHECK(level_of(0u, most) == 0u);
+    }
+    Keys k{};
+    CHECK(k.step(0u, 0u) == 0 && k.step(0xe9u, 1u) == 0 && k.step(kDown, 10u) == -1 && k.step(kDown, 30u) == 0);
+    CHECK(k.step(kDown, 410u) == -1 && k.step(kDown, 430u) == 0 && k.step(kDown, 490u) == -1);
+    CHECK(k.step(kUp, 495u) == 1 && k.step(0u, 500u) == 0 && k.step(kUp, 510u) == 1);
+}
+
 int main() {
+    writes();
+    levels();
     const auto delay = [](unsigned) {};
     Block core, observer;
     observer.observer = true;

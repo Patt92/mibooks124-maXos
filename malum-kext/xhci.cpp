@@ -603,6 +603,8 @@ void dispatch_xfer_event_locked(XhciController &hc, const Trb &ev) noexcept {
                     __asm__ volatile("dsb ld" ::: "memory");
                     xhci_host::sync_for_cpu(h.report_buf.md, h.ep_mps);
                     if (h.proto == 2u) display::pointer_hidden(false);
+                    if (h.is_touchpad && h.report_buf.nc_va[0] == touchpad::kMediaReport)
+                        xhci_host::media_key(h.report_buf.nc_va[1] | static_cast<uint32_t>(h.report_buf.nc_va[2]) << 8);
                     (void)kpi_IOHIDDevice_handleReport(h.iohid_obj, h.report_md, 0u, 0u);
                 }
             } else {
@@ -1580,6 +1582,7 @@ void teardown_slot_locked(XhciController &hc, uint8_t slot_id, uint32_t depth) n
         HidDeviceCtx &h = g_usb->hid[i];
         if (h.active && h.hc_idx == hc.idx && h.slot_id == slot_id) {
             h.active = false;
+            if (h.is_touchpad) xhci_host::media_key(0u); /* a held key goes with its keyboard */
             if (h.iohid_obj) {
                 kpi_IOService_terminate(static_cast<IOService *>(h.iohid_obj), 0u);
                 h.iohid_obj = nullptr;

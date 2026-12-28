@@ -4,6 +4,7 @@
  * untranslated once ensure_bypass() succeeded, so bus address == CPU physical address. XNU's RAM lies above 4 GiB; the
  * cores report 64-bit addressing. */
 
+#include "backlight_sc8180x.hpp"
 #include "usb_sc8180x.hpp"
 #include "vma2_kpi.hpp"
 #include "xhci_host.hpp"
@@ -136,6 +137,8 @@ void watch_plug(uint8_t idx, bool usb2, bool usb3) noexcept {
     klog("[MIBOOKS-USB] no USB 3 at the plug: lanes 0x%x -> 0x%x, PHY status 0x%02x\n", g_lanes, wanted, s.status);
     g_lanes = wanted;
 }
+
+void media_key(uint32_t usage) noexcept { sc8180x_backlight::key(usage); }
 
 /* Drop lines the CPU cached from an earlier report. */
 void sync_for_cpu(IOBufferMemoryDescriptor *buffer, uint32_t len) noexcept {

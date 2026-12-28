@@ -37,6 +37,9 @@ void dwc3_after_reset(const MmioRegion &mmio, uint8_t idx, uint32_t snpsid) noex
  * ways round picks the USB 3 lanes here. */
 void watch_plug(uint8_t idx, bool usb2, bool usb3) noexcept;
 
+/* A keyboard's media key on the consumer page, 0 when it is let go. macOS gets it too. */
+void media_key(uint32_t usage) noexcept;
+
 /* Called after the controller wrote `len` bytes into `buffer` and before the CPU reads them through
  * a cacheable mapping of the same pages (IOHIDDevice::handleReport on a physical descriptor). */
 void sync_for_cpu(IOBufferMemoryDescriptor *buffer, uint32_t len) noexcept;
