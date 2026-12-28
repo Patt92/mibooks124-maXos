@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "mibooks/audio_clock.hpp"
+#include "mibooks/audio_place.hpp"
 #include "qcom/float_pcm.hpp"
 #include "qcom/slimbus.hpp"
 #include "qcom/wcd934x.hpp"
@@ -326,7 +327,47 @@ static void test_clock() {
     CHECK(find_cache(p) == 0);
 }
 
+/* macOS writes blocks one after the other, each at least lead frames and up to a block more ahead of the position; one that crosses the end of the round
+ * comes in two pieces. phase: where in the round the sound begins. Returns how many pieces land elsewhere. */
+template <class Place> unsigned misplaced(uint32_t lead, uint32_t block, uint32_t phase, const Place &place) {
+    constexpr uint32_t kRound = 8192;
+    const uint64_t base = 100000 - phase;
+    uint64_t end = 0, wants = 100000 + lead + block;
+    unsigned wrong = 0;
+    for (uint32_t n = 0; n < 200; ++n) {
+        const uint64_t at = wants - lead - block + n * 7919u % block; /* wakes up to a block late */
+        for (uint32_t left = block; left != 0;) {
+            const uint32_t first = static_cast<uint32_t>((wants - base) % kRound), size = left < kRound - first ? left : kRound - first;
+            const uint64_t t = place(at, base, first, end);
+            wrong += t != wants;
+            end = t + size;
+            wants += size;
+            left -= size;
+        }
+    }
+    return wrong;
+}
+void test_places() {
+    using ravyn::audio_place::target;
+    const auto alone = [](uint64_t at, uint64_t base, uint32_t first, uint64_t) { return target(at, base, first, 0, 8192, 512); };
+    const auto joined = [](uint64_t at, uint64_t base, uint32_t first, uint64_t end) { return target(at, base, first, end, 8192, 512); };
+    unsigned small = 0, youtube = 0, unlucky = 0;
+    for (uint32_t phase = 0; phase < 8192; phase += 37) {
+        small += misplaced(2304, 512, phase, alone);
+        const unsigned wrong = misplaced(2304, 3072, phase, alone); /* YouTube, 2026-12-28 */
+        youtube += wrong;
+        unlucky += wrong != 0;
+        for (const uint32_t lead : {2304u, 3584u})
+            for (const uint32_t block : {128u, 512u, 1024u, 3072u, 4000u}) CHECK(misplaced(lead, block, phase, joined) == 0);
+    }
+    std::printf("place alone, blocks of 3072: %u of 222 beginnings go wrong, %u pieces\n", unlucky, youtube);
+    CHECK(small == 0 && unlucky != 0 && unlucky < 222);
+    CHECK(target(20000, 20000, 8000, 0, 8192, 512) == 20000 - 192);     /* late */
+    CHECK(target(50000, 20000, 0, 21000, 8192, 512) == target(50000, 20000, 0, 0, 8192, 512)); /* an old end does not count */
+}
+
 int main() {
+    test_places();
     test_clock();
     test_messages();
     test_silence();

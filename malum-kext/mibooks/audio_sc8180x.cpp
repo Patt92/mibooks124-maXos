@@ -11,6 +11,7 @@
 #include "audio_sc8180x.hpp"
 #include "adsp_sc8180x.hpp"
 #include "audio_clock.hpp"
+#include "audio_place.hpp"
 #include "qcom/float_pcm.hpp"
 #include "qcom/qrtr.hpp"
 #include "qcom/slimbus.hpp"
@@ -40,7 +41,9 @@ constexpr uint32_t kRate = 48000u, kTicksPerFrame = 400u, kBlockFrames = 512u, k
  * 16384 frames every second write came too late to be accepted. */
 constexpr uint32_t kRound = 8192u;
 constexpr uint32_t kFrameBytes = 4u, kBlockBytes = kBlockFrames * kFrameBytes, kRingBytes = kRingFrames * kFrameBytes;
-constexpr uint32_t kAhead = 4u, kLead = 2304u; /* blocks waiting at the audio processor; 48 ms, for the sound server once woke 23 ms late (2026-12-27) */
+/* Blocks waiting at the audio processor, 85 ms: with 4 the sound broke off when the thread was held up for 45 ms while a video played, at real-time
+ * priority too (2026-12-28). kLead: 75 ms, for the sound server once woke 23 ms late (2026-12-27). */
+constexpr uint32_t kAhead = 8u, kLead = 3584u;
 constexpr uint32_t kInBlocks = kRound / kBlockFrames, kInWaiting = 4u; /* recording: blocks of its ring, blocks being filled */
 constexpr uint32_t kInAt = 0x60000u, kInBytes = kRound * kFrameBytes;
 constexpr uint32_t kInLead = 1024u;        /* macOS reads that far behind the newest sound */
@@ -76,6 +79,16 @@ struct Audio {
     uint64_t handed, loops, returned, cleared;
     uint32_t fewest, most; /* blocks at the audio processor while playing */
     uint64_t slowest;      /* longest delay of a hand-over, in frames */
+    uint32_t delays, missed; /* hand-overs more than a block late; writes of macOS into blocks that had been played */
+    uint64_t look;           /* longest look at the jack, in ticks */
+    /* What macOS writes: where the last write ended; frames it left out and how often; writes that go back; the shortest time a write came ahead of
+     * its place, in frames; silences of 1 ms to 0.5 s inside the sound, and the current one. */
+    struct {
+        uint64_t end, skipped;
+        uint32_t skips, repeats, silences, silent;
+        int64_t margin;
+        bool sounding;
+    } from;
     uint32_t late, gain, applied; /* gain: 65536 is full scale; applied follows it in small steps */
     bool muted;
     int32_t level;
@@ -415,7 +428,7 @@ struct Audio {
             const uint32_t v = frame;
             frame = fade(v & 0xffffu) | fade(v >> 16) << 16;
         }
-        for (uint32_t i = kBlockFrames; i < kRound; ++i)
+        for (uint32_t i = kBlockFrames; i < 2u * kRound; ++i) /* macOS may be more than a round ahead */
             ring[(handed * kBlockFrames + i) % kRingFrames] = 0u;
         platform::dsb_sy();
     }
@@ -450,6 +463,9 @@ struct Audio {
 
     /* The life of the thread after the setup. */
     void serve() noexcept {
+        /* Up to 2 ms of work every 10 ms. At normal priority a busy machine held the thread up for 46 ms while a video played, longer than
+         * the kAhead blocks last (2026-12-28). */
+        if (const int refused = make_current_thread_realtime(10000u, 2000u)) klog("[AUDIO] no real-time priority: %d\n", refused);
         failed = failed || !begin();
         if (jack.wanted) codec.jack_start();
         const bool recording = !failed && begin_recording();
@@ -457,7 +473,11 @@ struct Audio {
         while (!failed) {
             feed();
             if (recording) feed_recording();
-            if (jack.wanted) watch_jack();
+            if (jack.wanted) {
+                const uint64_t before = kpi_mach_absolute_time();
+                watch_jack();
+                if (const uint64_t took = kpi_mach_absolute_time() - before; took > look) look = took;
+            }
             (void)next(2u);
         }
         running = false;
@@ -467,6 +487,7 @@ struct Audio {
     void feed() noexcept {
         const uint64_t at = position();
         if (handed * kBlockFrames < at && at - handed * kBlockFrames > slowest) slowest = at - handed * kBlockFrames;
+        if (handed * kBlockFrames + kBlockFrames < at) ++delays;
         while (handed <= at / kBlockFrames)
             hand_over();
         for (; cleared < returned; ++cleared)
@@ -497,7 +518,10 @@ struct Audio {
         const bool good = !failed && feeding;
         if (on && good) {
             base = position() - (kRound - 1536u);
-            loops = slowest = 0u;
+            loops = slowest = look = 0u;
+            delays = missed = 0u;
+            from = {};
+            from.margin = kRound;
             fewest = ~0u;
             most = 0u;
             uint64_t when = time_of(0u);
@@ -505,7 +529,10 @@ struct Audio {
         }
         if (!on && running) {
             ending = true;
-            klog("[AUDIO] played %llu rounds; blocks waiting %u to %u, slowest hand-over %llu frames, %u lost\n", loops, fewest, most, slowest, late);
+            klog("[AUDIO] macOS left out %llu frames in %u places, went back %u times, came %lld frames ahead at least, %u short silences\n", from.skipped, from.skips,
+                 from.repeats, from.margin, from.silences);
+            klog("[AUDIO] played %llu rounds; blocks waiting %u to %u, slowest hand-over %llu frames, %u more than a block late, %u writes missed, look at the jack up to %llu us, %u lost\n",
+                 loops, fewest, most, slowest, delays, missed, look * 10u / 192u, late);
         }
         running = on && good;
         kpi_IOLockUnlock(lock);
@@ -560,12 +587,27 @@ IOReturn clip(IOAudioEngine *, const void *mix, void *, uint32_t first, uint32_t
     if (!s_audio->running) return kIOReturnSuccess;
     const auto *bits = static_cast<const uint32_t *>(mix);
     const uint32_t gain = __atomic_load_n(&s_audio->gain, __ATOMIC_RELAXED);
-    /* The next time that place of the round comes up; what lies just behind the position is late. */
     const uint64_t at = s_audio->position();
-    const uint32_t ahead = static_cast<uint32_t>((first + kRound - (at - s_audio->base) % kRound) % kRound);
-    const uint64_t target = ahead > kRound - kBlockFrames ? at + ahead - kRound : at + ahead;
+    const uint64_t target = audio_place::target(at, s_audio->base, first, s_audio->from.end, kRound, kBlockFrames);
+    if (target < s_audio->returned * kBlockFrames) ++s_audio->missed;
+    auto &from = s_audio->from;
+    if (from.end && target > from.end) {
+        from.skipped += target - from.end;
+        ++from.skips;
+    } else if (target < from.end) {
+        ++from.repeats;
+    }
+    from.end = target + count;
+    if (const int64_t margin = static_cast<int64_t>(target) - static_cast<int64_t>(at); margin < from.margin) from.margin = margin;
     for (uint32_t k = 0; k < count; ++k) {
         const uint32_t i = first + k;
+        if ((bits[2u * i] | bits[2u * i + 1u]) << 1 == 0u) {
+            ++from.silent;
+        } else {
+            if (from.sounding && from.silent >= kRate / 1000u && from.silent <= kRate / 2u) ++from.silences;
+            from.silent = 0u;
+            from.sounding = true;
+        }
         uint32_t &now = s_audio->applied;
         now = now + 32u < gain ? now + 32u : gain + 32u < now ? now - 32u : gain;
         s_audio->ring[(target + k) % kRingFrames] =
