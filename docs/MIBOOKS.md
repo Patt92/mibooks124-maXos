@@ -15,7 +15,7 @@ build is 27.3.1 (26C91). See [Build and flash](../INSTALL.md) for the complete i
 | Touchscreen | Tap, scrolling with a run-out, zoom, drag and right click ([gestures and helper](../malum-touch/README.md)). Clicks, zoom and scrolling confirmed by hand on 2026-12-28. | macOS has no touch gestures of its own; the driver imitates a trackpad. The pen is ignored. The helper for small buttons is not part of the image build yet. |
 | Video | Decoded on the CPU. | [Plan for the hardware decoder](VIDEO-DECODER-PLAN.md). |
 | Bluetooth | Headphones pair and play, with volume ([malum-bluetooth](../malum-bluetooth/README.md)). Confirmed by ear on 2026-12-27. | Their microphone (hands-free mode) does not work; an app that asks for it silences them. |
-| Sound | macOS lists the built-in speakers and the microphones, each with volume and mute. Headphones in the jack work. Confirmed by ear on 2026-12-27 and 28. | The jack's contact stuck at "taken" on 2026-12-28, under GooglebookOS too. A change it reports moves the sound; otherwise choose the output in macOS. After a start the speakers play. YouTube's sound stutters (2026-12-28, open). See below. |
+| Sound | macOS lists the built-in speakers and the microphones, each with volume and mute. Headphones in the jack work. Confirmed by ear on 2026-12-27 and 28. | The jack's contact stuck at "taken" on 2026-12-28, under GooglebookOS too. A change it reports moves the sound; otherwise choose the output in macOS. After a start the speakers play. See below. |
 | Power | The driver reads temperature sensors and adjusts core clocks. | Leave sleep disabled. Reliable resume has not been demonstrated. |
 | Networking | Optional USB Ethernet and built-in Wi-Fi have carried IP traffic. | Wi-Fi needs extra files. Neither interface is required to boot or log in locally. |
 
@@ -23,6 +23,13 @@ These observations come from development builds on physical hardware. They estab
 capabilities. Validation of a newly assembled image from a clean checkout remains outstanding.
 
 ## Boot chain and disk layout
+
+A kernel starts behind the Apple logo, which [bootlogo.py](../malum-xlate/bootlogo.py) takes from the IPSW. Text goes to the log only, until EL2 reports
+a panic or malum.efi an error. The boot menu's debug entry shows the text of the firmware chain, EL2 and XNU as before, and waits 20 s for it to be read.
+
+[menu.c](../malum-xlate/efi/menu.c) is a boot menu for the internal SSD, turned to landscape, which GRUB cannot do
+(python3 malum-xlate/build_efi.py --menu). On the tablet GRUB starts it as MALUM-MENU.EFI and keeps the same entries for the case that it cannot run.
+It is not part of the stick's image.
 
 The board firmware starts the EFI boot chain on the FAT partition labelled `A51ESP`.
 The [assembler](../malum-xlate/mibooks_stick.py) currently copies the A51 base image,
@@ -101,8 +108,13 @@ the start of the kernel.
 - **SLIMbus service:** in one start the ADSP refused to switch the bus on (result 1, error 2) after a program had opened the channel apr_apps2 and asked for
   versions first. The driver asks for the bus before anything else; the cause is not known.
 - **Clock:** position and time stamps come from the machine's timebase, which shares its crystal with the ADSP.
-- **CoreAudio's clock:** CoreAudio of 26C91 has a timebase of 24 MHz written into its code; this machine runs at 19.2 MHz. The driver corrects the twelve
+- **CoreAudio's clock:** CoreAudio of 26C91 has a timebase of 24 MHz written into its code; this machine runs at 19.2 MHz. The driver corrects the fourteen
   places in memory when coreaudiod opens or starts the device ([audio_clock.hpp](../malum-kext/mibooks/audio_clock.hpp)). Another build is left alone.
+- **Large blocks:** macOS names only the place in the round, and YouTube in Safari writes 3072 frames at a time, which together with the lead reaches more
+  than a round ahead. Such a write ended up a round too early, heard as stutter. [audio_place.hpp](../malum-kext/mibooks/audio_place.hpp) joins it to the
+  end of the last one. On 2026-12-28 140 s of YouTube gave no gap and no misplaced write; heard only in a noisy place.
+- **Supply of the ADSP:** eight blocks, 85 ms. While a video played, the thread that hands them over was once held up for 45 ms, at real-time priority too.
+  When macOS stops the device the driver logs gaps, late writes and delays.
 - **Power:** codec, amplifiers and the stream of the ADSP stay on, with silence between sounds. Switching the amplifiers is audible as a bang and
   opening the stream as a click, so both happen once, the amplifiers at rising gain.
 - **Microphone:** a second device, "Mikrofon", from the digital microphone line 1 of the codec, the same sound on both sides. Line 0 gave the same
@@ -171,6 +183,12 @@ to the CPU.
 Measured with `turnip-test` at 670 MHz (one clear and one covering triangle per pass, mean of 100): 512x512 0.05 ms, 2560x1600 0.41 ms, 4096x4096 2.70 ms;
 all pixels as expected. An empty submission takes about 20 us. At the login window a pass takes about 0.4 ms on average (512 passes, 1700 draws: 0.24 ms to
 record, 0.09 ms on the GPU, 0.04 ms cache maintenance); the CPU needed 100 to 113 ms for one glass pass.
+
+**Large layers:** WindowServer's textures above 40 MB had no memory the GPU could reach and were drawn by the CPU. Around a video in YouTube's cinema mode
+Core Animation uses layers of 50 MB. With a limit of 128 MB WindowServer's load fell from 99 % to 22 % of a core (2026-12-28).
+
+**Memory speed, not used:** asking the power manager for the highest memory throughput (clocks MC0, SH0 and ACV) coincided with USB Ethernet missing in at
+least three of four starts; without the request it was there in all of them. The other buses probably have to be raised with it. No gain was measured.
 
 ## Internal SSD
 

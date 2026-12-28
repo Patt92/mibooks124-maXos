@@ -22,6 +22,13 @@ static inline int fbcon_wait(uint64_t start) {
 
 static void board_strip_line(const char *text, uint32_t len);
 
+/* The logo is on the panel (malum.efi). Over once EL2 has something to say, such as a panic. */
+static volatile uint32_t g_con_loud;
+static int board_quiet(void) {
+    const volatile struct board_bootinfo *b = (const volatile struct board_bootinfo *)BOARD_BOOTINFO_PA;
+    return !g_con_loud && b->quiet && b->shadow;
+}
+
 static void fbcon_lock(uint32_t cpu) {
     uint64_t start;
     uint32_t ticket = 0;
@@ -94,7 +101,7 @@ static void fbcon_putc(char c) {
     g_con_line[cpu][g_con_len[cpu]++] = c;
     if (c != '\n' && g_con_len[cpu] < FBCON_LINE) return;
     fbcon_lock(cpu);
-    if (g_mirror_active) { /* the panel shows the shadow framebuffer */
+    if (g_mirror_active || board_quiet()) { /* the panel shows the logo or the shadow framebuffer */
         board_strip_line(g_con_line[cpu], g_con_len[cpu]);
     } else {
         for (uint32_t i = 0; i < g_con_len[cpu]; ++i)

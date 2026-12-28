@@ -163,7 +163,7 @@ static void fb_mirror(const volatile uint64_t *entry) {
     while (!g_mirror_stop && !*entry) {
         const uint64_t start = board_ticks();
         board_check_beat(started);
-        if (g_mirror_hide) { /* XNU's display driver owns the panel */
+        if (g_mirror_hide || board_quiet()) { /* XNU's display driver owns the panel, or the logo is on it */
             __asm__ volatile("dsb sy");
             g_mirror_hidden = 1;
             first = 1;
@@ -225,6 +225,7 @@ static int board_mirror_show(int show) {
 /* EL2 messages own the panel from here on. */
 static void board_take_panel(void) {
     const uint64_t start = board_ticks();
+    g_con_loud = 1;
     g_mirror_stop = 1;
     while (g_mirror_active && !g_mirror_left && board_ticks() - start < 2 * BOARD_CNTFRQ_HZ) {
     }

@@ -77,8 +77,8 @@ def kernel_segments(directory: Path) -> dict:
     return manifest
 
 
-def segment_table(manifest: dict, has_kernel: bool, b) -> str:
-    """Assembly source with the segments and the table malum_efi.c copies from."""
+def segment_table(manifest: dict, has_kernel: bool, b, logo: Path | None = None) -> str:
+    """Assembly source with the segments, the table malum_efi.c copies from and the logo (bootlogo.py)."""
     lines, table, last = ['    .section .rdata, "dr"'], [], b.SCRATCH_PA
     for i, segment in enumerate(sorted(manifest["segments"], key=lambda s: s["pa"])):
         pa, path = segment["pa"], segment["file"].resolve()
@@ -87,23 +87,35 @@ def segment_table(manifest: dict, has_kernel: bool, b) -> str:
         last = pa + path.stat().st_size
         lines += ["    .p2align 4", f"seg{i}:", f'    .incbin "{path}"', "    .p2align 3", f"seg{i}_end:"]
         table.append(f"    .quad {pa:#x}, seg{i}, seg{i}_end")
-    return "\n".join([*lines, "    .p2align 3", "    .global g_segments, g_segments_end, g_window_end, g_has_kernel",
+    return "\n".join([*lines, "    .p2align 3", "    .global g_segments, g_segments_end, g_window_end, g_has_kernel, g_logo",
                       "g_segments:", *table, "g_segments_end:", f"g_window_end: .quad {manifest['top']:#x}",
-                      f"g_has_kernel: .quad {int(has_kernel)}", ""])
+                      f"g_has_kernel: .quad {int(has_kernel)}",
+                      "g_logo:", f'    .incbin "{logo.resolve()}"' if logo else "    .long 0, 0", ""])
 
 
-def build_efi(out: Path, kernel: Path | None = None, board: str = "mibooks") -> Path:
+PE_FLAGS = ["--target=aarch64-unknown-windows", "-ffreestanding", "-fno-builtin", "-fshort-wchar", "-mgeneral-regs-only", "-mstrict-align",
+            "-fno-stack-protector", "-Os", "-Wall", "-Wextra", "-Werror"]
+
+
+def build_menu(out: Path) -> Path:
+    """The boot menu of the internal SSD (efi/menu.c)."""
+    out.mkdir(parents=True, exist_ok=True)
+    obj, efi = out / "menu.obj", out / "malum-menu.efi"
+    subprocess.run(["clang", *PE_FLAGS, "-c", str(HERE / "efi/menu.c"), "-o", str(obj)], check=True)
+    subprocess.run(["lld-link", "/subsystem:efi_application", "/entry:efi_main", "/nodefaultlib", "/timestamp:0", f"/out:{efi}", str(obj)], check=True)
+    return efi
+
+
+def build_efi(out: Path, kernel: Path | None = None, board: str = "mibooks", logo: Path | None = None) -> Path:
     b = boards.load(board)
     out.mkdir(parents=True, exist_ok=True)
     manifest = kernel_segments(kernel) if kernel else build_test_segments(out, b)
     table = out / "segments.S"
-    table.write_text(segment_table(manifest, kernel is not None, b))
+    table.write_text(segment_table(manifest, kernel is not None, b, logo))
     objects = []
     for source in (HERE / "efi/malum_efi.c", HERE / "efi/malum_efi_el2.S", table):
         obj = out / (source.name + ".obj")
-        subprocess.run(["clang", "--target=aarch64-unknown-windows", "-ffreestanding", "-fno-builtin", "-fshort-wchar",
-                        "-mgeneral-regs-only", "-mstrict-align", "-fno-stack-protector", "-Os", "-Wall", "-Wextra",
-                        "-Werror", *boards.c_flags(b), "-c", str(source), "-o", str(obj)], check=True)
+        subprocess.run(["clang", *PE_FLAGS, *boards.c_flags(b), "-c", str(source), "-o", str(obj)], check=True)
         objects.append(str(obj))
     efi = out / "malum.efi"
     subprocess.run(["lld-link", "/subsystem:efi_application", "/entry:efi_main", "/nodefaultlib", "/timestamp:0",
@@ -117,8 +129,13 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=HERE.parent / "build" / "efi")
     ap.add_argument("--launcher", type=Path, help="a51-el2launch.efi copied from the GooglebookOS ESP")
     ap.add_argument("--kernel", type=Path, help="directory from malum_pack.py (default: EL1 test)")
+    ap.add_argument("--logo", type=Path, help="file from bootlogo.py")
+    ap.add_argument("--menu", action="store_true", help="only the boot menu, malum-menu.efi")
     args = ap.parse_args()
-    print(build_efi(args.out, args.kernel, args.board))
+    if args.menu:
+        print(build_menu(args.out))
+        return
+    print(build_efi(args.out, args.kernel, args.board, args.logo))
     if args.launcher:
         target = args.out / "malum-el2launch.efi"
         target.write_bytes(patch_launcher(args.launcher.read_bytes()))

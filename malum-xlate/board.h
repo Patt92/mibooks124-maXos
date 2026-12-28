@@ -18,6 +18,7 @@
 struct board_bootinfo {
     uint64_t magic, fb, stride, width, height;           /* the panel, portrait */
     uint64_t shadow, shadow_width, shadow_height, scale; /* shadow 0: no kernel, no mirror */
+    uint64_t quiet;                                      /* 1: the logo stays, text only goes to the log */
 };
 static inline int board_secondary_target(uint64_t mpidr) {
     return mpidr != (BOARD_BOOT_CPU << BOARD_AFF_SHIFT) && mpidr < (BOARD_CORES << BOARD_AFF_SHIFT) &&

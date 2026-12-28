@@ -148,7 +148,9 @@ def build_boot(cfg: dict) -> None:
         if value:
             pack += [f"--{key.replace('_', '-')}", value]
     run(pack, env)
-    run([sys.executable, XLATE / "build_efi.py", "--board", BOARD.NAME, "--out", WORK / "efi", "--kernel", packed], env)
+    logo = work / "bootlogo.bin"
+    run([sys.executable, XLATE / "bootlogo.py", "--ipsw", ipsw, "--build", build, "--out", logo], env)
+    run([sys.executable, XLATE / "build_efi.py", "--board", BOARD.NAME, "--out", WORK / "efi", "--kernel", packed, "--logo", logo], env)
     data = (WORK / "efi/malum.efi").read_bytes()
     (BOOT / "MALUM.EFI").write_bytes(data)
     (BOOT / "INFO.TXT").write_text(

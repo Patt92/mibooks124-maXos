@@ -3,7 +3,7 @@
  * Started by the slbounce launcher, whose ExitBootServices hook returns in EL2 with the MMU on and
  * HCR_EL2.{E2H,TGE} set (slbounce src/trans.s, tb_longjmp). This program prints the hardware facts, leaves boot
  * services, copies malum_el2 and its EL1 payload to their fixed addresses and enters malum_el2 with the MMU off
- * and E2H clear. A red bar means the switch to EL2 did not happen. */
+ * and E2H clear. A red bar means the switch to EL2 did not happen. Unless the boot menu asked for text, a kernel starts behind the logo. */
 #include "../board.h"
 #include "memmap.h"
 #include "report.h"
@@ -23,6 +23,7 @@ struct segment {
 };
 extern const struct segment g_segments[], g_segments_end[];
 extern const uint64_t g_window_end, g_has_kernel;
+extern const uint32_t g_logo[]; /* columns, rows, pixels (bootlogo.py); 0 columns: none */
 extern void malum_enter_el2(uint64_t entry, uint64_t image, uint64_t image_end);
 
 static efi_system_table *g_st;
@@ -37,6 +38,7 @@ static uint8_t g_map[64 * 1024] __attribute__((aligned(16)));
     })
 
 static void print(const uint16_t *text) {
+    if (g_ctx.quiet) return;
     g_st->con_out->output_string(g_st->con_out, text);
 }
 
@@ -106,7 +108,30 @@ static void load_window(void) {
     __asm__ volatile("dsb sy");
 }
 
+/* The launcher that started this program writes its progress during ExitBootServices, over the logo. While it stays, the firmware's console takes
+ * text and shows none. */
+static efi_status (*g_output)(efi_text_output *self, const uint16_t *text);
+static efi_status output_nothing(efi_text_output *self, const uint16_t *text) {
+    (void)self, (void)text;
+    return 0;
+}
+static void silence(int on) {
+    efi_text_output *out = g_st->con_out;
+    if (on && !g_output) {
+        g_output = out->output_string;
+        out->output_string = output_nothing;
+    } else if (!on && g_output) {
+        out->output_string = g_output;
+        g_output = 0;
+    }
+}
+
 static efi_status fail(const uint16_t *what, efi_status status) {
+    if (g_ctx.quiet) {
+        g_ctx.quiet = 0;
+        silence(0);
+        g_st->con_out->set_attribute(g_st->con_out, EFI_TEXT_WHITE);
+    }
     print_hex(what, status);
     print(L"Returning to the launcher in 10 s\r\n");
     g_st->boot->stall(10000000);
@@ -145,6 +170,21 @@ static void forget_once(void) {
     root->close(root);
 }
 
+static int text_wanted(void) {
+    static const efi_guid vendor = MALUM_VERBOSE_GUID;
+    uint8_t value = 0;
+    uint64_t size = sizeof(value);
+    return !EFI_IS_ERROR(g_st->runtime->get_variable(MALUM_VERBOSE_NAME, &vendor, 0, &size, &value)) && value == 1;
+}
+
+static void show_logo(efi_gop *gop) {
+    uint32_t black = 0;
+    const uint32_t panel_w = gop->mode->info->width, panel_h = gop->mode->info->height, w = g_logo[0], h = g_logo[1];
+    gop->blt(gop, &black, EFI_BLT_FILL, 0, 0, 0, 0, panel_w, panel_h, 0);
+    if (w && w <= panel_w && h <= panel_h)
+        gop->blt(gop, (uint32_t *)(uintptr_t)&g_logo[2], EFI_BLT_TO_VIDEO, 0, 0, (panel_w - w) / 2, (panel_h - h) / 2, w, h, 0);
+}
+
 efi_status efi_main(efi_handle image, efi_system_table *st) {
     static const efi_guid loaded_guid = {
         0x5b1b31a1, 0x9562, 0x11d2, {0x8e, 0x3f, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
@@ -155,6 +195,9 @@ efi_status efi_main(efi_handle image, efi_system_table *st) {
     uint64_t size, key, desc_size;
 
     g_st = st;
+    g_ctx.quiet = g_has_kernel && !text_wanted();
+    if (g_ctx.quiet && !EFI_IS_ERROR(st->boot->locate_protocol(&gop_guid, 0, (void **)&gop)) && gop->mode && gop->mode->info) show_logo(gop);
+    if (g_ctx.quiet) silence(1);
     print(L"\r\nMalum EFI entry, Mi Book S 12.4\r\n");
     forget_once();
     print_hex(L"CurrentEL  ", (READ_REG("CurrentEL") >> 2) & 3);
@@ -217,7 +260,7 @@ efi_status efi_main(efi_handle image, efi_system_table *st) {
     if (blocked < g_window_end) return fail(L"load area is in use at ", blocked);
     write_reports();
     print(L"RAM range  free\r\nStarting malum_el2 in 20 s. A red bar means: still EL1\r\n");
-    st->boot->stall(SHOW_SECONDS * 1000000);
+    if (!g_ctx.quiet) st->boot->stall(SHOW_SECONDS * 1000000);
 
     /* After a failed ExitBootServices only GetMemoryMap and ExitBootServices may be called. The final map
      * must go to a real buffer: the slbounce hook reads it to clean caches before the EL2 switch. */
