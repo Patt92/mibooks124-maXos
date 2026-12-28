@@ -45,7 +45,7 @@ The script refuses any label that matches its denylist, even if it appears in th
 ## Choosing additional services
 
 Check the effective profile first. The example already includes labels for services such as
-`com.apple.photoanalysisd`. Measure CPU use under the same workload
+`com.apple.assistantd`. Measure CPU use under the same workload
 before and after each change. Use the plist's `Label` in `/System/Library/LaunchDaemons` or
 `/System/Library/LaunchAgents`. An on-demand XPC process such as `VTDecoderXPCService`
 has no standalone launchd label to add.

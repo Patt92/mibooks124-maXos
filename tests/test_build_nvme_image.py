@@ -143,9 +143,10 @@ class TestProvisionData(unittest.TestCase):
         self.assertTrue(self.disabled("disabled.501.plist")["com.apple.intelligenceplatformd"])
         # xcode-select --install needs the daemon; it must not update macOS by itself
         self.assertNotIn("com.apple.softwareupdated", self.disabled())
-        updates = plistlib.loads((self.data / "Library/Managed Preferences/com.apple.SoftwareUpdate.plist").read_bytes())
-        self.assertEqual(updates, bni.NO_AUTOMATIC_UPDATES)
-        self.assertFalse(any(updates.values()))
+        updates = plistlib.loads((self.data / f"Library/LaunchDaemons/{bni.NO_UPDATES}.plist").read_bytes())
+        self.assertTrue(updates["RunAtLoad"])
+        for key in ("AutomaticDownload", "AutomaticallyInstallMacOSUpdates", "ConfigDataInstall", "CriticalUpdateInstall"):
+            self.assertIn(f"com.apple.SoftwareUpdate {key} -bool false", updates["ProgramArguments"][2])
         keys = self.data / "private/var/root/.ssh/authorized_keys"
         self.assertEqual(keys.read_text(), KEY + "\n")
         self.assertEqual(keys.stat().st_mode & 0o777, 0o600)
@@ -169,8 +170,8 @@ class TestProvisionData(unittest.TestCase):
         self.assertEqual(self.disabled(), {"com.apple.ftpd": True, "com.apple.WindowServer": True,
                                            "com.apple.DumpPanic": True, **dict.fromkeys(bni.IDLE_DAEMONS, True)})
         self.assertFalse((self.data / "private/var/root/.ssh").exists())
-        self.assertEqual([f.name for f in (self.data / "Library/LaunchDaemons").iterdir()],
-                         ["local.malum.netsetup.plist"])
+        self.assertEqual(sorted(f.name for f in (self.data / "Library/LaunchDaemons").iterdir()),
+                         ["local.malum.netsetup.plist", f"{bni.NO_UPDATES}.plist"])
 
 
 

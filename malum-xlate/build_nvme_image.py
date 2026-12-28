@@ -55,10 +55,11 @@ DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True
 # here: with no SEP there is no OS identity certificate, so it aborts on every XPC request that launches it
 # (a crash report each time, 20+ per boot). Disabled, its clients get an immediate error instead.
 IDLE_DAEMONS = ("com.apple.icloud.searchpartyd", "com.apple.mobileactivationd")
-# softwareupdated stays on: xcode-select --install waits for it forever. It must not install a macOS update by itself, which would replace the
-# patched system. It drops the plain preference AutomaticCheckEnabled again within seconds (27.3.1), so these are managed ones.
-NO_AUTOMATIC_UPDATES = dict.fromkeys(("AutomaticCheckEnabled", "AutomaticDownload", "AutomaticallyInstallMacOSUpdates", "ConfigDataInstall",
-                                      "CriticalUpdateInstall"), False)
+# softwareupdated stays on: xcode-select --install waits for it forever. It may look for updates (it drops AutomaticCheckEnabled=false within
+# seconds, 27.3.1) but must not install one by itself, which would replace the patched system. Set at every start, as Setup Assistant and System
+# Settings turn these on; managed preferences do not work, macOS empties their folder at the start.
+NO_UPDATES = "local.malum.no-automatic-updates"
+NO_UPDATES_KEYS = ("AutomaticDownload", "AutomaticallyInstallMacOSUpdates", "ConfigDataInstall", "CriticalUpdateInstall")
 # The same for per-user agents, disabled for the first account (uid 501) before it's created.
 # intelligenceplatformd runs into its own per-process memory limit during first-boot indexing and gets
 # jetsammed.
@@ -509,7 +510,9 @@ def provision_data(data: Path, ssh_key: str | None, ip: ipaddress.IPv4Interface 
         ssh_dir.chmod(0o700)
         root_file(ssh_dir / "authorized_keys", f"{ssh_key}\n".encode(), 0o600)
     root_file(disabled_path, plistlib.dumps(disabled))
-    root_file(data / "Library/Managed Preferences/com.apple.SoftwareUpdate.plist", plistlib.dumps(NO_AUTOMATIC_UPDATES))
+    updates = "; ".join(f"/usr/bin/defaults write /Library/Preferences/com.apple.SoftwareUpdate {key} -bool false" for key in NO_UPDATES_KEYS)
+    root_file(data / f"Library/LaunchDaemons/{NO_UPDATES}.plist",
+              plistlib.dumps({"Label": NO_UPDATES, "RunAtLoad": True, "ProgramArguments": ["/bin/sh", "-c", updates]}))
     # Creates the en0 network service (DHCP) on first boot, as Setup Assistant would; a no-op once it exists
     script = "/usr/sbin/networksetup -detectnewhardware"
     if hostname:  # only while macOS has no name yet, so that a later change stays

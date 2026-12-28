@@ -63,7 +63,7 @@ class ProfileTests(LocalTest):
         self.assertEqual(cfg['language'], 'en-US')
         self.assertTrue(cfg['storage']['write_ssd'])
         self.assertTrue(cfg['power']['sleep'] and cfg['power']['screensaver'])
-        self.assertEqual(len(cfg['services']['disabled']), 24)  # edited in the file, not asked
+        self.assertEqual(len(cfg['services']['disabled']), 22)  # edited in the file, not asked
 
     def test_setup_dialog_drops_auto_login_without_promoting_user_ssh(self):
         self.path.write_text('{"account":{"auto_login":true},"ssh":{"enabled":true}}')

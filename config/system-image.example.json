@@ -57,8 +57,6 @@
       "com.apple.knowledgeconstructiond",
       "com.apple.modelmanagerd",
       "com.apple.modelcatalogd",
-      "com.apple.photoanalysisd",
-      "com.apple.mediaanalysisd",
       "com.apple.findmy.findmylocateagent",
       "com.apple.icloud.searchpartyuseragent",
       "com.apple.icloud.searchpartyd",

@@ -150,7 +150,7 @@ class TestConfig(unittest.TestCase):
                                  [a for a in cmd if a == '--language'], expected)
 
     def test_sleep_and_disabled_services_reach_the_image_builder(self) -> None:
-        cases = (({}, True, 24, True),
+        cases = (({}, True, 22, True),
                  ({"power": {"sleep": True, "screensaver": True}, "services": {"disabled": []}}, False, 0, False),
                  ({"services": {"disabled": ["com.apple.homed", "com.apple.remindd"]}}, True, 2, True))
         for override, no_sleep, count, no_saver in cases:
