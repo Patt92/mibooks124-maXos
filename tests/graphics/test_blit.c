@@ -45,6 +45,22 @@ static void edges(void) {
     assert(!malum_coverage_row(alpha, (size_t)-1, 3));
 }
 
+/* A fill without blending equals one written pixel by pixel and leaves everything around it alone. */
+static void solid_fill(void) {
+    static const unsigned formats[] = {10, 30, 80, 115}; /* 1, 2, 4 and 8 bytes a pixel */
+    for (size_t f = 0; f < sizeof formats / sizeof *formats; ++f) {
+        for (size_t width = 1; width <= 7; ++width) {
+            uint8_t got[4 * 80], want[4 * 80];
+            memset(got, 0x5a, sizeof got);
+            memset(want, 0x5a, sizeof want);
+            malum_fill((MalumBitmap){got, 80, sizeof got, 9, 4, formats[f]}, (MalumLayer){1, 1, width, 2}, 0xff123456, false);
+            for (size_t y = 1; y < 3; ++y)
+                for (size_t x = 1; x <= width; ++x) malum_write(want + y * 80, x, formats[f], 0xff123456);
+            assert(!memcmp(got, want, sizeof got));
+        }
+    }
+}
+
 static void fill_and_sample(void) {
     uint8_t pixels[48] = {0};
     MalumBitmap dst = {pixels, 16, 24, 4, 3, 80};
@@ -68,6 +84,7 @@ static void fill_and_sample(void) {
 }
 
 int main(void) {
+    solid_fill();
     fill_and_sample();
     edges();
     opacity();
