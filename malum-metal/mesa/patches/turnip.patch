@@ -50,7 +50,21 @@ diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_cle
 index 714b103..6681414 100644
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc
-@@ -5863,6 +5863,21 @@ tu_end_load_store_cond_exec(struct tu_cmd_buffer *cmd,
+@@ -1632,7 +1632,12 @@ r3d_src_load(struct tu_cmd_buffer *cmd,
+     * swizzling or swapping, that's done in the draw when reading/writing
+     * GMEM, so we need to fixup the swizzle and swap.
+     */
+-   if (override_swap)
++   /* Not so for linear images: GMEM ignores their swap, and store_cp_blit()
++    * applies it when it writes them back, so the load has to undo it.
++    */
++   const bool linear = pkt_field_get(A6XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE,
++                                     iview->RB_MRT_BUF_INFO) == TILE6_LINEAR;
++   if (override_swap && !linear)
+       tu_desc_set_swap<CHIP>(desc, WZYX);
+    tu_desc_set_swiz<CHIP>(desc, tu_swiz(X, Y, Z, W));
+ 
+@@ -5863,6 +5868,21 @@ tu_end_load_store_cond_exec(struct tu_cmd_buffer *cmd,
     tu_cs_emit_qw(cs, global_iova(cmd, dbg_one));
  }
  
@@ -72,7 +86,7 @@ index 714b103..6681414 100644
  template <chip CHIP>
  void
  tu_load_gmem_attachment(struct tu_cmd_buffer *cmd,
-@@ -5903,7 +5918,10 @@ tu_load_gmem_attachment(struct tu_cmd_buffer *cmd,
+@@ -5903,7 +5923,10 @@ tu_load_gmem_attachment(struct tu_cmd_buffer *cmd,
         cmd->state.pass->has_fdm ||
         /* Replicating unresolve seems to not work and the blob never uses it.
          */
@@ -84,7 +98,7 @@ index 714b103..6681414 100644
        if (load_common || load_stencil)
           tu_disable_draw_states(cmd, cs);
  
-@@ -6117,11 +6135,13 @@ tu_attachment_store_unaligned(struct tu_cmd_buffer *cmd, uint32_t a)
+@@ -6117,11 +6140,13 @@ tu_attachment_store_unaligned(struct tu_cmd_buffer *cmd, uint32_t a)
         * write into padding space. The one exception is linear levels which don't
         * have the required y padding in the layout (except for the last level)
         */

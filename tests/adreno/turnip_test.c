@@ -2,6 +2,7 @@
  * position, copies both into memory and compares every pixel. Then draws into memory of this program, which must stay as it was outside of the image.
  * The shaders are SPIR-V from tests/adreno/ (scripts/build-turnip.py --tests). TU_DEBUG=gmem or sysmem chooses the way of rendering.
  *   turnip-test [width height] */
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,9 +42,10 @@ static void set_area(VkCommandBuffer cb, uint32_t w, uint32_t h) {
 
 /* An image of w x h in the program's memory, loaded and half drawn over. spare: rows behind it that belong to the import. Returns the wrong pixels,
  * those outside of the image included. */
-static uint32_t draw_into_host(VkDevice d, VkQueue queue, VkCommandBuffer cb, VkFence fence, VkPipeline pipeline, uint32_t w, uint32_t h, uint32_t spare) {
+static uint32_t draw_into_host(VkDevice d, VkQueue queue, VkCommandBuffer cb, VkFence fence, VkPipeline pipeline, VkFormat format, uint32_t w, uint32_t h,
+                               uint32_t spare) {
     enum { ROW = 1024 }; /* pixels; a page */
-    const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+    const bool bgra = format == VK_FORMAT_B8G8R8A8_UNORM;
     const size_t bytes = 4ull * ROW * (h + spare);
     uint32_t *const host = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (host == MAP_FAILED) { puts("FAIL: mmap"); exit(1); }
@@ -91,11 +93,12 @@ static uint32_t draw_into_host(VkDevice d, VkQueue queue, VkCommandBuffer cb, Vk
     uint32_t wrong = 0;
     for (uint32_t y = 0; y < h + spare; ++y)
         for (uint32_t x = 0; x < ROW; ++x) {
-            const uint32_t drawn = (x & 255) | (y & 255) << 8 | ((x >> 8) << 4 | (y >> 8)) << 16 | 0xff000000u, i = y * ROW + x;
+            const uint32_t first = x & 255, third = (x >> 8) << 4 | (y >> 8), i = y * ROW + x;
+            const uint32_t drawn = (bgra ? third : first) | (y & 255) << 8 | (bgra ? first : third) << 16 | 0xff000000u;
             const uint32_t want = x < w && y < h / 2 ? drawn : 0xff000000u | i;
             if (host[i] != want && wrong++ < 4) printf("  host pixel %u,%u: %08x, expected %08x\n", x, y, host[i], want);
         }
-    printf("host memory %ux%u, %u spare rows: %u wrong\n", w, h, spare, wrong);
+    printf("host memory %ux%u %s, %u spare rows: %u wrong\n", w, h, bgra ? "BGRA" : "RGBA", spare, wrong);
     return wrong; /* the objects go with the process */
 }
 
@@ -172,32 +175,39 @@ int main(int argc, char **argv) {
     const VkPipelineShaderStageCreateInfo stages[] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vert, .pName = "main"},
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = frag, .pName = "main"}};
-    VkPipeline pipeline;
+    /* the same for images of the other byte order */
+    VkRenderPass bgra_pass;
+    CHECK(CreateRenderPass(d, &(VkRenderPassCreateInfo){.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, .attachmentCount = 1,
+        .pAttachments = &(VkAttachmentDescription){.format = VK_FORMAT_B8G8R8A8_UNORM, .samples = 1, .finalLayout = VK_IMAGE_LAYOUT_GENERAL},
+        .subpassCount = 1, .pSubpasses = &(VkSubpassDescription){.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS, .colorAttachmentCount = 1,
+            .pColorAttachments = &(VkAttachmentReference){0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}}}, NULL, &bgra_pass));
+    VkPipeline pipelines[2];
     double t = now_ms();
-    CHECK(CreateGraphicsPipelines(d, NULL, 1, &(VkGraphicsPipelineCreateInfo){.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .stageCount = 2, .pStages = stages,
-        .pVertexInputState = &(VkPipelineVertexInputStateCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO},
-        .pInputAssemblyState = &(VkPipelineInputAssemblyStateCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-            .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST},
-        .pViewportState = &(VkPipelineViewportStateCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1,
-            .scissorCount = 1},
-        .pDynamicState = &(VkPipelineDynamicStateCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2,
-            .pDynamicStates = (const VkDynamicState[]){VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR}},
-        .pRasterizationState = &(VkPipelineRasterizationStateCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .lineWidth = 1},
-        .pMultisampleState = &(VkPipelineMultisampleStateCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = 1},
-        .pColorBlendState = &(VkPipelineColorBlendStateCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1,
-            .pAttachments = &(VkPipelineColorBlendAttachmentState){.colorWriteMask = 15}},
-        .layout = layout, .renderPass = pass}, NULL, &pipeline));
-    printf("pipeline: %.1f ms\n", now_ms() - t);
+    for (int i = 0; i < 2; ++i)
+        CHECK(CreateGraphicsPipelines(d, NULL, 1, &(VkGraphicsPipelineCreateInfo){.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .stageCount = 2, .pStages = stages,
+            .pVertexInputState = &(VkPipelineVertexInputStateCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO},
+            .pInputAssemblyState = &(VkPipelineInputAssemblyStateCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+                .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST},
+            .pViewportState = &(VkPipelineViewportStateCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1,
+                .scissorCount = 1},
+            .pDynamicState = &(VkPipelineDynamicStateCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2,
+                .pDynamicStates = (const VkDynamicState[]){VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR}},
+            .pRasterizationState = &(VkPipelineRasterizationStateCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .lineWidth = 1},
+            .pMultisampleState = &(VkPipelineMultisampleStateCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = 1},
+            .pColorBlendState = &(VkPipelineColorBlendStateCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1,
+                .pAttachments = &(VkPipelineColorBlendAttachmentState){.colorWriteMask = 15}},
+            .layout = layout, .renderPass = i ? bgra_pass : pass}, NULL, &pipelines[i]));
+    printf("two pipelines: %.1f ms\n", now_ms() - t);
 
     VkCommandPool pool;
     CHECK(CreateCommandPool(d, &(VkCommandPoolCreateInfo){.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO}, NULL, &pool));
-    VkCommandBuffer cb[6]; /* 0: draw and copy, 1: draw only, for the time, others: draw_into_host */
-    CHECK(AllocateCommandBuffers(d, &(VkCommandBufferAllocateInfo){.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool, .commandBufferCount = 6}, cb));
+    VkCommandBuffer cb[8]; /* 0: draw and copy, 1: draw only, for the time, others: draw_into_host */
+    CHECK(AllocateCommandBuffers(d, &(VkCommandBufferAllocateInfo){.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool, .commandBufferCount = 8}, cb));
     for (int i = 0; i < 2; ++i) {
         CHECK(BeginCommandBuffer(cb[i], &(VkCommandBufferBeginInfo){.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT}));
         CmdBeginRenderPass(cb[i], &(VkRenderPassBeginInfo){.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = pass, .framebuffer = framebuffer,
             .renderArea = {{0, 0}, {w, h}}, .clearValueCount = 1, .pClearValues = &(VkClearValue){.color.float32 = {0.2f, 0.4f, 0.6f, 1}}}, VK_SUBPASS_CONTENTS_INLINE);
-        CmdBindPipeline(cb[i], VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        CmdBindPipeline(cb[i], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[0]);
         set_area(cb[i], w, h);
         CmdDraw(cb[i], 3, 1, 0, 0);
         CmdEndRenderPass(cb[i]);
@@ -237,8 +247,10 @@ int main(int argc, char **argv) {
         CHECK(WaitForFences(d, 1, &fence, VK_TRUE, 5000000000ull));
     }
     printf("clear and draw: %.3f ms each\n", (now_ms() - t) / 100);
-    static const uint32_t sizes[4][3] = {{1024, 32, 0}, {1024, 30, 2}, {1000, 29, 3}, {1024, 30, 0}};
-    for (int i = 0; i < 4; ++i) wrong += draw_into_host(d, queue, cb[2 + i], fence, pipeline, sizes[i][0], sizes[i][1], sizes[i][2]);
+    static const uint32_t sizes[6][4] = {{1024, 32, 0, 0}, {1024, 30, 2, 0}, {1000, 29, 3, 0}, {1024, 30, 0, 0}, {1024, 32, 0, 1}, {1024, 30, 0, 1}};
+    for (int i = 0; i < 6; ++i)
+        wrong += draw_into_host(d, queue, cb[2 + i], fence, pipelines[sizes[i][3]], sizes[i][3] ? VK_FORMAT_B8G8R8A8_UNORM : format, sizes[i][0], sizes[i][1],
+                                sizes[i][2]);
     puts(wrong ? "FAILED" : "ALL PASS");
     return wrong != 0;
 }

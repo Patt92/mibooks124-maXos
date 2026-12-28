@@ -28,6 +28,8 @@
   per build of the bundle. The login window stands still during that time.
 - **Large layers:** one buffer may have up to 128 MB. Safari's cinema mode uses layers of 50 MB.
 - **Row pitch:** a colour target whose pitch the GPU cannot use is drawn into an image of the driver and copied back.
+- **Byte order:** the end of a window's memory is exact, so images whose height is no multiple of the GPU's blocks are loaded by a draw instead of the usual
+  copy. For BGRA that draw has to undo the byte order ([turnip.patch](../../malum-metal/mesa/patches/turnip.patch)); otherwise red and blue change places.
 - **Shutdown:** the GMU has to be told to slumber before its power goes; otherwise its next start times out.
 
 ## Settings
