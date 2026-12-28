@@ -16,7 +16,7 @@ static const struct {
     {"1. GooglebookOS", L"\\A51\\a51-el2launch.efi", 0, OTHER},
     {"2. macOS", L"\\MALUM-EL2LAUNCH.EFI", 0, LOGO},
     {"3. macOS (Debug)", L"\\MALUM-EL2LAUNCH.EFI", 0, VERBOSE},
-    {"4. macOS (previous kernel)", L"\\MALUM-EL2PREV.EFI", 0, LOGO},
+    {"4. macOS (Test)", L"\\MALUM-EL2PREV.EFI", 0, LOGO},
     {"5. Power off", 0, RESET_SHUTDOWN, OTHER},
     {"6. Restart", 0, RESET_COLD, OTHER},
 };
