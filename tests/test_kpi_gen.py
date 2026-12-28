@@ -306,11 +306,26 @@ class TestSysctlHvVmmPresent(unittest.TestCase):
         struct.pack_into("<QQ", img, data_fo + 0x80, str_va, handler_va)
 
         self.assertEqual(gen_vma2_kpi.find_sysctl_hv_vmm_present(bytes(img), {}), handler_va)
+        self.assertEqual(gen_vma2_kpi.sysctl_handlers(bytes(img), "hv_vmm_present"), {data_fo + 0x88: handler_va})
+        with self.assertRaises(RuntimeError):
+            gen_vma2_kpi.find_sysctl_osvariant_status(bytes(img))
 
         # Corrupting prologue should fail cleanly
         struct.pack_into("<I", img, text_fo + 0x40, 0xD503201F)  # NOP
         with self.assertRaises(RuntimeError):
             gen_vma2_kpi.find_sysctl_hv_vmm_present(bytes(img), {})
+
+
+class TestRetarget(unittest.TestCase):
+    def test_keeps_the_chain(self) -> None:
+        fmt, base = gen_vma2_kpi.DYLD_CHAINED_PTR_64_KERNEL_CACHE, gen_vma2_kpi.VIRT_BASE
+        old = 0x80100E2E0352971C  # kern.osvariant_status in 26C91
+        new = gen_vma2_kpi.retarget_chained_ptr(old, base + 0x1DB5B90, fmt)
+        self.assertEqual(gen_vma2_kpi.decode_chained_ptr(new, fmt), base + 0x1DB5B90)
+        self.assertEqual(new >> 30, old >> 30)
+        for target, bad_fmt in ((base - 8, fmt), (base + (1 << 30), fmt), (base, None)):
+            with self.subTest(target=target, fmt=bad_fmt), self.assertRaises(RuntimeError):
+                gen_vma2_kpi.retarget_chained_ptr(old, target, bad_fmt)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@
 // other tasks get the read-only answers.
 #include "hotplug.hpp"
 #include "modes.hpp"
+#include "../monitor_control.hpp"
 #include "present_service.hpp"
 #include "service_class.hpp"
 
@@ -593,9 +594,9 @@ void publish_properties(IOService *node) noexcept {
 
     if (auto *attributes = kpi_OSDictionary_withCapacity(12)) {
         if (auto *product = kpi_OSDictionary_withCapacity(6)) {
-            set_str(product, "ManufacturerID", "MLM");
-            set_u32(product, "ProductID", 0x3568);
-            set_u32(product, "SerialNumber", 1);
+            set_str(product, "ManufacturerID", monitor::kMaker);
+            set_u32(product, "ProductID", monitor::kProduct);
+            set_u32(product, "SerialNumber", monitor::kSerial);
             set_str(product, "ProductName", "HDMI Display");
             set_u32(product, "WeekOfManufacture", 1);
             set_u32(product, "YearOfManufacture", 2026);

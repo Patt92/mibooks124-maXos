@@ -11,7 +11,7 @@
 ## How it works
 
 - **Keyboard:** the cover is a USB device (`2717:5032`). [xhci.cpp](../../malum-kext/xhci.cpp) publishes it as an ordinary HID keyboard. Volume keys go to macOS;
-  the brightness keys set the [backlight](display.md).
+  the brightness keys become F14 and F15 ([display](display.md)).
 - **Touchpad:** it is a Windows Precision Touchpad, for which macOS has no driver. [hid_touchpad.hpp](../../malum-kext/hid_touchpad.hpp) switches it into its touch mode
   and turns finger positions into a mouse with a wheel:
 

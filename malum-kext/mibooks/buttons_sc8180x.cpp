@@ -13,7 +13,7 @@ using namespace ravyn;
 
 constexpr uint64_t kCorePa = 0x0c440000ULL, kObserverPa = 0x0e600000ULL;
 constexpr uint32_t kChip = 0u, kPowerOn = 0x800u, kPin6 = 0xc500u, kStatus = 0x10u;
-constexpr uint32_t kConsumer = 0x0cu, kObjectBytes = 0x400u;
+constexpr uint32_t kKeyboard = 0x07u, kConsumer = 0x0cu, kObjectBytes = 0x400u;
 constexpr uint32_t kLookMs = 30u, kRepeatAfter = 15u, kRepeatEvery = 4u; /* looks */
 
 struct Button {
@@ -63,12 +63,12 @@ bool publish() noexcept {
     kpi_IORegistryEntry_setPropStr(service, "Transport", "SPMI");
     kpi_IORegistryEntry_setPropBool(service, "Built-In", true);
     if (!kpi_IOService_attach(service, resources) || !kpi_IOHIDEventService_start(service, resources)) return false;
-    s.service = service;
+    __atomic_store_n(&s.service, service, __ATOMIC_RELEASE);
     return true;
 }
 
-void send(uint32_t key, bool down) noexcept {
-    IOHIDEvent *event = kpi_IOHIDEvent_keyboardEvent(kpi_mach_absolute_time(), kConsumer, key, down, 0u);
+void send(uint32_t key, bool down, uint32_t on_page = kConsumer) noexcept {
+    IOHIDEvent *event = kpi_IOHIDEvent_keyboardEvent(kpi_mach_absolute_time(), on_page, key, down, 0u);
     if (!event) return;
     kpi_IOHIDEventService_dispatchEvent(s.service, event, 0u);
     kpi_OSObject_release(reinterpret_cast<const OSObject *>(event));
@@ -114,5 +114,8 @@ bool start() noexcept {
     int wanted = 1;
     (void)kpi_PE_parse_boot_argn("malum_buttons", &wanted, sizeof(wanted));
     return wanted != 0 && kpi_IOCreateThread(button_thread, nullptr) != nullptr;
+}
+void keyboard_key(uint32_t usage, bool down) noexcept {
+    if (__atomic_load_n(&s.service, __ATOMIC_ACQUIRE)) send(usage, down, kKeyboard);
 }
 } // namespace ravyn::sc8180x_buttons

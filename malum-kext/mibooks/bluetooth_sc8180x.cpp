@@ -4,6 +4,7 @@
  * Pins, clock and rates: the device's live.dts and the registers under GooglebookOS (2026-12-27). A thread polls the FIFOs every millisecond while
  * a program has the line open. */
 
+#include "backlight_sc8180x.hpp"
 #include "bluetooth_sc8180x.hpp"
 #include "char_device.hpp"
 #include "qcom/geni_uart.hpp"
@@ -292,13 +293,17 @@ bool publish() noexcept {
 } // namespace ravyn::sc8180x_bluetooth
 
 /* sysctl kern.hv_vmm_present, in place of the kernel's own handler (build_malum_kext.py). This kernel is made for virtual machines and says so;
- * bluetoothd then leaves every chip alone. It is told the truth, everybody else hears what they always have. */
+ * bluetoothd then leaves every chip alone, and corebrightnessd every display (MobileGestalt's IsVirtualDevice). These two are told the truth,
+ * everybody else hears what they always have. */
 extern "C" __attribute__((section(".text.malum_hooks"))) int malum_vmm_present(void *oid, void *, int, void *request) {
     char name[33] = {};
     kpi_proc_selfname(name, sizeof(name));
-    constexpr char kDaemon[] = "bluetoothd";
-    int present = 0;
-    for (uint32_t i = 0; i < sizeof(kDaemon); ++i)
-        if (name[i] != kDaemon[i]) present = 1;
+    const auto is = [&](const char *want) {
+        uint32_t i = 0;
+        while (want[i] && name[i] == want[i])
+            ++i;
+        return want[i] == name[i];
+    };
+    int present = is("bluetoothd") || (is("corebrightnessd") && ravyn::sc8180x_backlight::usable()) ? 0 : 1;
     return kpi_sysctl_handle_int(oid, &present, 0, request);
 }

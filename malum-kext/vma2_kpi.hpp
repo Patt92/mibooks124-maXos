@@ -295,6 +295,9 @@ ravyn::OSObject *kpi_OSCollectionIterator_getNextObject(void *iterator);
 void kpi_OSObject_retain(const ravyn::OSObject *self);
 void kpi_OSObject_release(const ravyn::OSObject *self);
 ravyn::OSData *kpi_OSData_withBytes(const void *bytes, unsigned int numBytes);
+bool kpi_OSData_serialize(const ravyn::OSData *self, ravyn::OSObject *serialize);
+/* An OSSerialize; editor and reference may be null. */
+ravyn::OSObject *kpi_OSSerialize_binaryWithCapacity(unsigned int capacity, void *editor, void *reference);
 
 /* IORegistryEntry / IOService / Display */
 struct PE_Video {
@@ -604,6 +607,9 @@ ravyn::IOWorkLoop *kpi_IOWorkLoop_workLoop(void);
 
 /* Serial (IORS232SerialStreamSync) & sysctl/proc helpers */
 int kpi_sysctl_handle_int(void *oidp, void *arg1, int arg2, void *req);
+int kpi_sysctl_handle_quad(void *oidp, void *arg1, int arg2, void *req);
+/* XNU's own handler of kern.osvariant_status. */
+int kpi_sysctl_osvariant_status(void *oidp, void *arg1, int arg2, void *req);
 void kpi_proc_selfname(char *buf, int size);
 bool kpi_PE_get_default(const char *property_name, void *property_ptr, unsigned int max_property);
 void kpi_IORS232SerialStreamSync_ctor(void *self, const ravyn::OSMetaClass *meta);

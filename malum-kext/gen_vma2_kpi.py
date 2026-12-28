@@ -91,6 +91,9 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_OSObject_retain", "__ZNK8OSObject6retainEv"),
     ("kpi_OSObject_release", "__ZNK8OSObject7releaseEv"),
     ("kpi_OSData_withBytes", "__ZN6OSData9withBytesEPKvj"),
+    ("kpi_OSData_serialize", "__ZNK6OSData9serializeEP11OSSerialize"),
+    ("kpi_OSSerialize_binaryWithCapacity",
+     "__ZN11OSSerialize18binaryWithCapacityEjPFPK15OSMetaClassBasePvPS_P12OSCollectionPK8OSSymbolS2_ES3_"),
     # IORegistryEntry, IOService & IOReporter
     ("kpi_IOService_getResourceService", "__ZN9IOService18getResourceServiceEv"),
     ("kpi_IOService_getPlatform", "__ZN9IOService11getPlatformEv"),
@@ -330,6 +333,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_kernel_task", "_kernel_task"),
     # Serial (IORS232SerialStreamSync) & sysctl/proc helpers (40-pin UART0 & Bluetooth CYW43455)
     ("kpi_sysctl_handle_int", "_sysctl_handle_int"),
+    ("kpi_sysctl_handle_quad", "_sysctl_handle_quad"),
     ("kpi_proc_selfname", "_proc_selfname"),
     ("kpi_PE_get_default", "_PE_get_default"),
     ("kpi_IORS232SerialStreamSync_ctor", "__ZN23IORS232SerialStreamSyncC2EPK11OSMetaClass"),
@@ -807,18 +811,11 @@ def find_oskext_s_kext_lock(raw: bytes, syms: dict[str, int]) -> int:
     raise RuntimeError(f"Could not resolve OSKext::sKextLock in {inner_va:#x}")
 
 
-def find_sysctl_hv_vmm_present(raw: bytes, syms: dict[str, int]) -> int:
-    """Resolve XNU's sysctl_hv_vmm_present handler dynamically from the kernelcache.
-
-    Uses the symbol table if present; otherwise locates the sysctl_oid entry whose
-    oid_name pointer targets "hv_vmm_present\0" and reads its adjacent oid_handler field.
-    """
-    if "_sysctl_hv_vmm_present" in syms:
-        return syms["_sysctl_hv_vmm_present"]
-
+def sysctl_handlers(raw: bytes, name: str) -> dict[int, int]:
+    """File offset of the oid_handler field -> handler VA, for every sysctl_oid whose oid_name points to this name."""
     magic, _, _, _, ncmds, _, _, _ = struct.unpack_from("<8I", raw, 0)
     if magic != 0xFEEDFACF:
-        raise RuntimeError("Invalid Mach-O magic while resolving sysctl_hv_vmm_present")
+        raise RuntimeError(f"Invalid Mach-O magic while resolving sysctl {name}")
     segs = []
     p = 32
     for _ in range(ncmds):
@@ -828,7 +825,7 @@ def find_sysctl_hv_vmm_present(raw: bytes, syms: dict[str, int]) -> int:
             segs.append((va, vs, fo, fs, sn.rstrip(b"\0").decode("latin1")))
         p += csz
 
-    needle = b"hv_vmm_present\x00"
+    needle = name.encode() + b"\0"
     str_vas: set[int] = set()
     search_from = 0
     while True:
@@ -843,34 +840,70 @@ def find_sysctl_hv_vmm_present(raw: bytes, syms: dict[str, int]) -> int:
                 str_vas.add(va0 + (str_off - fo))
                 break
     if not str_vas:
-        raise RuntimeError("String 'hv_vmm_present' not found in kernelcache")
+        raise RuntimeError(f"String '{name}' not found in kernelcache")
 
-    def va_to_exec_off(va: int) -> int | None:
-        for va0, _vs, fo, fs, sn in segs:
-            if "TEXT_EXEC" in sn and va0 <= va < va0 + fs:
-                return fo + (va - va0)
-        return None
+    def in_text(va: int) -> bool:
+        return any("TEXT_EXEC" in sn and va0 <= va < va0 + fs for va0, _vs, _fo, fs, sn in segs)
 
     fmt = chained_pointer_format(raw)
-    candidates: set[int] = set()
+    found: dict[int, int] = {}
     for _va0, _vs, fo, fs, sn in segs:
         if "DATA" not in sn:
             continue
         for off in range(fo, fo + fs - 16, 8):
-            name_ptr = decode_chained_ptr(struct.unpack_from("<Q", raw, off)[0], fmt)
-            if name_ptr not in str_vas:
+            if decode_chained_ptr(struct.unpack_from("<Q", raw, off)[0], fmt) not in str_vas:
                 continue
             handler_va = decode_chained_ptr(struct.unpack_from("<Q", raw, off + 8)[0], fmt)
-            exec_off = va_to_exec_off(handler_va)
-            if exec_off is None or exec_off + 4 > len(raw):
-                continue
-            insn = struct.unpack_from("<I", raw, exec_off)[0]
-            if insn in (0xD503237F, 0xD503245F):  # PACIBSP or BTI c
-                candidates.add(handler_va)
+            if in_text(handler_va):
+                found[off + 8] = handler_va
+    return found
 
+
+def find_sysctl_hv_vmm_present(raw: bytes, syms: dict[str, int]) -> int:
+    """XNU's handler of kern.hv_vmm_present, from the symbol table if it is there, otherwise through its sysctl_oid."""
+    if "_sysctl_hv_vmm_present" in syms:
+        return syms["_sysctl_hv_vmm_present"]
+    text = [(fo - va, va, va + fs) for va, fo, fs in _exec_segments(raw)] if raw else []
+    candidates = set()
+    for handler_va in sysctl_handlers(raw, "hv_vmm_present").values():
+        delta = next(d for d, lo, hi in text if lo <= handler_va < hi)
+        if struct.unpack_from("<I", raw, handler_va + delta)[0] in (0xD503237F, 0xD503245F):  # PACIBSP or BTI c
+            candidates.add(handler_va)
     if len(candidates) != 1:
         raise RuntimeError(f"Expected unique sysctl_hv_vmm_present handler, found {sorted(hex(c) for c in candidates)}")
     return candidates.pop()
+
+
+def find_sysctl_osvariant_status(raw: bytes) -> tuple[int, int]:
+    """File offset of the handler field of kern.osvariant_status and the handler's VA."""
+    found = sysctl_handlers(raw, "osvariant_status")
+    if len(found) != 1:
+        raise RuntimeError(f"Expected one sysctl osvariant_status, found {len(found)}")
+    return next(iter(found.items()))
+
+
+def retarget_chained_ptr(val: int, target_va: int, fmt: int | None) -> int:
+    """The same chained pointer, its place in the chain unchanged, with another target in the kernelcache."""
+    if fmt != DYLD_CHAINED_PTR_64_KERNEL_CACHE:
+        raise RuntimeError(f"Cannot retarget a pointer of format {fmt}")
+    offset = target_va - VIRT_BASE
+    if not 0 <= offset < 1 << 30:
+        raise RuntimeError(f"Target {target_va:#x} is outside the kernelcache")
+    return val & ~0x3FFFFFFF | offset
+
+
+def _exec_segments(raw: bytes) -> list[tuple[int, int, int]]:
+    """(VA, file offset, file size) of the segments with code."""
+    out = []
+    p = 32
+    for _ in range(struct.unpack_from("<I", raw, 16)[0]):
+        cmd, csz = struct.unpack_from("<2I", raw, p)
+        if cmd == 0x19:
+            sn, va, _vs, fo, fs = struct.unpack_from("<16s4Q", raw, p + 8)
+            if b"TEXT_EXEC" in sn:
+                out.append((va, fo, fs))
+        p += csz
+    return out
 
 
 def main() -> None:
@@ -892,6 +925,7 @@ def main() -> None:
         ld_lines.append("PROVIDE(kpi_clock_initialize_calendar = 0xfffffe00071f0000);")
         ld_lines.append("PROVIDE(kpi_IODMACommand_setSpecification = 0xfffffe00071f0100);")
         ld_lines.append("PROVIDE(kpi_OSKext_sKextLock = 0xfffffe00071f0200);")
+        ld_lines.append("PROVIDE(kpi_sysctl_osvariant_status = 0xfffffe00071f0300);")
         (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
         synth_slots = [
@@ -1059,6 +1093,7 @@ def main() -> None:
     ld_lines.append(f"PROVIDE(kpi_IODMACommand_setSpecification = {set_spec:#018x});")
     s_kext_lock = find_oskext_s_kext_lock(raw, syms)
     ld_lines.append(f"PROVIDE(kpi_OSKext_sKextLock = {s_kext_lock:#018x});")
+    ld_lines.append(f"PROVIDE(kpi_sysctl_osvariant_status = {find_sysctl_osvariant_status(raw)[1]:#018x});")
     (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
     # 2. Compute and verify exact vtable sizes & slot indices

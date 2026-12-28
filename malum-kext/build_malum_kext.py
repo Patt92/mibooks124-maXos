@@ -441,6 +441,14 @@ def main() -> None:
         raise RuntimeError("kernelcache already carries an older suite; inject into a fresh vma2_arm64_e.img")
     if "malum_vmm_present" in syms:
         struct.pack_into("<I", kc, vmm_target_va - VIRT_BASE, enc_b(vmm_target_va, syms["malum_vmm_present"]))
+    if "malum_osvariant_status" in syms:
+        field, handler_va = gen_vma2_kpi.find_sysctl_osvariant_status(ref)
+        fmt = gen_vma2_kpi.chained_pointer_format(ref)
+        pointer = struct.unpack_from("<Q", ref, field)[0]
+        if struct.unpack_from("<Q", kc, field)[0] != pointer:
+            raise RuntimeError("the handler of kern.osvariant_status is not Apple's any more")
+        struct.pack_into("<Q", kc, field, gen_vma2_kpi.retarget_chained_ptr(pointer, syms["malum_osvariant_status"], fmt))
+        print(f"[KEXT] kern.osvariant_status: {handler_va:#x} -> {syms['malum_osvariant_status']:#x}")
 
     args.kc_out.write_bytes(kc)
     print(

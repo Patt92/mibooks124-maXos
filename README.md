@@ -22,7 +22,7 @@ installed. macOS runs on the tablet from SSD and USB; a disk built from a clean 
 | Hardware | Status | Works | Missing |
 |---|---|---|---|
 | [Processor and memory](docs/hardware/processor.md) | ✅ | All 8 cores, fast cores preferred, up to full clock, heat limit, 7.39 GiB of RAM | Lower clock when idle |
-| [Display](docs/hardware/display.md) | ✅ | 2560 × 1600 at 60 Hz, 17 modes, dimming with the brightness keys, brightness kept over a restart | Brightness slider in macOS, external displays |
+| [Display](docs/hardware/display.md) | ✅ | 2560 × 1600 at 60 Hz, 17 modes, brightness slider and keys, brightness kept over a restart | External displays |
 | [GPU](docs/hardware/gpu.md) | ✅ | Adreno 680 driver, Metal rendering and compute through Turnip, desktop on the GPU, recovery after a hang | On the CPU: 4x MSAA, layered targets, cube and array textures, stored depth and stencil |
 | [Internal SSD and USB storage](docs/hardware/storage.md) | ✅ | Start from SSD or USB, reading and writing, SSD reads at 1.2 GB/s | Installer for the SSD, clean unmount of the root container |
 | [USB and Ethernet](docs/hardware/usb-ethernet.md) | ✅ | USB 3, hubs and docks, plugging at any time, RTL8153 at 1 Gbit/s | More than one Ethernet adapter |

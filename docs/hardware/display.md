@@ -5,9 +5,9 @@
 | 2560 × 1600 at 60 Hz | ✅ |
 | 17 modes, scale 2 by default | ✅ |
 | Frames turned and scaled by the GPU | ✅ |
+| Brightness slider in macOS | ✅ |
 | Dimming with Fn+F4 and Fn+F5 in 17 steps | ✅ |
 | Brightness kept over a restart | ✅ |
-| Brightness slider in macOS | ❌ |
 | External displays | ❌ |
 
 ## How it works
@@ -19,8 +19,13 @@
   The CPU adds the pointer. Without the GPU the CPU does all of it, but only for frames of the panel's size.
 - **Modes:** modes of another shape than the panel get black borders.
 - **Backlight:** [backlight_sc8180x.cpp](../../malum-kext/mibooks/backlight_sc8180x.cpp) drives the PWM of the power chip PMC8180C. The firmware leaves it at
-  full light without following a value; the first change puts the PWM in charge. The brightness keys set 17 steps, 20 % at the least. The level is
+  full light without following a value; the first change puts the PWM in charge. The lowest level is 20 % light. The level is
   written to a file under `/usr/local/malum` two seconds after the last change and restored at the next start.
+- **Brightness slider:** macOS sets external displays over DDC/CI. The same file offers it a display that answers these messages
+  ([monitor_control.hpp](../../malum-kext/monitor_control.hpp)). macOS does this only on a real Mac and with internal features on, so `corebrightnessd` alone is
+  told both.
+- **Brightness keys:** Control Center dims only a built-in display with a MacBook's brightness keys, and to macOS this one is external. The driver takes
+  them out of the keyboard's reports and sends F14 and F15, as external keyboards do. Until macOS has taken over it steps the light itself.
 - **Start:** the Apple logo comes from the IPSW ([bootlogo.py](../../malum-xlate/bootlogo.py)). A panic takes the panel back and shows its text.
 
 ## Settings

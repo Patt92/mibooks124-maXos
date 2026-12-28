@@ -138,7 +138,7 @@ void watch_plug(uint8_t idx, bool usb2, bool usb3) noexcept {
     g_lanes = wanted;
 }
 
-void media_key(uint32_t usage) noexcept { sc8180x_backlight::key(usage); }
+uint32_t media_key(uint32_t usage) noexcept { return sc8180x_backlight::key(usage); }
 
 /* Drop lines the CPU cached from an earlier report. */
 void sync_for_cpu(IOBufferMemoryDescriptor *buffer, uint32_t len) noexcept {
