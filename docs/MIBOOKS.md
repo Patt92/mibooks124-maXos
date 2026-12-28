@@ -11,13 +11,13 @@ build is 27.3.1 (26C91). See [Build and flash](../INSTALL.md) for the complete i
 | CPU and memory | XNU runs on all eight cores and reports 7.39 GiB of RAM. | XNU counts the two CPU clusters as one performance level; the driver makes it prefer the fast cores. |
 | Storage | macOS mounts its APFS root from USB, including through a USB 3 hub, and from the internal SSD (2026-12-28, see [Internal SSD](#internal-ssd)). | Keep backups. Until 2026-12-27 the driver did not report the stick's write cache; a restart then lost writes and damaged a volume. |
 | Display | The login window and desktop run on the internal panel. | 2560 × 1600 pixels, shown as 1280 × 800 at scale 2. A system that has saved the earlier mode needs Scale 2 in /Library/Preferences/com.apple.windowserver.displays.plist. Metal render passes and compute functions run on the Adreno 680 (experimental, see below). |
-| Keyboard and touchpad | Keyboard input, pointer movement, click and right-click work. | The touchpad presents as a mouse. Scroll behavior still needs device validation. |
+| Keyboard and touchpad | Keyboard input, pointer movement, click and right-click work, also after the cover was taken off and attached again. The volume buttons on the edge work. Confirmed by hand on 2026-12-28. | The touchpad presents as a mouse. Scroll behavior still needs device validation. |
 | Touchscreen | Tap, scrolling with a run-out, zoom, drag and right click ([gestures and helper](../malum-touch/README.md)). Clicks, zoom and scrolling confirmed by hand on 2026-12-28. | macOS has no touch gestures of its own; the driver imitates a trackpad. The pen is ignored. The helper for small buttons is not part of the image build yet. |
 | Video | Decoded on the CPU. | [Plan for the hardware decoder](VIDEO-DECODER-PLAN.md). |
 | Bluetooth | Headphones pair and play, with volume ([malum-bluetooth](../malum-bluetooth/README.md)). Confirmed by ear on 2026-12-27. | Their microphone (hands-free mode) does not work; an app that asks for it silences them. |
 | Sound | macOS lists the built-in speakers and the microphones, each with volume and mute. Headphones in the jack work. Confirmed by ear on 2026-12-27 and 28. | The jack's contact stuck at "taken" on 2026-12-28, under GooglebookOS too. A change it reports moves the sound; otherwise choose the output in macOS. After a start the speakers play. See below. |
-| Power | The driver reads temperature sensors and adjusts core clocks. | Leave sleep disabled. Reliable resume has not been demonstrated. |
-| Networking | Optional USB Ethernet and built-in Wi-Fi have carried IP traffic. | Wi-Fi needs extra files. Neither interface is required to boot or log in locally. |
+| Power | The driver reads temperature sensors and adjusts core clocks. macOS shows the battery: charge, charging and time left (2026-12-28), from the audio processor, which reports no cycle count. | Leave sleep disabled, for battery power too. Reliable resume has not been demonstrated. |
+| Networking | Optional USB Ethernet and built-in Wi-Fi have carried IP traffic. macOS sees the adapter go and come back (about 6 s until the link is up). | A dock that keeps its power from a charger may stay dark after it was moved; the port then reports no device at all until the dock starts anew. Wi-Fi needs extra files. Neither interface is required to boot or log in locally. |
 
 These observations come from development builds on physical hardware. They establish individual
 capabilities. Validation of a newly assembled image from a clean checkout remains outstanding.
@@ -62,6 +62,8 @@ a way to restore it from another system.
   intervening barrier for Kryo erratum 1286807.
 - **USB.** The [board drivers](../malum-kext/mibooks/) use the Type-C and keyboard DWC3 controllers
   with firmware PHY setup. Their SMMU streams use bypass mappings. This limits DMA isolation.
+  A hub's ports are looked at once a second, as its devices may start later than the hub. If a plug brings USB 2 but no USB 3, the driver reads which way
+  round it is from pin 38 and starts the PHY again for those lanes; this switch has not been seen at work yet.
   The precision touchpad translation is specific to the keyboard's `2717:5032` report layout.
 - **Display.** With `graphics.display` enabled, the framebuffer service takes over from the EL2
   console. It rotates and doubles changed tiles into the 1600 × 2560 firmware framebuffer.

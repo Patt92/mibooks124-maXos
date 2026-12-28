@@ -349,7 +349,8 @@ NO_SLEEP = {"System Sleep Timer": 0, "Disk Sleep Timer": 0, "DarkWakeBackgroundT
 def disable_sleep(data: Path) -> None:
     path = data / "Library/Preferences/com.apple.PowerManagement.plist"
     prefs = plistlib.loads(path.read_bytes()) if path.exists() else {}
-    prefs.setdefault("AC Power", {}).update(NO_SLEEP)
+    for source in ("AC Power", "Battery Power"):  # a tablet that shows macOS its battery uses the second one off the charger
+        prefs.setdefault(source, {}).update(NO_SLEEP)
     root_file(path, plistlib.dumps(prefs, fmt=plistlib.FMT_BINARY))
     print("[NVME-IMG] idle system, disk and display sleep and Power Nap are off", flush=True)
 

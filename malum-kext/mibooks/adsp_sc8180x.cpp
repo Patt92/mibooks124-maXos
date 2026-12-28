@@ -60,6 +60,14 @@ struct Adsp {
     using Link = Glink<MmioRegion, Adsp>;
     Link link;
     bool offered[Link::kChannels], usable[Link::kChannels];
+    /* The battery's channel, which this driver keeps to itself. Used on the link's thread only, but for the report and its number. */
+    struct Battery {
+        uint32_t channel; /* + 1; 0: none */
+        bool accept, subscribe, info, status;
+        uint64_t info_after, status_after; /* not to be asked for again before, us */
+        battery::Report report;
+        uint32_t number;
+    } power;
 
     MmioRegion block[kBlocks];
     platform::UncachedDmaRegion shared;
@@ -159,14 +167,73 @@ struct Adsp {
     }
     void opened(uint32_t c, const char *name) noexcept {
         klog("[ADSP] channel %u: %s\n", c, name);
+        uint32_t same = 0;
+        while (same < sizeof(battery::kChannel) && name[same] == battery::kChannel[same])
+            ++same;
+        if (same == sizeof(battery::kChannel)) {
+            power.channel = c + 1u;
+            power.accept = true;
+            return;
+        }
         tell(kName, c, nullptr, 0u);
     }
-    void ready(uint32_t c) noexcept { tell(kReady, c, nullptr, 0u); }
+    void ready(uint32_t c) noexcept {
+        if (power.channel == c + 1u) power.subscribe = power.info = power.status = true;
+        else tell(kReady, c, nullptr, 0u);
+    }
     void closed(uint32_t c) noexcept {
         klog("[ADSP] channel %u closed\n", c);
+        if (power.channel == c + 1u) {
+            power.channel = 0u;
+            power.accept = power.subscribe = power.info = power.status = false;
+            return;
+        }
         tell(kClosed, c, nullptr, 0u);
     }
-    void data(uint32_t c, const uint8_t *bytes, uint32_t size) noexcept { tell(kMessage, c, bytes, size); }
+    void data(uint32_t c, const uint8_t *bytes, uint32_t size) noexcept {
+        if (power.channel != c + 1u) {
+            tell(kMessage, c, bytes, size);
+            return;
+        }
+        kpi_IOLockLock(lock);
+        const battery::Report old = power.report;
+        const auto kind = battery::take(bytes, size, power.report);
+        const battery::Report r = power.report;
+        if (kind == battery::Kind::Info || kind == battery::Kind::Status) ++power.number;
+        kpi_IOLockUnlock(lock);
+        if (kind == battery::Kind::Changed) { /* comes every few seconds */
+            power.status = true;
+            if (r.notice == battery::kInfoChanged) power.info = true;
+        }
+        if (kind == battery::Kind::Info && (!old.has_info || old.full != r.full || old.design != r.design)) klog("[BATTERY] unit %u, design %u, full %u, %u mV, %u cycles\n", r.in_mah, r.design, r.full, r.design_mv, r.cycles);
+        if (kind == battery::Kind::Status && !old.has_status)
+            klog("[BATTERY] state %u, capacity %u, rate %u, %u mV, power 0x%x, source %u, temperature %u\n", r.state, r.capacity, r.rate, r.mv, r.power, r.source, r.temperature);
+    }
+    /* At most one request a round; it stays wanted until the processor has a buffer for it. The size is asked for once a minute at most, the state
+     * every 10 to 30 s. */
+    void serve_battery() noexcept {
+        if (!power.channel) return;
+        if (power.accept) {
+            power.accept = false;
+            link.accept(power.channel - 1u);
+            return;
+        }
+        const auto send = [&](bool &wanted, const battery::Request &r, uint32_t size) noexcept {
+            if (link.send(power.channel - 1u, &r, size) == Link::Send::Sent) wanted = false;
+        };
+        if (power.subscribe) send(power.subscribe, battery::subscribe(), battery::kSubscribeBytes);
+        else {
+            const uint64_t now = now_usec();
+            if (power.info && now >= power.info_after) {
+                send(power.info, battery::ask(battery::kInfo), battery::kAskBytes);
+                if (!power.info) power.info_after = now + 60000000u;
+            } else if ((power.status && now >= power.status_after) || (power.status_after && now >= power.status_after + 20000000u)) {
+                power.status = true;
+                send(power.status, battery::ask(battery::kStatus), battery::kAskBytes);
+                if (!power.status) power.status_after = now + 10000000u;
+            }
+        }
+    }
 
     static void put32(uint8_t *at, uint32_t v) noexcept {
         for (uint32_t i = 0; i < 4u; ++i)
@@ -224,6 +291,7 @@ struct Adsp {
         connected = true;
         for (uint32_t rounds = 0u; link.poll(); ++rounds) {
             from_program();
+            serve_battery();
             if (rounds % 16u == 0u && states.step(items.get(kStatesIn))) ipc.wr32(kIpc, kStateBell);
             kpi_IOSleep(2u);
         }
@@ -304,6 +372,14 @@ uint32_t take(uint8_t *record, uint32_t room, uint32_t milliseconds) noexcept {
     if (next) a.to_program.pop();
     kpi_IOLockUnlock(a.lock);
     return size;
+}
+uint32_t battery_report(qcom::battery::Report &report) noexcept {
+    if (!s_adsp) return 0u;
+    kpi_IOLockLock(s_adsp->lock);
+    report = s_adsp->power.report;
+    const uint32_t number = s_adsp->power.number;
+    kpi_IOLockUnlock(s_adsp->lock);
+    return number;
 }
 int put(const uint8_t *record, uint32_t size) noexcept {
     Adsp &a = *s_adsp;

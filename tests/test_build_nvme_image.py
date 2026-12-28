@@ -267,13 +267,13 @@ class TestServicesAndSleep(unittest.TestCase):
             bni.disable_sleep(self.data)
         self.assertEqual(plistlib.loads(path.read_bytes()), {"AC Power": {
             "TCPKeepAlivePref": 1, "Display Sleep Timer": 0, "System Sleep Timer": 0, "Disk Sleep Timer": 0,
-            "DarkWakeBackgroundTasks": 0}})
+            "DarkWakeBackgroundTasks": 0}, "Battery Power": bni.NO_SLEEP})
 
     def test_no_sleep_without_an_existing_file(self) -> None:
         with mock.patch("os.chown"), mock.patch("builtins.print"):
             bni.disable_sleep(self.data)
         prefs = plistlib.loads((self.data / "Library/Preferences/com.apple.PowerManagement.plist").read_bytes())
-        self.assertEqual(prefs, {"AC Power": bni.NO_SLEEP})
+        self.assertEqual(prefs, {"AC Power": bni.NO_SLEEP, "Battery Power": bni.NO_SLEEP})
 
     def test_no_screensaver_agent(self) -> None:
         with mock.patch("os.chown"), mock.patch("builtins.print"):
