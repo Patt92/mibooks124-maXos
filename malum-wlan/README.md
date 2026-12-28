@@ -1,7 +1,7 @@
 # malum-wlan
 
 Wi-Fi of the Mi Book S 12.4 (WCN3990). The firmware runs on the modem processor. macOS' own Wi-Fi menu
-and settings control it. Measurements and what is missing: [docs/MIBOOKS.md](../docs/MIBOOKS.md#wi-fi-wcn3990).
+and settings control it. How the driver works, measurements and what is missing: [docs/hardware/wifi.md](../docs/hardware/wifi.md).
 
 | Part | Where |
 |---|---|
@@ -12,7 +12,7 @@ and settings control it. Measurements and what is missing: [docs/MIBOOKS.md](../
 | First setup of the firmware (WLFW), on and off | [malum-modemd.pl](malum-modemd.pl), started by [local.malum.modemd.plist](local.malum.modemd.plist) |
 
 On the device: `malum-modemd.pl`, `malum-wland.pl`, `MalumStation.pm` and `MalumWpa.pm` in `/usr/local/malum/`, both plists in `/Library/LaunchDaemons/`, and in `/usr/local/malum/wlan-firmware/` the device's own
-`wlanmdsp.mbn` and ath10k's `board-2.bin` (GooglebookOS has both under `/lib/firmware`). The firmware is Qualcomm's and stays out of Git. Log:
+`wlanmdsp.mbn` and ath10k's `board-2.bin` (GooglebookOS has both under `/lib/firmware`). The image build puts all of it there; the firmware is in [third_party](../third_party/README.md). Log:
 `/private/var/log/malum-modemd.log`.
 
 Networks and passwords are macOS' business (known networks, keychain). Log of the program: `/private/var/log/malum-wland.log`. Networks in reach: `malum-wland.pl --scan --seconds 1`, after

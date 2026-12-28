@@ -108,7 +108,7 @@ Keep the previous boot file on the stick, start the new one by hand and work thr
 
 ## 6. After it boots
 
-- Update `SUPPORTED`, the defaults and the status in [MIBOOKS.md](MIBOOKS.md).
+- Update `SUPPORTED`, the defaults and the [hardware table](../README.md#hardware) with its documents.
 - Rebuild and commit the Metal bundle in `prebuilt/` only if it changed (see [prebuilt/README.md](../prebuilt/README.md)).
 - Run `python3 -m unittest` in `tests/`; the real-kernel tests need the extracted kernelcaches in
   `build/downloads/macos27-<version>-<build>/`.

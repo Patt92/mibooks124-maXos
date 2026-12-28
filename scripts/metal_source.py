@@ -15,13 +15,14 @@ RECORD = 'SOURCE.txt'
 
 
 def _files(root: Path):
+    # Documentation does not go into the bundle.
     for name in INPUTS:
         path = root / name
         if path.is_file():
             yield path
         elif path.is_dir():
             yield from (p for p in path.rglob('*')
-                        if p.is_file() and '__pycache__' not in p.parts and p.suffix != '.pyc')
+                        if p.is_file() and '__pycache__' not in p.parts and p.suffix not in ('.pyc', '.md'))
         else:
             raise FileNotFoundError(path)
 

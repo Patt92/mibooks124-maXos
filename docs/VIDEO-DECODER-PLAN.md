@@ -1,11 +1,11 @@
 # Plan: hardware video decoding on the Mi Book S
 
-Status: planned, nothing implemented (2026-12-27). macOS decodes on the CPU today.
+macOS decodes on the CPU. This is the plan for using the decoder of the chip.
 
 ## Why, and why not yet
 
 Apple's software decoders are fast enough on the tablet. Measured with AVAssetReader on synthetic clips, decoding only,
-eight cores, 2026-12-27:
+eight cores:
 
 | Clip | Frames per second | Needed |
 |---|---|---|

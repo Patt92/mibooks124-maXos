@@ -7,7 +7,7 @@ Kernel drivers, freestanding C++20 (`-ffreestanding -nostdlib -Wall -Wextra -Wer
 
 | Path | Contents |
 |---|---|
-| `<board>/` | One directory per board: entry point, host controllers, panel, clocks. [mibooks/](mibooks/) is the Mi Book S 12.4 ([notes](../docs/MIBOOKS.md)). |
+| `<board>/` | One directory per board: entry point, host controllers, panel, clocks. [mibooks/](mibooks/) is the Mi Book S 12.4 ([how each driver works](../docs/hardware/)). |
 | [display/](display/) | Display service for WindowServer (IOMobileFramebuffer), frame composition on the CPU, software Metal device |
 | `xhci.cpp`, `usb_storage.cpp`, `hid_touchpad.hpp`, `usb_ecm.hpp` | USB: hubs, keyboard, mouse, precision touchpad, mass storage, network adapters |
 | [qcom/](qcom/) | Shared memory, GLINK and QRTR: messages to the other processors of a Qualcomm chip |

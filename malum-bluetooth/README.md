@@ -14,7 +14,9 @@ The boot argument `bt-transport-override=1` (in [boards/mibooks.py](../malum-xla
 
 ## Install
 
-Firmware: `crbtfw21.tlv` and `crnv21.bin` from `/lib/firmware/qca` of GooglebookOS; not in Git. The address is `local-bd-address` in the device tree, whose
+The image build does all of this. By hand:
+
+Firmware: `crbtfw21.tlv` and `crnv21.bin` from `/lib/firmware/qca` of GooglebookOS, here in [third_party](../third_party/README.md). The address is `local-bd-address` in the device tree, whose
 bytes are in reverse order.
 
 ```bash
@@ -37,4 +39,4 @@ Then `launchctl disable system/com.apple.BlueTool` and a restart. Log: `/private
 
 - The driver polls the line every millisecond while it is open, and faster while bytes flow; there is no interrupt yet.
 - The chip's sleep protocol is off, because bluetoothd does not know it. The chip therefore uses more power when idle.
-- On 2026-12-27 ten setups in a row worked and a scan heard devices nearby. Pairing has not been tried yet.
+- The microphone of headphones (hands-free mode) does not work. A program that asks for it silences them.

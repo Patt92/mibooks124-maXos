@@ -36,7 +36,7 @@ contributors under the [MIT license](licenses/pectin.txt), used with permission.
 ## Companion Source Forks
 
 The `patches/`, `arm64/` and `tools/` trees named in items 1 to 5 (last kept under `old/`) were removed from
-the working tree on 2026-12-23. They exist only in the Git history; these notices stay for that history.
+the working tree. They exist only in the Git history; these notices stay for that history.
 
 1. **ravynOS / XNU / IOKit / Darwin (`src/ravynos`, branch `macos-bringup`)**
    - Upstream repository: `https://github.com/ravynsoft/ravynos.git`
@@ -77,6 +77,12 @@ the working tree on 2026-12-23. They exist only in the Git history; these notice
    - Upstream repository: `https://gitlab.freedesktop.org/mesa/mesa`
    - License: MIT License (Copyright Broadcom / Intel / Mesa contributors).
    - Generated V3D 7.1 CLE packet packing headers (`v3d_packet_v71_pack.h`, `v3d_packet_helpers.h`) use Mesa's MIT-licensed Broadcom CLE definitions.
+
+## Mi Book S boot chain
+
+`./system-image bootchain` and `stick` put files of other makers into the image: slbounce (BSD-3-Clause), qebspil (GPL-2.0), Microsoft's
+`tcblaunch.exe` and Qualcomm firmware, all from the GooglebookOS image by CerteKim. Images also hold Qualcomm's firmware for Wi-Fi, Bluetooth and the GPU.
+[third_party](third_party/README.md) has the files with origin and SHA-256.
 
 ## Mi Book S console font
 

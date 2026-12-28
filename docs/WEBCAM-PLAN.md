@@ -1,6 +1,6 @@
 # Front camera of the Mi Book S: plan
 
-Status: design, nothing built or run yet. Only the front camera is wanted. The rear one (Samsung S5K3L6, I2C 0x10, CSI PHY 0) stays without power and
+This is a design; no driver exists. Only the front camera is wanted. The rear one (Samsung S5K3L6, I2C 0x10, CSI PHY 0) stays without power and
 without a driver, as no Mac has one.
 
 ## Hardware (live device tree, GooglebookOS modules of kernel 6.18)

@@ -10,7 +10,7 @@
 | `air/` | Apple's shader bitcode (AIR) to Mesa NIR |
 | `MalumV3DMetal.m` and the headers around it | Metal objects, encoders and the CPU compositor. The file also holds calls for a V3D GPU, which stay unused. |
 | `mesa/` | Patches and compatibility headers for the Mesa build; `mesa/turnip/`: Turnip on the kernel driver of the Adreno 680 |
-| `plugin/adreno/` | Render passes on the Adreno 680 through Turnip ([MIBOOKS.md](../docs/MIBOOKS.md#gpu-adreno-680)) |
+| `plugin/adreno/` | Render passes on the Adreno 680 through Turnip ([gpu.md](../docs/hardware/gpu.md)) |
 | `tools/metallib.py` | Lists and extracts shaders from a `.metallib` |
 
 ## Building on Linux

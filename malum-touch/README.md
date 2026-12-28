@@ -24,6 +24,8 @@ The pointer is hidden until a mouse or touchpad moves it again.
 
 ## Install the helper
 
+The image build does this. By hand:
+
 ```bash
 clang --target=arm64-apple-macos15.0 -isysroot build/MacOSX.sdk -fuse-ld=lld -O2 -Wall -Wextra -fobjc-arc malum-touch/aim.m \
     -framework ApplicationServices -framework Foundation -lobjc -o malum-touch-aim
@@ -39,4 +41,3 @@ touch there would become.
 - WindowServer 27.3.1 decides by the property `HIDScrollResolution` (above 18) whether scrolling is in points or in lines of a wheel, and takes zoom only as
   `kIOHIDEventTypeScale`. A new macOS may do this differently.
 - Only the first user account (uid 501) can run the helper.
-- The helper is not part of the image build yet.

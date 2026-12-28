@@ -7,10 +7,10 @@ its `SOURCE.txt` matches the checked-out sources ([metal_source.py](../scripts/m
 
 | | |
 |---|---|
-| Build | 2026-12-28, `scripts/build-metal-bundle.py` on Linux |
-| Executable SHA-256 | `2c79681a54039cad15547654d0aa139b8ee2be85d3cd94919159bfc2254b9219` |
-| CDHashes | arm64 `0c3e3f48c7db527ab66ab77050e25f77a313ea3b`, arm64e `a45acb609b1a6f34b84ba70c63984a76de93237e` |
-| Run on a device | Mi Book S 12.4, 2026-12-28: WindowServer uses this file |
+| Build | `scripts/build-metal-bundle.py` on Linux |
+| Executable SHA-256 | `ee39499f543f93f07cdd8d3f7418d5e6c4d7473ae0cd1b18d561775a6f2c2d90` |
+| CDHashes | arm64 `b5738fbd6ba8000f470de418be2f4b06c785a0b2`, arm64e `e69448c0e50db8d791657ecb016bfe203ed23272` |
+| Run on a device | Mi Book S 12.4: WindowServer uses this file |
 
 It contains no Apple code. Parts of Mesa (MIT) and LLVM (Apache-2.0 WITH LLVM-exception) are linked in; their notices are in the bundle.
 The signature is ad hoc and does not cover the resources; trust comes from the CDHashes in the boot trust cache. Do not sign it again
@@ -22,3 +22,8 @@ To update it, after a run on the device:
 python3 scripts/build-metal-bundle.py --out build/metal/MalumMetal.bundle
 rm -r prebuilt/metal && cp -a build/metal prebuilt/metal
 ```
+
+## Programs for the tablet
+
+`bin/` has `malum-bluetool` ([source](../malum-bluetooth/malum-bluetool.c)) and `malum-touch-aim` ([source](../malum-touch/aim.m)), built with
+`python3 scripts/build-tablet-tools.py`. `SOURCES.txt` holds the SHA-256 of the sources; a test fails when they have changed since.

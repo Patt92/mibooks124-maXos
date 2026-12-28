@@ -1,0 +1,60 @@
+# GPU
+
+| Feature | Status |
+|---|---|
+| Adreno 680 driver at 670 MHz | ✅ |
+| Desktop and login window on the GPU | ✅ |
+| Metal rendering | ✅ |
+| Metal compute | ✅ |
+| Cache for finished programs | ✅ |
+| Isolation between programs | ✅ |
+| Restart after a hang | ✅ |
+| 4x MSAA, layered targets, cube and array textures, stored depth and stencil (drawn by the CPU) | ❌ |
+
+## How it works
+
+1. A program calls Metal. macOS loads [MalumMetal.bundle](../../malum-metal/README.md) as the driver.
+2. The bundle translates Apple's shader code (AIR) to Mesa's NIR and hands it to Turnip, Mesa's Vulkan driver for Adreno, which compiles it for the GPU.
+   One render pass becomes one submission ([mfadreno.h](../../malum-metal/plugin/adreno/mfadreno.h)).
+3. Turnip talks to the kernel driver through [tu_knl_malum.cc](../../malum-metal/mesa/turnip/tu_knl_malum.cc).
+4. The kernel driver ([gpu_driver_sc8180x.cpp](../../malum-kext/mibooks/gpu_driver_sc8180x.cpp), service MalumAccelerator) maps the program's memory and runs
+   the commands. [adreno_core.hpp](../../malum-kext/qcom/adreno_core.hpp) looks after power, the management unit (GMU) and the command ring.
+
+- **Isolation:** every client has its own translation tables and reaches only memory it imported itself.
+- **Hangs:** a submission that stands still for 2 s ends with an error and the GPU is restarted.
+- **Compute:** there is one GPU program per threadgroup size. It is built at the first dispatch while the CPU computes, and comes from the cache later
+  ([mfcpu_gpu_kernel.c](../../malum-metal/plugin/cpu/mfcpu_gpu_kernel.c)). Dispatches below 4096 threads stay on the CPU.
+- **Program cache:** finished programs lie in `malum-adreno` in the user's cache directory. The largest QuartzCore function takes 6 to 27 s to compile once
+  per build of the bundle. The login window stands still during that time.
+- **Large layers:** one buffer may have up to 128 MB. Safari's cinema mode uses layers of 50 MB.
+- **Row pitch:** a colour target whose pitch the GPU cannot use is drawn into an image of the driver and copied back.
+- **Shutdown:** the GMU has to be told to slumber before its power goes; otherwise its next start times out.
+
+## Settings
+
+- `malum_gpu=1` (boot argument) turns the driver on. The board's definition sets it; `malum_gpu=0` leaves drawing to the CPU.
+- The image build puts `a680_gmu.bin` and `a680_sqe.fw` ([third_party](../../third_party/README.md)) into `/usr/local/malum/gpu-firmware`.
+- The file `/private/var/db/malum_gpu_off` makes programs started afterwards draw on the CPU.
+
+## Good to know
+
+The memory stays at the throughput the firmware chose. A higher one brought no measurable gain and coincided with missing USB Ethernet.
+
+## Measurements
+
+`turnip-test`, one clear and one covering triangle per pass, mean of 100, all pixels as expected:
+
+| Target | Time per pass |
+|---|---|
+| 512 × 512 | 0.05 ms |
+| 2560 × 1600 | 0.41 ms |
+| 4096 × 4096 | 2.70 ms |
+
+## Finding wrong pixels
+
+Letters in `/private/tmp/malum_gpu_knobs` switch on checks. With C every draw is made on GPU and CPU, and one that differs is written to
+`/private/tmp/mfdraw-PID-N.bin`; the program built by [build-adreno-replay.py](../../scripts/build-adreno-replay.py) repeats it and names the first shader value
+that differs (`replay FILE probe`). With K the CPU computes every dispatch again and differences are logged.
+
+`scripts/build-turnip.py --sdk build/MacOSX.sdk --tests` builds Turnip and the programs `adreno-test` and `turnip-test` for the device.
+Host tests: `tests/test_adreno.py`, `tests/test_metal_raster.py`.

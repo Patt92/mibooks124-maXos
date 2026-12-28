@@ -34,6 +34,38 @@ class TestBootArgDocs(unittest.TestCase):
         self.assertEqual(missing, [], f"Boot-args missing from malum-kext/README.md table: {missing}")
 
 
+class TestHardwareDocs(unittest.TestCase):
+    """AGENTS.md, section 2: the README's hardware table and docs/hardware/ belong together and carry no dates."""
+
+    def setUp(self):
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        self.table = readme.split("## Hardware\n", 1)[1].split("\n## ", 1)[0]
+        self.docs = sorted((REPO_ROOT / "docs" / "hardware").glob("*.md"))
+
+    def test_every_row_has_its_own_document(self):
+        rows = [line for line in self.table.splitlines() if line.startswith("|")][2:]
+        links = [re.match(r"\| \[[^]]+\]\((docs/hardware/[a-z0-9-]+\.md)\) \| (?:✅|🚧|❌) \|", row) for row in rows]
+        self.assertTrue(rows and all(links), "a row without status or link to docs/hardware/")
+        self.assertEqual(sorted(m[1] for m in links), [d.relative_to(REPO_ROOT).as_posix() for d in self.docs])
+
+    def test_links_lead_to_files(self):
+        for doc in [*self.docs, REPO_ROOT / "README.md", REPO_ROOT / "docs" / "MIBOOKS.md"]:
+            for target in re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", doc.read_text(encoding="utf-8")):
+                if "://" not in target:
+                    self.assertTrue((doc.parent / target).exists(), f"{doc.name}: {target}")
+
+    def test_no_dates(self):
+        date = re.compile(r"\b20\d\d-\d\d|\b\d{1,2}\.\d{1,2}\.20\d\d|\b(?:January|February|March|April|May|June|July|August|September|October|November|December) 20\d\d")
+        docs = [*REPO_ROOT.glob("*.md"), *(REPO_ROOT / "docs").rglob("*.md"), *REPO_ROOT.glob("malum-*/README.md"), REPO_ROOT / "prebuilt" / "README.md"]
+        for doc in docs:
+            self.assertIsNone(date.search(doc.read_text(encoding="utf-8")), doc.relative_to(REPO_ROOT))
+
+    def test_documents_begin_with_ticks(self):
+        for doc in [*self.docs, REPO_ROOT / "docs" / "MIBOOKS.md"]:
+            head = doc.read_text(encoding="utf-8").split("\n## ", 1)[0]
+            self.assertRegex(head, r"(?m)^\|[^|]+\| (?:✅|❌) \|", doc.name)
+
+
 class TestMalumPackCli(unittest.TestCase):
     def test_defaults(self):
         mod = _load_malum_pack()
