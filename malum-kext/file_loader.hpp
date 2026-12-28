@@ -40,4 +40,17 @@ inline LoadedFile load_file(const char *path, uint32_t most, uint32_t wait_secon
     return f;
 }
 
+/* Replaces the content of a file, which it creates for root to write and all to read. 0 or an error number. */
+inline int save_file(const char *path, const void *bytes, uint32_t size) noexcept {
+    constexpr int kFwrite = 2, kCreate = 0x200, kTruncate = 0x400, kSystemSpace = 2, kEio = 5;
+    vnode *file = nullptr;
+    int error = kpi_vnode_open(path, kFwrite | kCreate | kTruncate, 0644, 0, &file, kpi_vfs_context_current());
+    if (error) return error;
+    int left = static_cast<int>(size);
+    error = kpi_vn_rdwr(1, file, static_cast<char *>(const_cast<void *>(bytes)), static_cast<int>(size), 0, kSystemSpace, 0,
+                        kpi_vfs_context_ucred(kpi_vfs_context_current()), &left, kpi_current_proc());
+    const int closed = kpi_vnode_close(file, kFwrite, kpi_vfs_context_current());
+    return error ? error : closed ? closed : left ? kEio : 0;
+}
+
 } // namespace ravyn

@@ -23,6 +23,19 @@ constexpr uint32_t level_of(uint32_t value, uint32_t most) noexcept {
     return level;
 }
 
+/* One or two digits and perhaps a newline. The level, or -1. */
+constexpr int parse(const char *text, uint32_t size) noexcept {
+    uint32_t level = 0u, digits = 0u;
+    while (digits < size && digits < 2u && text[digits] >= '0' && text[digits] <= '9')
+        level = level * 10u + static_cast<uint32_t>(text[digits++] - '0');
+    const bool ends = digits == size || (digits + 1u == size && text[digits] == '\n');
+    return digits && ends && level <= kSteps ? static_cast<int>(level) : -1;
+}
+struct Text {
+    char at[3];
+};
+constexpr Text print(uint32_t level) noexcept { return {{static_cast<char>('0' + level / 10u), static_cast<char>('0' + level % 10u), '\n'}}; }
+
 inline constexpr uint32_t kUp = 0x6fu, kDown = 0x70u; /* consumer page */
 inline constexpr uint32_t kRepeatAfterMs = 400u, kRepeatMs = 80u;
 struct Keys {

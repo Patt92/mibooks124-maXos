@@ -53,6 +53,10 @@ static void levels() {
             CHECK(level_of(duty(l, most), most) == l && (!l || duty(l, most) > duty(l - 1u, most)));
         CHECK(level_of(0u, most) == 0u);
     }
+    for (uint32_t l = 0; l <= kSteps; ++l)
+        CHECK(parse(print(l).at, 3u) == static_cast<int>(l));
+    CHECK(parse("7", 1u) == 7 && parse("7\n", 2u) == 7 && parse("16", 2u) == 16);
+    CHECK(parse("17", 2u) == -1 && parse("", 0u) == -1 && parse("\n", 1u) == -1 && parse("1x", 2u) == -1 && parse("016", 3u) == -1 && parse("-1", 2u) == -1);
     Keys k{};
     CHECK(k.step(0u, 0u) == 0 && k.step(0xe9u, 1u) == 0 && k.step(kDown, 10u) == -1 && k.step(kDown, 30u) == 0);
     CHECK(k.step(kDown, 410u) == -1 && k.step(kDown, 430u) == 0 && k.step(kDown, 490u) == -1);
