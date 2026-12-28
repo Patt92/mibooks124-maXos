@@ -101,6 +101,10 @@ struct Driver {
     Import import[kMostImports];
     uint64_t wired;
     uint32_t mhz, runs, failures, recoveries;
+    struct { /* since the last report */
+        uint64_t since, busy, queued;
+        uint32_t runs, longer, longest;
+    } load;
     bool ready;
     const char *refusal;
 };
@@ -223,6 +227,17 @@ adreno::Outcome run_commands(Program &p, const adreno::Commands *list, uint32_t 
     const adreno::Outcome o = s_driver->core.run(p.space.root(), p.stale, list, count);
     p.stale = false;
     ++s_driver->runs;
+    auto &l = s_driver->load;
+    l.busy += o.microseconds;
+    if (o.microseconds > 400u) ++l.longer;
+    if (o.microseconds > l.longest) l.longest = o.microseconds;
+    if (++l.runs == 16384u) {
+        const uint64_t now = now_usec(), all = now - l.since;
+        if (l.since)
+            klog("[ADRENO] %u runs in %llu ms: GPU busy %llu ms, others waited %llu ms, %u longer than 0.4 ms, longest %u us\n", l.runs, all / 1000u,
+                 l.busy / 1000u, l.queued / 1000u, l.longer, l.longest);
+        l = {now, 0u, 0u, 0u, 0u, 0u};
+    }
     if (o.done) return o;
     if (s_driver->failures++ < 32u)
         klog("[ADRENO] commands at 0x%llx failed after %u us: status 0x%x, fault 0x%x, protection 0x%x, translation 0x%x at 0x%llx\n", list[0].address,
@@ -277,7 +292,9 @@ IOReturn external(void *self, uint32_t selector, IOExternalMethodArguments *args
     uint64_t *out = a.scalarOutput;
     a.scalarOutputCount = shape.out;
     Driver &d = *s_driver;
+    const uint64_t asked = now_usec();
     platform::ScopedIoLock guard(d.lock);
+    d.load.queued += now_usec() - asked;
     if (selector == 0u) {
         const uint64_t v[] = {d.ready ? 3u : 0u, d.core.gmu_version(), d.mhz, d.runs, d.failures, d.recoveries};
         for (uint32_t i = 0; i < 6u; ++i) out[i] = v[i];

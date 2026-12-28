@@ -55,6 +55,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IORecursiveLockUnlock", "_IORecursiveLockUnlock"),
     ("kpi_ml_set_interrupts_enabled", "_ml_set_interrupts_enabled"),
     ("kpi_assert_wait_deadline", "_assert_wait_deadline"),
+    ("kpi_assert_wait_deadline_with_leeway", "_assert_wait_deadline_with_leeway"),
     ("kpi_thread_block", "_thread_block"),
     ("kpi_thread_wakeup_prim", "_thread_wakeup_prim"),
     ("kpi_IOService_registerInterrupt", "__ZN9IOService17registerInterruptEiP8OSObjectPFvS1_PvPS_iES2_"),

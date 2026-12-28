@@ -28,6 +28,26 @@ uint8_t *panel = nullptr;
 uint32_t panel_stride = 0u;
 IOSurfaceRoot *root = nullptr;
 uint64_t last_frame_us = 0u, panel_phys = 0u;
+/* Time from one desktop frame to the next: below 20, 28, 38, 55 ms, longer. A pause of half a second is none. */
+constexpr uint32_t kSteps = 4u, kStepUs[kSteps] = {20000u, 28000u, 38000u, 55000u};
+struct {
+    uint64_t before, longest;
+    uint32_t frames, count[kSteps + 1u];
+} pace{};
+
+void note_pace(uint64_t now) noexcept {
+    const uint64_t since = now - pace.before;
+    pace.before = now;
+    if (since > 500000u) return;
+    uint32_t step = 0u;
+    while (step < kSteps && since >= kStepUs[step]) ++step;
+    ++pace.count[step];
+    if (since > pace.longest) pace.longest = since;
+    if (++pace.frames < 600u) return;
+    klog("[MALUM-GUI] 600 frames: %u below 20 ms, %u below 28, %u below 38, %u below 55, %u longer, longest %llu us\n", pace.count[0], pace.count[1], pace.count[2],
+         pace.count[3], pace.count[4], pace.longest);
+    pace = {now, 0u, 0u, {}};
+}
 bool taken = false; /* the panel is WindowServer's, the console is off */
 
 /* ---- by the GPU ---- */
@@ -273,6 +293,7 @@ IOReturn submit(task_t task, const Request &wanted) noexcept {
     /* WindowServer relies on the display for its pace; without a vertical blank interrupt the clock has to do. The pointer's swaps come from a thread
      * with a pace of its own; sleeping here for them would hold up the next frame. */
     if (r.desktop) {
+        note_pace(end);
         if (end - last_frame_us < kFrameUs) kpi_IOSleep(static_cast<uint32_t>((kFrameUs - (end - last_frame_us)) / 1000u));
         last_frame_us = now_usec();
     }

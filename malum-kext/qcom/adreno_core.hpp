@@ -109,7 +109,8 @@ class Core {
         put(time_stamp(kKernelBase + kResults, serial));
         const uint64_t begin = now_usec();
         kick();
-        /* Most passes take well under a millisecond: watching for that long is cheaper than sleeping past the end. */
+        /* Most passes take well under a millisecond: watching for that long is cheaper than sleeping. After it, naps of a tenth: IOSleep(1)
+         * overslept the end of every longer pass by a millisecond or more, and all programs wait in one line. */
         for (;;) {
             if (own_word(kResults) == serial) {
                 o.done = true;
@@ -118,7 +119,7 @@ class Core {
             const uint64_t passed = now_usec() - begin;
             if (passed > kMostMicroseconds) break;
             if (passed < 400u) udelay(5u);
-            else kpi_IOSleep(1u);
+            else nap(100u);
         }
         o.microseconds = static_cast<uint32_t>(now_usec() - begin);
         o.status = rd(kGpu, 0x210u << 2);
@@ -130,6 +131,14 @@ class Core {
             o.done = false;
         }
         return o;
+    }
+    /* Sleeps that long and no longer: the timer is critical, so XNU does not put it off to join others. */
+    void nap(uint32_t us) const noexcept {
+        uint64_t length = 0u;
+        kpi_nanoseconds_to_absolutetime(static_cast<uint64_t>(us) * 1000u, &length);
+        constexpr uint32_t kUninterruptible = 0u, kSystemCritical = 1u; /* THREAD_UNINT, TIMEOUT_URGENCY_SYS_CRITICAL */
+        (void)kpi_assert_wait_deadline_with_leeway(const_cast<uint32_t *>(&serial_), kUninterruptible, kSystemCritical, kpi_mach_absolute_time() + length, 0u);
+        (void)kpi_thread_block(nullptr);
     }
     /* After run() failed without a translation fault, or the fault left it hanging: does it still take commands? */
     bool alive() const noexcept { return own_word(kResults) == serial_; }

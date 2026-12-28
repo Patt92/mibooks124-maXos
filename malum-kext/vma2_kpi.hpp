@@ -251,6 +251,7 @@ void kpi_IORecursiveLockUnlock(ravyn::IORecursiveLock *lock);
 extern ravyn::IORecursiveLock *kpi_OSKext_sKextLock;
 bool kpi_ml_set_interrupts_enabled(bool enable);
 int kpi_assert_wait_deadline(void *event, uint32_t interruptible, uint64_t deadline);
+int kpi_assert_wait_deadline_with_leeway(void *event, uint32_t interruptible, uint32_t urgency, uint64_t deadline, uint64_t leeway);
 int kpi_thread_block(void (*continuation)(void *, int));
 int kpi_thread_wakeup_prim(void *event, bool one_thread, int result);
 ravyn::IOReturn kpi_IOService_registerInterrupt(ravyn::IOService *self, int source, ravyn::OSObject *target,
