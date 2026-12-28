@@ -257,6 +257,7 @@ def summary(cfg):
           (f" ({'root' if ssh['root'] else account['name']}, {ssh['authorized_keys']})" if ssh['enabled'] else ''))
     print(f"Bildausgabe: {mode(gfx['display'])} · Metal: {mode(gfx['metal'])}")
     print(f"Touchscreen: Scrollweg {cfg['touch']['scroll_percent']} % · Schwung {cfg['touch']['momentum_percent']} %")
+    print(f"Interne SSD beschreibbar: {mode(cfg['storage']['write_ssd'])}")
     print(f"Ruhezustand: {mode(cfg['power']['sleep'])} · Bildschirmschoner: {mode(cfg['power']['screensaver'])}"
           f" · abgeschaltete Dienste: {len(cfg['services']['disabled'])}"
           f" (services.disabled im Profil) · abgeschaltete Feature-Flags: "
@@ -318,6 +319,7 @@ def configure(path: Path) -> None:
         ssh['authorized_keys'] = ask('Datei mit einem öffentlichen OpenSSH-Schlüssel', ssh['authorized_keys'])
     gfx['display'] = yn('Grafische Oberfläche statt Textkonsole?', gfx['display'])
     gfx['metal'] = yn('Metal-Paket installieren (die Oberfläche braucht es)?', gfx['metal'])
+    cfg['storage']['write_ssd'] = yn('Darf macOS auf die interne SSD schreiben (nötig, wenn es von ihr startet)?', cfg['storage']['write_ssd'])
     cfg['power']['sleep'] = yn('Ruhezustand und Bildschirm-Ruhezustand erlauben (das Gerät wacht nicht wieder auf)?',
                                cfg['power']['sleep'])
     cfg['power']['screensaver'] = yn('Bildschirmschoner nach 20 Minuten (Aerial-Video)?',

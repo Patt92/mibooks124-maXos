@@ -17,7 +17,7 @@ from pathlib import Path
 import boards
 
 HERE = Path(__file__).resolve().parent
-# GooglebookOS a51 image of 2026-12-23.
+# GooglebookOS a51 image, release v2026.12.23.
 LAUNCHER_SHA256 = "88c2cd932692c49e36fcaa2c4011cc007a05227325ac26b5ce221c3450d76fab"
 OLD_PATH = "\\A51\\Image"
 NEW_PATH = "\\MALUM.EFI"
@@ -27,10 +27,10 @@ def utf16z(text: str) -> bytes:
     return (text + "\0").encode("utf-16-le")
 
 
-def patch_launcher(data: bytes, sha256: str = LAUNCHER_SHA256) -> bytes:
+def patch_launcher(data: bytes, sha256: str = LAUNCHER_SHA256, *, path: str = NEW_PATH) -> bytes:
     if hashlib.sha256(data).hexdigest() != sha256:
         raise ValueError("unknown a51-el2launch.efi (SHA-256 differs); check the new launcher before patching it")
-    old, new = utf16z(OLD_PATH), utf16z(NEW_PATH)
+    old, new = utf16z(OLD_PATH), utf16z(path)
     if len(old) != len(new) or data.count(old) != 1:
         raise ValueError(f"expected exactly one {OLD_PATH} in the launcher")
     return data.replace(old, new)
@@ -97,12 +97,15 @@ PE_FLAGS = ["--target=aarch64-unknown-windows", "-ffreestanding", "-fno-builtin"
             "-fno-stack-protector", "-Os", "-Wall", "-Wextra", "-Werror"]
 
 
-def build_menu(out: Path) -> Path:
-    """The boot menu of the internal SSD (efi/menu.c)."""
+def build_menu(out: Path, mac_only: bool = False, env: dict | None = None) -> Path:
+    """The boot menu (efi/menu.c): next to GooglebookOS, or of a disk with macOS alone (bootchain.py)."""
     out.mkdir(parents=True, exist_ok=True)
-    obj, efi = out / "menu.obj", out / "malum-menu.efi"
-    subprocess.run(["clang", *PE_FLAGS, "-c", str(HERE / "efi/menu.c"), "-o", str(obj)], check=True)
-    subprocess.run(["lld-link", "/subsystem:efi_application", "/entry:efi_main", "/nodefaultlib", "/timestamp:0", f"/out:{efi}", str(obj)], check=True)
+    name = "malum-menu-mac" if mac_only else "malum-menu"
+    obj, efi = out / f"{name}.obj", out / f"{name}.efi"
+    subprocess.run(["clang", *PE_FLAGS, *(["-DMALUM_MAC_ONLY"] if mac_only else []), "-c", str(HERE / "efi/menu.c"), "-o", str(obj)],
+                   check=True, env=env)
+    subprocess.run(["lld-link", "/subsystem:efi_application", "/entry:efi_main", "/nodefaultlib", "/timestamp:0", f"/out:{efi}", str(obj)],
+                   check=True, env=env)
     return efi
 
 

@@ -1,4 +1,5 @@
-/* Boot menu of the Mi Book S's internal SSD. GRUB draws along the panel, which is mounted turned; this menu draws landscape and larger. GRUB starts it
+/* With MALUM_MAC_ONLY: the menu of a disk with macOS alone (bootchain.py), started by the firmware itself.
+ * Otherwise: boot menu of the Mi Book S's internal SSD. GRUB draws along the panel, which is mounted turned; this menu draws landscape and larger. GRUB starts it
  * and still has the same entries, for when this program finds no usable panel and returns. The entries' numbers are those of grub.cfg. */
 #include "uefi.h"
 #include "../font8x8.h"
@@ -13,14 +14,26 @@ static const struct {
     uint32_t reset;
     enum { OTHER, LOGO, VERBOSE } look; /* whether malum.efi shows the logo or text */
 } g_entries[] = {
+#ifdef MALUM_MAC_ONLY
+    {"1. macOS", L"\\MALUM-EL2LAUNCH.EFI", 0, LOGO},
+    {"2. macOS (Debug)", L"\\MALUM-EL2LAUNCH.EFI", 0, VERBOSE},
+    {"3. macOS (Testing)", L"\\MALUM-EL2TEST.EFI", 0, LOGO},
+    {"4. macOS (Previous Kernel)", L"\\MALUM-EL2OLD.EFI", 0, LOGO},
+#else
     {"1. GooglebookOS", L"\\A51\\a51-el2launch.efi", 0, OTHER},
     {"2. macOS", L"\\MALUM-EL2LAUNCH.EFI", 0, LOGO},
     {"3. macOS (Debug)", L"\\MALUM-EL2LAUNCH.EFI", 0, VERBOSE},
     {"4. macOS (Test)", L"\\MALUM-EL2PREV.EFI", 0, LOGO},
+#endif
     {"5. Power off", 0, RESET_SHUTDOWN, OTHER},
     {"6. Restart", 0, RESET_COLD, OTHER},
 };
-enum { ENTRIES = sizeof(g_entries) / sizeof(g_entries[0]), DEFAULT_ENTRY = 1, LEFT = 480, FIRST_ROW = 5 };
+#ifdef MALUM_MAC_ONLY
+enum { DEFAULT_ENTRY = 0, TESTING_ENTRY = 2 };
+#else
+enum { DEFAULT_ENTRY = 1 };
+#endif
+enum { ENTRIES = sizeof(g_entries) / sizeof(g_entries[0]), LEFT = 480, FIRST_ROW = 5 };
 
 static efi_system_table *g_st;
 static efi_gop *g_gop;
@@ -129,13 +142,35 @@ static void start(efi_handle self, uint32_t which) {
     (void)g_st->con_out->set_attribute(g_st->con_out, EFI_TEXT_WHITE);
 }
 
+#ifdef MALUM_MAC_ONLY
+/* Whether MALUM-ONCE lay next to this program; it is gone then. If it cannot be removed it does not count, or every start would be the test. */
+static int once(efi_handle self) {
+    static const efi_guid loaded_guid = {0x5b1b31a1, 0x9562, 0x11d2, {0x8e, 0x3f, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
+    static const efi_guid fs_guid = {0x964e5b22, 0x6459, 0x11d2, {0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
+    efi_loaded_image *me = 0;
+    efi_file_system *fs = 0;
+    efi_file *root = 0, *file = 0;
+    int found = 0;
+    if (EFI_IS_ERROR(g_st->boot->handle_protocol(self, &loaded_guid, (void **)&me)) ||
+        EFI_IS_ERROR(g_st->boot->handle_protocol(me->device, &fs_guid, (void **)&fs)) || EFI_IS_ERROR(fs->open_volume(fs, &root)))
+        return 0;
+    if (!EFI_IS_ERROR(root->open(root, &file, L"MALUM-ONCE", EFI_FILE_READ | EFI_FILE_WRITE, 0))) found = file->remove(file) == 0;
+    (void)root->close(root);
+    return found;
+}
+#endif
+
 efi_status efi_main(efi_handle self, efi_system_table *st) {
     static const efi_guid gop_guid = {0x9042a9de, 0x23dc, 0x4a38, {0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a}};
     g_st = st;
-    if (EFI_IS_ERROR(st->boot->locate_protocol(&gop_guid, 0, (void **)&g_gop)) || !g_gop->mode || !g_gop->mode->info) return EFI_UNSUPPORTED;
+#ifdef MALUM_MAC_ONLY
+    (void)st->boot->set_watchdog(0, 0, 0, 0); /* the firmware restarts after five minutes otherwise; GRUB did this before */
+    if (once(self)) start(self, TESTING_ENTRY);
+#endif
+    if (EFI_IS_ERROR(st->boot->locate_protocol(&gop_guid, 0, (void **)&g_gop)) || !g_gop->mode || !g_gop->mode->info) goto no_panel;
     g_wide = g_gop->mode->info->height;
     g_high = g_gop->mode->info->width;
-    if (g_wide > LINES_MAX || g_wide < g_high || g_wide < 3 * LEFT || g_high < (FIRST_ROW + ENTRIES + 3) * ROW) return EFI_UNSUPPORTED;
+    if (g_wide > LINES_MAX || g_wide < g_high || g_wide < 3 * LEFT || g_high < (FIRST_ROW + ENTRIES + 3) * ROW) goto no_panel;
     uint32_t chosen = DEFAULT_ENTRY, left = SECONDS * POLLS_PER_SECOND; /* left 0: no clock */
     screen(chosen, 0);
     clock(SECONDS);
@@ -161,4 +196,9 @@ efi_status efi_main(efi_handle self, efi_system_table *st) {
         left = 0;
         screen(chosen, "It did not start. Choose again.");
     }
+no_panel:
+#ifdef MALUM_MAC_ONLY
+    start(self, DEFAULT_ENTRY); /* there is no GRUB to return to */
+#endif
+    return EFI_UNSUPPORTED;
 }

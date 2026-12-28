@@ -61,7 +61,8 @@ typedef struct {
     efi_status (*exit_boot_services)(efi_handle image, uint64_t map_key);
     void *next_monotonic;
     efi_status (*stall)(uint64_t microseconds);
-    void *set_watchdog, *connect_controller, *disconnect_controller;
+    efi_status (*set_watchdog)(uint64_t seconds, uint64_t code, uint64_t size, const uint16_t *data); /* 0 s: off */
+    void *connect_controller, *disconnect_controller;
     void *open_protocol, *close_protocol, *open_protocol_info, *protocols_per_handle;
     efi_status (*locate_handle_buffer)(uint32_t search, const efi_guid *guid, void *key, uint64_t *count,
                                        efi_handle **handles);
@@ -155,6 +156,7 @@ _Static_assert(offsetof(efi_boot_services, load_image) == 200, "LoadImage offset
 _Static_assert(offsetof(efi_text_output, clear_screen) == 48, "ClearScreen offset");
 _Static_assert(offsetof(efi_boot_services, exit_boot_services) == 232, "ExitBootServices offset");
 _Static_assert(offsetof(efi_boot_services, stall) == 248, "Stall offset");
+_Static_assert(offsetof(efi_boot_services, set_watchdog) == 256, "SetWatchdogTimer offset");
 _Static_assert(offsetof(efi_boot_services, locate_protocol) == 320, "LocateProtocol offset");
 _Static_assert(offsetof(efi_boot_services, locate_handle_buffer) == 312, "LocateHandleBuffer offset");
 _Static_assert(offsetof(efi_file, write) == 40, "File Write offset");

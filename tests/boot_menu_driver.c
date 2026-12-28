@@ -1,4 +1,5 @@
 /* The boot menu (malum-xlate/efi/menu.c) on a pretended firmware: which file it starts after which keys, and the picture.
+ * With MALUM_MAC_ONLY KEYS may begin with o: MALUM-ONCE is there, r: and cannot be removed, n: no usable panel.
  * usage: menu KEYS PICTURE   u, d: up, down; e: Enter; digits; f: the next start fails. Then no more keys. Prints what is started or reset and after how many ms. */
 #include "efi/menu.c"
 #include <stdio.h>
@@ -11,7 +12,13 @@ static const char *keys, *picture;
 static uint64_t slept;
 static int fails;
 
+#ifdef MALUM_MAC_ONLY
+static int marker, stuck, watchdog = 1;
+#endif
 static void finish(void) {
+#ifdef MALUM_MAC_ONLY
+    if (watchdog) printf("the watchdog runs\n"), exit(2);
+#endif
     FILE *f = fopen(picture, "wb");
     if (!f || fwrite(panel, sizeof(panel), 1, f) != 1 || fclose(f)) exit(3);
     exit(0);
@@ -46,10 +53,31 @@ static efi_status set_variable(const uint16_t *name, const efi_guid *g, uint32_t
 }
 static efi_status clear_screen(efi_text_output *self) { return (void)self, 0; }
 static efi_loaded_image me;
+#ifdef MALUM_MAC_ONLY
+static efi_status file_close(efi_file *self) { return (void)self, 0; }
+static efi_status file_remove(efi_file *self) {
+    (void)self;
+    if (stuck) return 2; /* EFI_WARN_DELETE_FAILURE: a warning, not an error */
+    return marker = 0;
+}
+static efi_file once_file = {.remove = file_remove};
+static efi_status file_open(efi_file *self, efi_file **file, const uint16_t *name, uint64_t mode, uint64_t attributes) {
+    (void)self;
+    if (name[6] != 'O' || mode != 3 || attributes) printf("bad open\n"), exit(2);
+    return marker ? (*file = &once_file, 0) : EFI_ERROR_BIT | 14;
+}
+static efi_file root_folder = {.open = file_open, .close = file_close};
+static efi_status open_volume(efi_file_system *self, efi_file **root) { return (void)self, *root = &root_folder, 0; }
+static efi_file_system volume = {.open_volume = open_volume};
+static efi_status set_watchdog(uint64_t seconds, uint64_t code, uint64_t size, const uint16_t *data) { return (void)code, (void)size, (void)data, watchdog = seconds != 0, 0; }
+#endif
 static const uint8_t disk[] = {4, 1, 6, 0, 'H', 'D', 0x7f, 0xff, 4, 0};
 static efi_status handle_protocol(efi_handle h, const efi_guid *g, void **out) {
     if (g->a == 0x5b1b31a1) return *out = &me, 0;
     if (g->a == 0x09576e91 && h == me.device) return *out = (void *)(uintptr_t)disk, 0;
+#ifdef MALUM_MAC_ONLY
+    if (g->a == 0x964e5b22 && h == me.device) return *out = &volume, 0;
+#endif
     return EFI_ERROR_BIT | 3;
 }
 static efi_status load_image(uint8_t policy, efi_handle parent, const void *path, void *data, uint64_t size, efi_handle *image) {
@@ -76,9 +104,20 @@ int main(int argc, char **argv) {
     if (argc != 3) return 1;
     keys = argv[1], picture = argv[2];
     me.device = &mode;
+#ifdef MALUM_MAC_ONLY
+    for (; *keys && strchr("ornf", *keys); ++keys) {
+        fails += *keys == 'f';
+        if (*keys == 'o') marker = 1;
+        if (*keys == 'r') stuck = 1;
+        if (*keys == 'n') info.width = 800, info.height = 600;
+    }
+#endif
     efi_text_input in = {.read_key = read_key};
     efi_text_output out = {.clear_screen = clear_screen, .set_attribute = set_attribute};
     efi_boot_services boot = {.handle_protocol = handle_protocol, .load_image = load_image, .start_image = start_image, .stall = stall, .locate_protocol = locate_protocol};
+#ifdef MALUM_MAC_ONLY
+    boot.set_watchdog = set_watchdog;
+#endif
     efi_runtime_services runtime = {.reset_system = reset_system, .set_variable = set_variable};
     efi_system_table st = {.con_in = &in, .con_out = &out, .runtime = &runtime, .boot = &boot};
     const efi_status s = efi_main(&me, &st);

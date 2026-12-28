@@ -132,6 +132,15 @@ def digest_range(f, lba: int, count: int, label: str) -> str:
     return digest.hexdigest()
 
 
+def place(src, dst, source: dict, parts: dict) -> None:
+    """Copies the source's containers to their new partitions and reads them back."""
+    for key, part in parts.items():
+        old, count = source[key], part["last_lba"] - part["first_lba"] + 1
+        want = copy(src, dst, old["first_lba"], part["first_lba"], count, f"writing {part['name']}")
+        if digest_range(dst, part["first_lba"], count, f"checking {part['name']}") != want:
+            raise StickError(f"{part['name']} reads back differently; the partition table is unchanged")
+
+
 def write_stick(src, dst, source: dict, new: list[dict], sectors: int, disk: str, backup: Path | None) -> None:
     if backup:
         dst.seek(0)
@@ -139,11 +148,7 @@ def write_stick(src, dst, source: dict, new: list[dict], sectors: int, disk: str
         dst.seek((sectors - 33) * gpt.SECTOR)
         with backup.open("xb") as f:  # never replace an older backup
             f.write(head + dst.read(33 * gpt.SECTOR))
-    for key, part in (("apfs", new[-2]), ("isc", new[-1])):
-        old, count = source[key], part["last_lba"] - part["first_lba"] + 1
-        want = copy(src, dst, old["first_lba"], part["first_lba"], count, f"writing {part['name']}")
-        if digest_range(dst, part["first_lba"], count, f"checking {part['name']}") != want:
-            raise StickError(f"{part['name']} reads back differently; the partition table is unchanged")
+    place(src, dst, source, {"apfs": new[-2], "isc": new[-1]})
     gpt.write_table(dst, sectors, new, uuid.UUID(disk))
     dst.flush()
     os.fsync(dst.fileno())

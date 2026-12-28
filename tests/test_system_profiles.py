@@ -52,8 +52,8 @@ class ProfileTests(LocalTest):
         self.assertEqual(self.path.read_bytes(), original)
 
     def test_dialog_switches_independent(self):
-        # ipsw, out, size, host, zone, language, skip, name, full name, auto-login, ssh, display, metal, sleep, screen saver, save
-        answers = ['', '', '', '', '', 'en-US', 'j', 'lab', 'Lab', 'n', 'n', 'n', 'n', 'j', 'j', 'j']
+        # ipsw, out, size, host, zone, language, skip, name, full name, auto-login, ssh, display, metal, SSD, sleep, screen saver, save
+        answers = ['', '', '', '', '', 'en-US', 'j', 'lab', 'Lab', 'n', 'n', 'n', 'n', 'j', 'j', 'j', 'j']
         result = self.cli('configure', answers='\n'.join(answers) + '\n')
         self.assertEqual(result.returncode, 0, result.stderr)
         cfg = config.read_profile(self.path)
@@ -61,6 +61,7 @@ class ProfileTests(LocalTest):
         self.assertEqual(cfg['graphics'], {'display': False, 'metal': False})
         self.assertEqual((cfg['account']['name'], cfg['account']['full_name']), ('lab', 'Lab'))
         self.assertEqual(cfg['language'], 'en-US')
+        self.assertTrue(cfg['storage']['write_ssd'])
         self.assertTrue(cfg['power']['sleep'] and cfg['power']['screensaver'])
         self.assertEqual(len(cfg['services']['disabled']), 24)  # edited in the file, not asked
 
@@ -68,7 +69,7 @@ class ProfileTests(LocalTest):
         self.path.write_text('{"account":{"auto_login":true},"ssh":{"enabled":true}}')
         self.assertTrue(config.read_profile(self.path)['skip_setup'])  # legacy profile
         # skip_setup no, then no root SSH; the rest keeps the defaults; save
-        result = self.cli('configure', answers='\n' * 6 + 'n\n' + 'n\n' + '\n' * 4 + 'j\n')
+        result = self.cli('configure', answers='\n' * 6 + 'n\n' + 'n\n' + '\n' * 5 + 'j\n')
         self.assertEqual(result.returncode, 0, result.stderr)
         cfg = config.read_profile(self.path)
         self.assertFalse(cfg['skip_setup'])

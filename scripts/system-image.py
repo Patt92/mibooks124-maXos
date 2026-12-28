@@ -5,7 +5,9 @@
   check       inspect profile, IPSW identity, tools and space without starting a build
   boot    build images/boot/MALUM.EFI (translated kernel with malum_el2 and the drivers) — Linux or macOS
   image   build images/<out> from images/boot — macOS with sudo (APFS needs macOS)
-  all     boot, then image on macOS
+  stick      put macOS next to GooglebookOS in one image: dual boot
+  bootchain  make an image with macOS alone, with its own boot menu
+  all     boot, image and stick
 
 The IPSW is a user-supplied file; nothing from Apple is in the repository.
 Config: config/system-image.json (copy config/system-image.example.json). The password is read
@@ -40,6 +42,8 @@ BUNDLES = ("build/metal/MalumMetal.bundle",
 
 sys.path.insert(0, str(XLATE))
 import boards  # noqa: E402
+import bootchain  # noqa: E402
+import build_efi  # noqa: E402
 import extract_ipsw  # noqa: E402
 import kernel_builds as kb  # noqa: E402
 import macos_account  # noqa: E402
@@ -52,11 +56,16 @@ from system_config import CONFIG, ConfigError, SUPPORTED, defaults, load_config,
 BOARD = boards.load("mibooks")
 
 
+SSD_WRITE_ARG = "malum_nvme=2"
+
+
 def boot_args(cfg: dict) -> str:
     """XNU arguments for this image. Without graphics.display the text console keeps the panel."""
     touch = [f"malum_touch_{name}={cfg['touch'][f'{name}_percent']}" for name in ("scroll", "momentum") if cfg["touch"][f"{name}_percent"] != 100]
-    return " ".join([BOARD.BOOT_ARGS, *([BOARD.DISPLAY_ARG] if cfg["graphics"]["display"] else []), *touch,
+    args = " ".join([BOARD.BOOT_ARGS, *([BOARD.DISPLAY_ARG] if cfg["graphics"]["display"] else []), *touch,
+                     *([SSD_WRITE_ARG] if cfg["storage"]["write_ssd"] else []),
                      *os.environ.get("MALUM_EXTRA_BOOT_ARGS", "").split()])  # for experiments, e.g. malum_gpu_port=1
+    return " ".join(dict.fromkeys(args.split()))
 
 
 def metal_bundle() -> Path | None:
@@ -220,7 +229,8 @@ def build_image(cfg: dict) -> None:
     if (bundle := metal_bundle()):
         cmd += ["--metal-bundle", bundle]
     run(cmd, sudo=True)
-    print(f"\nmacOS: {out}\nNot for dd yet: ./system-image stick puts it next to GooglebookOS in one image.")
+    print(f"\nmacOS: {out}\nNot for dd yet: ./system-image bootchain makes a disk image with macOS "
+          "alone, ./system-image stick one with GooglebookOS and macOS.")
 
 
 def stick_path(cfg: dict) -> Path:
@@ -244,6 +254,26 @@ def build_stick(cfg: dict) -> None:
     print(f"\nStick image, ready for dd: {out} ({out.stat().st_size / 1e9:.1f} GB)")
 
 
+def build_bootchain(cfg: dict) -> None:
+    macos, efi = path_of(cfg["out"]), BOOT / "MALUM.EFI"
+    out = macos.with_name(macos.stem + "-macos.img")
+    for path, hint in ((macos, "run ./system-image image on a Mac"), (efi, "run ./system-image boot")):
+        if not path.is_file():
+            raise SystemExit(f"{path} is missing: {hint}")
+    if not shutil.which("mformat"):
+        raise SystemExit("mtools is missing (Mac: brew install mtools)")
+    try:
+        chain = bootchain.load()
+        menu = build_efi.build_menu(WORK / "efi", mac_only=True, env=toolchain_env())
+        bootchain.create_image(chain, menu, macos, efi, cfg["root_partuuid"], out)
+    except (mibooks_stick.StickError, ValueError, OSError, sp.CalledProcessError) as error:
+        raise SystemExit(f"STOP: {error}") from None
+    print(f"\nmacOS image, ready for dd: {out} ({out.stat().st_size / 1e9:.1f} GB)")
+    if SSD_WRITE_ARG.encode() not in efi.read_bytes():
+        print("For a USB drive only: this kernel cannot write to the internal SSD. For the SSD set storage.write_ssd in the\n"
+              "profile and run ./system-image boot again.")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="system-image", description="Mi Book S 12.4 · Profil, Vorprüfung und Build")
     ap.add_argument("--config", type=Path, default=CONFIG, help="lokales JSON-Profil")
@@ -253,6 +283,7 @@ def main() -> int:
     commands.add_parser("boot", help="images/boot/MALUM.EFI bauen")
     commands.add_parser("image", help="macOS-Image bauen (nur Mac)")
     commands.add_parser("stick", help="fertiges Stick-Image bauen: GooglebookOS und macOS")
+    commands.add_parser("bootchain", help="fertiges Image nur mit macOS und eigenem Boot-Menü bauen")
     commands.add_parser("all", help="boot, image und stick nacheinander (nur Mac)")
     args = ap.parse_args()
     try:
@@ -274,6 +305,8 @@ def main() -> int:
         build_image(cfg)
     elif args.command == "stick":
         build_stick(cfg)
+    elif args.command == "bootchain":
+        build_bootchain(cfg)
     else:
         build_boot(cfg)
         build_image(cfg)

@@ -29,6 +29,9 @@
     "scroll_percent": 100,
     "momentum_percent": 100
   },
+  "storage": {
+    "write_ssd": false
+  },
   "power": {
     "sleep": false,
     "screensaver": false

@@ -122,5 +122,9 @@ kcpassword
 # Local image configuration (may hold a password) and inputs.
 /config/system-image.json
 
+# Boot chain and firmware of other makers (third_party/README.md; *.bin and *.dtb are ignored above).
+!/third_party/bootchain/files/**
+!/third_party/firmware/**
+
 # Local command sheet; never tracked.
 /bauen.txt
