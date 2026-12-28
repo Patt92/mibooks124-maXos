@@ -7,18 +7,14 @@
 namespace ravyn::audio_place {
 
 /* at: position being handed over; base: where the first round began (at or before at); first: place in the round; end: where the last write ended, 0
- * for none; late: how far behind the position a write may still be meant. All in frames. Of the positions with that place, the one next to the end of the
- * last write, as long as that is not older than half a round; otherwise the first one that is not too late. */
-constexpr uint64_t target(uint64_t at, uint64_t base, uint32_t first, uint64_t end, uint32_t round, uint32_t late) noexcept {
+ * for none; late: how far behind the position a write may still be meant; kept: how far behind it blocks are still waiting to be played. In frames.
+ * A write that goes on exactly where the last one ended belongs there, even a round ahead or a little late. Any other begins anew after a gap: the first
+ * position with that place that is not too late. Taking the nearest one instead put a write after a gap into the past (2026-12-28).
+ * A gap of exactly a round cannot be told from none. */
+constexpr uint64_t target(uint64_t at, uint64_t base, uint32_t first, uint64_t end, uint32_t round, uint32_t late, uint32_t kept) noexcept {
     const uint64_t ahead = (first + round - (at - base) % round) % round, soon = at + ahead;
-    const uint64_t usual = ahead > round - late && soon >= round ? soon - round : soon;
-    if (end == 0u || end + round / 2u < at) return usual;
-    uint64_t best = usual;
-    for (uint64_t t = soon >= round ? soon - round : soon; t <= soon + round; t += round) {
-        const uint64_t off = t > end ? t - end : end - t, best_off = best > end ? best - end : end - best;
-        if (off < best_off) best = t;
-    }
-    return best;
+    if (end != 0u && end + kept >= at && end < at + 2u * round && (end + round - soon % round) % round == 0u) return end;
+    return ahead > round - late && soon >= round ? soon - round : soon;
 }
 
 } // namespace ravyn::audio_place

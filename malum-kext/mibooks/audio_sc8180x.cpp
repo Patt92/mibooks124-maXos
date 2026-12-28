@@ -588,7 +588,7 @@ IOReturn clip(IOAudioEngine *, const void *mix, void *, uint32_t first, uint32_t
     const auto *bits = static_cast<const uint32_t *>(mix);
     const uint32_t gain = __atomic_load_n(&s_audio->gain, __ATOMIC_RELAXED);
     const uint64_t at = s_audio->position();
-    const uint64_t target = audio_place::target(at, s_audio->base, first, s_audio->from.end, kRound, kBlockFrames);
+    const uint64_t target = audio_place::target(at, s_audio->base, first, s_audio->from.end, kRound, kBlockFrames, (kAhead - 2u) * kBlockFrames);
     if (target < s_audio->returned * kBlockFrames) ++s_audio->missed;
     auto &from = s_audio->from;
     if (from.end && target > from.end) {
