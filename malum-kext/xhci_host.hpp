@@ -33,6 +33,10 @@ uint64_t dma_addr(uint64_t phys) noexcept;
 void dwc3_before_reset(const MmioRegion &mmio, uint8_t idx, uint32_t snpsid) noexcept;
 void dwc3_after_reset(const MmioRegion &mmio, uint8_t idx, uint32_t snpsid) noexcept;
 
+/* Called about every 250 ms with the controller's lock held: is anything at its USB 2 and its USB 3 root ports? A board whose Type-C plug goes in both
+ * ways round picks the USB 3 lanes here. */
+void watch_plug(uint8_t idx, bool usb2, bool usb3) noexcept;
+
 /* Called after the controller wrote `len` bytes into `buffer` and before the CPU reads them through
  * a cacheable mapping of the same pages (IOHIDDevice::handleReport on a physical descriptor). */
 void sync_for_cpu(IOBufferMemoryDescriptor *buffer, uint32_t len) noexcept;

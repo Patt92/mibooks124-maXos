@@ -453,7 +453,7 @@ class TestUsbHost(unittest.TestCase):
             subprocess.run([cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "malum-kext"),
                             str(ROOT / "tests/mibooks_usb_driver.cpp"), "-o", exe], check=True)
             cases = subprocess.run([exe], capture_output=True, text=True, check=True).stdout.split()
-            self.assertEqual(len(cases), 16)
+            self.assertEqual(len(cases), 19)
             for case in cases:
                 with self.subTest(case=case):
                     run = subprocess.run([exe, case], capture_output=True, text=True, check=False)

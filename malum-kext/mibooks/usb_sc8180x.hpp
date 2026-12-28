@@ -154,15 +154,40 @@ MasterClock set_master_clock(const Reg &gcc, uint32_t cmd, const Delay &delay) n
     return m;
 }
 
+/* Which way round the Type-C plug is, from pin 38 (orientation-gpios in live.dts; south block, Linux pinctrl-sc8180x.c). */
+inline constexpr uint64_t kPlugPinPa = 0x03d26000ULL;
+inline constexpr uint32_t kPinInput = 0x3cu | 1u << 9; /* cleared: plain pin, not driven */
+/* Linux qmp_combo_com_init(): bit 1 lets this register choose, bit 0 is set for a plug that is turned over. */
+constexpr uint8_t lanes_for(bool turned) noexcept { return turned ? 3u : 2u; }
+
+/* A plug the wrong way round still brings USB 2, so a device there and none at USB 3 means a look at the pin. */
+struct PlugWatch {
+    uint8_t looks, restarts;
+    /* True when the PHY is to start again with "wanted". Once more after three seconds even with the same lanes; a USB 2 device sees neither. */
+    constexpr bool step(bool usb2, bool usb3, uint8_t wanted, uint8_t lanes) noexcept {
+        if (!usb2 || usb3) {
+            looks = 0u;
+            if (!usb2) restarts = 0u;
+            return false;
+        }
+        if (looks < 255u) ++looks;
+        if (restarts >= 2u || looks < (wanted != lanes ? 2u : 12u)) return false;
+        looks = 0u;
+        ++restarts;
+        return true;
+    }
+};
+
 struct PhyState {
     bool ready;
-    uint8_t type_c; /* lane selection, as found and kept */
+    uint8_t type_c; /* lane selection */
     uint8_t status;
 };
 
-/* Linux qmp_combo_com_init() and qmp_combo_usb_power_on(). The controller must be halted and held in reset. */
+/* Linux qmp_combo_com_init() and qmp_combo_usb_power_on(). At the start the controller is halted and held in reset; for a turned plug Linux does the
+ * same under a running one (qmp_combo_typec_switch_set()). */
 template <class Gcc, class Phy, class Delay>
-PhyState start_phy(const Gcc &gcc, const Phy &phy, const Delay &delay) noexcept {
+PhyState start_phy(const Gcc &gcc, const Phy &phy, const Delay &delay, uint8_t lanes) noexcept {
     const auto set = [&](uint32_t off, uint32_t bits) noexcept { phy.wr32(off, (phy.rd32(off) & 0xffu) | bits); };
     const auto clear = [&](uint32_t off, uint32_t bits) noexcept { phy.wr32(off, phy.rd32(off) & 0xffu & ~bits); };
     const auto load = [&](uint32_t base, const auto &table) noexcept {
@@ -176,8 +201,7 @@ PhyState start_phy(const Gcc &gcc, const Phy &phy, const Delay &delay) noexcept 
             delay(10u);
         if (gcc.rd32(c) & kCbcrClkOff) return s;
     }
-    /* The plug's orientation: UEFI chose the lanes for it, and no driver here can read it from the port controller. */
-    s.type_c = static_cast<uint8_t>(phy.rd32(kPhyTypeC));
+    s.type_c = lanes ? lanes : static_cast<uint8_t>(phy.rd32(kPhyTypeC)); /* 0: as UEFI chose */
     for (uint32_t r : kPhyResets)
         gcc.wr32(r, gcc.rd32(r) | 1u);
     delay(200u);

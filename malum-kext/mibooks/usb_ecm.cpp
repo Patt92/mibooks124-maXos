@@ -11,6 +11,7 @@
 
 #include "usb_ecm.hpp"
 #include "bsd_ether.hpp"
+#include "ether_media.hpp"
 #include "eth.hpp" /* the ravyn::eth API */
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
@@ -278,20 +279,16 @@ errno_t ecm_ioctl(ifnet_t ifp, unsigned long cmd, void *data) noexcept {
         return kEopnotsupp;
     case kSiocSifMedia:
         if (!data) return kEinval;
-        return static_cast<const IfReqInt *>(data)->value == (kIfmEther | kIfmAuto) ? 0 : kEopnotsupp;
-    case kSiocGifMedia64:
-    case kSiocGifMedia32: {
+        return static_cast<const IfReqInt *>(data)->value == (ether_media::kEther | ether_media::kAuto) ? 0 : kEopnotsupp;
+    case ether_media::kGet64:
+    case ether_media::kGet32: {
         if (!data) return kEinval;
-        auto *media = static_cast<IfMediaReq *>(data);
-        platform::ScopedIoLock guard(s.lock);
-        media->current = kIfmEther | kIfmAuto;
-        media->mask = 0;
-        media->status = kIfmAvalid | (s.link.up ? kIfmActive : 0);
-        media->active = kIfmEther;
-        if (s.link.up && s.link.mbps)
-            media->active |= kIfmFdx | (s.link.mbps >= 1000u ? kIfm1000T : s.link.mbps >= 100u ? kIfm100Tx : kIfm10T);
-        media->count = 0;
-        return 0;
+        LinkInfo link;
+        {
+            platform::ScopedIoLock guard(s.lock);
+            link = s.link;
+        }
+        return ether_media::answer(*static_cast<ether_media::Request *>(data), cmd == ether_media::kGet64, link.up, link.mbps, kpi_copyout);
     }
     default:
         return kpi_ether_ioctl(ifp, static_cast<uint32_t>(cmd), data);
@@ -339,6 +336,7 @@ void follow_link() noexcept {
     }
     kpi_ifnet_set_baudrate(s.ifp, link.up ? link.mbps * 1000000ULL : 0ULL);
     update_ethernet_stub_link(link.up, link.mbps);
+    announce_link(s.ifp, 0u, link.up);
     klog("[RAVYN-ECM] link %s, %u Mbit/s\n", link.up ? "UP" : "down", link.mbps);
 }
 

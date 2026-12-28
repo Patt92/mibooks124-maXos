@@ -58,6 +58,29 @@ inline constexpr uint16_t kHubPortStatReset = (1u << 4);
 inline constexpr uint16_t kHubPortStatLowSpeed = (1u << 9);
 inline constexpr uint16_t kHubPortStatHighSpeed = (1u << 10);
 
+/* One port of a hub, looked at about once a second: devices come and go behind a hub that itself stays. */
+struct HubPort {
+    bool present; /* a device was found and described itself */
+    uint8_t tries, absent;
+};
+enum class HubStep { None, Enumerate, Remove };
+inline constexpr uint8_t kHubPortTries = 5u;
+/* "status" and "change" are the two halves of the hub's answer. A device counts as gone after two looks without it, or at once if its
+ * connection changed in between; it is then found again by the next look. */
+constexpr HubStep hub_step(HubPort &p, uint16_t status, uint16_t change) noexcept {
+    const bool connected = (status & kHubPortStatConn) != 0u, changed = (change & kHubPortStatConn) != 0u;
+    if (p.present) {
+        p.absent = connected ? 0u : static_cast<uint8_t>(p.absent + 1u);
+        if (!(connected && changed) && p.absent < 2u) return HubStep::None;
+        p = {};
+        return HubStep::Remove;
+    }
+    if (!connected || changed) p.tries = 0u;
+    if (!connected || p.tries >= kHubPortTries) return HubStep::None;
+    ++p.tries;
+    return HubStep::Enumerate;
+}
+
 inline constexpr uint32_t kCbwSignature = 0x43425355u;
 inline constexpr uint32_t kCswSignature = 0x53425355u;
 

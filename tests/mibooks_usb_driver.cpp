@@ -1,4 +1,5 @@
 // Host driver for malum-kext/mibooks/usb_sc8180x.hpp (run by tests/test_mibooks.py).
+#include "ether_media.hpp"
 #include "mibooks/core_choice.hpp"
 #include "mibooks/cpufreq_sc8180x.hpp"
 #include "mibooks/usb_sc8180x.hpp"
@@ -207,7 +208,7 @@ struct PhyModel {
             m.phy_r[off] = v & 0xffu;
         }
     };
-    PhyState start() { return start_phy(GccPort{*this}, PhyPort{*this}, no_delay); }
+    PhyState start(uint8_t lanes = 0u) { return start_phy(GccPort{*this}, PhyPort{*this}, no_delay, lanes); }
 };
 
 int phy_start() {
@@ -227,6 +228,62 @@ int phy_start() {
         CHECK(w.gcc || released);
     }
     CHECK(!m.log.back().gcc && m.log.back().off == kPcsStart && m.log.back().v == 3u);
+    return 0;
+}
+
+int plug() {
+    PhyModel m;
+    m.phy_r[kPhyTypeC] = 2u;
+    CHECK(m.start(lanes_for(true)).type_c == 3u && m.phy_r[kPhyTypeC] == 3u);
+    CHECK(m.start(lanes_for(false)).type_c == 2u && m.phy_r[kPhyTypeC] == 2u);
+    PlugWatch w{};
+    CHECK(!w.step(false, false, 3u, 2u)); /* nothing plugged in */
+    CHECK(!w.step(true, false, 3u, 2u) && w.step(true, false, 3u, 2u)); /* turned over */
+    unsigned again = 0;
+    for (unsigned i = 0; i < 100u; ++i)
+        again += w.step(true, false, 3u, 3u);
+    CHECK(again == 1u); /* a plain USB 2 device is not disturbed for ever */
+    CHECK(!w.step(true, true, 2u, 3u) && !w.step(false, false, 2u, 3u));
+    CHECK(!w.step(true, false, 2u, 3u) && w.step(true, false, 2u, 3u)); /* plugged in again */
+    return 0;
+}
+
+int link_state() {
+    using namespace ravyn::ether_media;
+    int listed = -1;
+    uint64_t where = 0;
+    const auto copy = [&](const void *from, uint64_t to, size_t n) {
+        std::memcpy(&listed, from, n);
+        where = to;
+        return 0;
+    };
+    Request r{};
+    CHECK(answer(r, true, false, 0u, copy) == 0 && r.status == kValid && r.count == 1 && listed == -1);
+    r.list[0] = 0x1000u, r.list[1] = 2u;
+    CHECK(answer(r, true, true, 1000u, copy) == 0 && r.status == (kValid | kActive) && r.count == 1);
+    CHECK(r.active == (kEther | kFullDuplex | k1000T) && listed == kEther && where == 0x200001000ULL);
+    CHECK(answer(r, false, true, 100u, copy) == 0 && where == 0x1000u); /* a 32-bit program */
+    r.count = 4;
+    CHECK(answer(r, true, true, 10u, [](const void *, uint64_t, size_t) { return 14; }) == 14);
+    return 0;
+}
+
+int hub_ports() {
+    using namespace ravyn::usb;
+    HubPort p{};
+    CHECK(hub_step(p, 0u, 0u) == HubStep::None);
+    CHECK(hub_step(p, 1u, 1u) == HubStep::Enumerate); /* came later than the hub */
+    p.present = true;
+    CHECK(hub_step(p, 3u, 0u) == HubStep::None);
+    CHECK(hub_step(p, 0u, 0u) == HubStep::None && hub_step(p, 3u, 0u) == HubStep::None); /* one bad look */
+    CHECK(hub_step(p, 0u, 1u) == HubStep::None && hub_step(p, 0u, 1u) == HubStep::Remove && !p.present);
+    unsigned tries = 0;
+    for (unsigned i = 0; i < 20u; ++i)
+        tries += hub_step(p, 1u, 0u) == HubStep::Enumerate;
+    CHECK(tries == kHubPortTries);
+    CHECK(hub_step(p, 1u, 1u) == HubStep::Enumerate); /* plugged in again */
+    p.present = true;
+    CHECK(hub_step(p, 1u, 1u) == HubStep::Remove && hub_step(p, 1u, 0u) == HubStep::Enumerate);
     return 0;
 }
 
@@ -328,6 +385,9 @@ const Case kCases[] = {{"power_left_on", power_left_on},
                        {"identity", identity},
                        {"phy_start", phy_start},
                        {"phy_failures", phy_failures},
+                       {"plug", plug},
+                       {"hub_ports", hub_ports},
+                       {"link_state", link_state},
                        {"clocks", clocks},
                        {"heat", heat}, {"cores", cores},};
 } // namespace

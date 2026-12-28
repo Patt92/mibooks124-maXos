@@ -11,7 +11,9 @@
 namespace ravyn::xhci_host {
 namespace {
 using namespace sc8180x_usb;
-MmioRegion g_gcc{}, g_smmu{}, g_core{};
+MmioRegion g_gcc{}, g_smmu{}, g_core{}, g_phy{}, g_pin{};
+PlugWatch g_plug{};
+uint8_t g_lanes = 0u;
 uint32_t g_slot = ~0u, g_threshold = 0u;
 } // namespace
 
@@ -70,8 +72,8 @@ uint64_t dma_addr(uint64_t phys) noexcept {
 
 /* The Type-C core: stop UEFI's schedule and hold the core in reset while the PHY starts again. */
 void restart_type_c_phy(const MmioRegion &mmio) noexcept {
-    MmioRegion phy{};
-    if (!phy.map(kPhyPa, kPhyMapSize)) {
+    const MmioRegion &phy = g_phy;
+    if (!g_phy.map(kPhyPa, kPhyMapSize)) {
         klog("[MIBOOKS-USB] mapping the USB3 PHY failed, UEFI's settings stay\n");
         return;
     }
@@ -85,7 +87,13 @@ void restart_type_c_phy(const MmioRegion &mmio) noexcept {
         return;
     }
     mmio.wr32(kDwc3Gctl, mmio.rd32(kDwc3Gctl) | kGctlCoreSoftReset);
-    const PhyState s = start_phy(g_gcc, phy, delay);
+    const uint8_t found = static_cast<uint8_t>(phy.rd32(kPhyTypeC));
+    if (g_pin.map(kPlugPinPa, 0x1000u)) g_pin.wr32(0u, g_pin.rd32(0u) & ~kPinInput);
+    udelay(10u);
+    klog("[MIBOOKS-USB] plug pin 0x%x/0x%x, UEFI's lanes 0x%x\n", g_pin.valid() ? g_pin.rd32(0u) : 0u,
+         g_pin.valid() ? g_pin.rd32(4u) : 0u, found);
+    const PhyState s = start_phy(g_gcc, phy, delay, 0u); /* the boot disk may hang there: UEFI's choice worked */
+    g_lanes = s.type_c;
     udelay(1000u);
     mmio.wr32(kDwc3Gctl, mmio.rd32(kDwc3Gctl) & ~kGctlCoreSoftReset);
     for (unsigned i = 0; i < 1000u && (mmio.rd32(sts) & (1u << 11)); ++i) /* Controller Not Ready */
@@ -118,6 +126,15 @@ void dwc3_after_reset(const MmioRegion &mmio, uint8_t idx, uint32_t) noexcept {
     }
     klog("[MIBOOKS-USB] xHCI%u: GUCTL1=0x%08x->0x%08x GUSB3PIPECTL0=0x%08x->0x%08x\n", idx, uctl,
          mmio.rd32(kDwc3Guctl1), pipe, mmio.rd32(kDwc3Gusb3PipeCtl0));
+}
+
+void watch_plug(uint8_t idx, bool usb2, bool usb3) noexcept {
+    if (idx != 0u || !g_lanes || !g_pin.valid()) return;
+    const uint8_t wanted = lanes_for(g_pin.rd32(4u) & 1u);
+    if (!g_plug.step(usb2, usb3, wanted, g_lanes)) return;
+    const PhyState s = start_phy(g_gcc, g_phy, [](unsigned us) { udelay(us); }, wanted);
+    klog("[MIBOOKS-USB] no USB 3 at the plug: lanes 0x%x -> 0x%x, PHY status 0x%02x\n", g_lanes, wanted, s.status);
+    g_lanes = wanted;
 }
 
 /* Drop lines the CPU cached from an earlier report. */

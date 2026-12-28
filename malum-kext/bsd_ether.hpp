@@ -12,16 +12,9 @@ inline constexpr uint16_t kIffPromisc = 0x0100u, kIffSimplex = 0x0800u, kIffMult
 inline constexpr unsigned long kSiocSifFlags = 0x80206910UL, kSiocAddMulti = 0x80206931UL;
 inline constexpr unsigned long kSiocDelMulti = 0x80206932UL, kSiocSifMtu = 0x80206934UL;
 inline constexpr unsigned long kSiocSifMedia = 0xc0206937UL, kSiocSifLladdr = 0x8020693cUL;
-inline constexpr unsigned long kSiocGifMedia64 = 0xc02c6938UL, kSiocGifMedia32 = 0xc0286938UL;
-inline constexpr int kIfmEther = 0x20, kIfmAuto = 0, kIfm10T = 3, kIfm100Tx = 6, kIfm1000T = 16;
-inline constexpr int kIfmFdx = 0x00100000, kIfmAvalid = 1, kIfmActive = 2;
 inline constexpr int kEinval = 22, kEnetdown = 50, kEnobufs = 55, kEopnotsupp = 102;
 inline constexpr uint32_t kHeaderBytes = 14u, kFrameBytes = 1514u;
 
-struct IfMediaReq { /* common prefix of XNU's ifmediareq32/64 */
-    char name[16];
-    int current, mask, status, active, count;
-};
 struct IfReqInt {
     char name[16];
     int value;

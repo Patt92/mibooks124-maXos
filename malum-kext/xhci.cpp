@@ -150,7 +150,15 @@ struct XhciController {
     uint8_t port_enumerated[16];
     uint8_t port_tries[16]; /* root-port resets that left the port disabled since the last connect */
     uint8_t port_slot[16];
+    uint32_t usb3_ports; /* root ports that are SuperSpeed, one bit each */
+    bool described;      /* the device being enumerated has told what it is and could be used */
     uint8_t slot_parent[kMaxSlotsPerHc + 1u]; /* hub slot a device hangs off (0 = root port) */
+    uint8_t slot_port[kMaxSlotsPerHc + 1u];   /* and that hub's port */
+    struct Hub {
+        uint8_t ports, root_port, speed, failures;
+        uint32_t route;
+        usb::HubPort port[16];
+    } hub[kMaxSlotsPerHc + 1u];
     uint8_t slot_live[kMaxSlotsPerHc + 1u];
 
     DmaPage dcbaa;
@@ -802,11 +810,20 @@ bool wait_event_type(XhciController &hc, uint32_t want_type, uint32_t timeout_ms
 bool submit_cmd(XhciController &hc, uint32_t p0, uint32_t p1, uint32_t status, uint32_t ctrl,
                 Trb &out_comp) noexcept {
     auto *ring = reinterpret_cast<Trb *>(hc.cmd_ring.nc_va);
-    ring_push(ring, to_hc_dma(hc.cmd_ring.pa), hc.cmd_enq, hc.cmd_pcs, p0, p1, status, ctrl);
+    const uint64_t at = ring_push(ring, to_hc_dma(hc.cmd_ring.pa), hc.cmd_enq, hc.cmd_pcs, p0, p1, status, ctrl);
     ring_db(hc, 0u, 0u);
-    if (!wait_event_type(hc, kTrbCmdCompEvt, 250u, out_comp)) return false;
-    const uint32_t cc = (out_comp.status >> 24) & 0xFFu;
-    return cc == 1u; /* Success */
+    out_comp = {};
+    /* The completion names its command. One of an earlier command that came too late must not answer this one: a keyboard that had just been
+     * attached took longer than 250 ms to be addressed (2026-12-28). */
+    const uint64_t deadline = now_usec() + 1000000u;
+    for (uint64_t now = now_usec(); now < deadline; now = now_usec()) {
+        Trb comp{};
+        if (!wait_event_type(hc, kTrbCmdCompEvt, static_cast<uint32_t>((deadline - now) / 1000u) + 1u, comp)) return false;
+        if ((static_cast<uint64_t>(comp.p1) << 32 | comp.p0) != at) continue;
+        out_comp = comp;
+        return ((comp.status >> 24) & 0xFFu) == 1u; /* Success */
+    }
+    return false;
 }
 
 /* Halted endpoint -> Stopped, and skip to our enqueue pointer (xHCI 4.6.8, 4.6.10). */
@@ -1308,6 +1325,74 @@ bool xhci_bot_reset_recovery(const usb_stor::BulkDeviceConfig &port) noexcept {
 void enumerate_device_locked(XhciController &hc, uint32_t root_port_idx, uint32_t speed, uint32_t route_str,
                              uint8_t parent_hub_slot, uint8_t parent_hub_port) noexcept;
 
+void teardown_slot_locked(XhciController &hc, uint8_t slot_id, uint32_t depth = 0u) noexcept;
+
+/* Resets a hub port and enumerates its device. */
+bool enumerate_hub_port_locked(XhciController &hc, uint8_t hub_slot, uint8_t p) noexcept {
+    const XhciController::Hub &hub = hc.hub[hub_slot];
+    uint8_t pst[4]{};
+    uint32_t got = 0u;
+    (void)usb_control_xfer(hc, hub_slot, 0x23u, 3u, usb::kHubFeatPortReset, p, 0u, nullptr, nullptr);
+    udelay(60000u);
+    (void)usb_control_xfer(hc, hub_slot, 0x23u, 1u, usb::kHubFeatCPortReset, p, 0u, nullptr, nullptr);
+    (void)usb_control_xfer(hc, hub_slot, 0x23u, 1u, usb::kHubFeatCPortConn, p, 0u, nullptr, nullptr);
+    if (!usb_control_xfer(hc, hub_slot, 0xA3u, 0u, 0u, p, 4u, pst, &got) || got < 4u) return false;
+    const uint16_t st = static_cast<uint16_t>(pst[0] | (pst[1] << 8));
+    if ((st & usb::kHubPortStatEnable) == 0u) return false;
+
+    uint32_t dev_speed = 1u; /* Full Speed */
+    if (hub.speed >= 4u) {
+        dev_speed = 4u; /* SuperSpeed */
+    } else if (st & usb::kHubPortStatLowSpeed) {
+        dev_speed = 2u; /* Low Speed */
+    } else if (st & usb::kHubPortStatHighSpeed) {
+        dev_speed = 3u; /* High Speed */
+    }
+    const uint32_t route = hub.route | (static_cast<uint32_t>(p) << (4u * usb::hub_depth(hub.route)));
+    const bool before = hc.described;
+    hc.described = false;
+    enumerate_device_locked(hc, hub.root_port, dev_speed, route, hub_slot, p);
+    const bool ok = hc.described;
+    hc.described = before;
+    return ok;
+}
+
+/* One look at every port of a hub. Returns the number of devices found. */
+uint32_t scan_hub_ports_locked(XhciController &hc, uint8_t hub_slot) noexcept {
+    XhciController::Hub &hub = hc.hub[hub_slot];
+    if (usb::hub_depth(hub.route) >= 5u) return 0u; /* the deepest place USB allows */
+    const auto drop = [&](uint8_t p) noexcept {
+        for (uint32_t s = 1u; s <= kMaxSlotsPerHc; ++s)
+            if (hc.slot_live[s] && hc.slot_parent[s] == hub_slot && hc.slot_port[s] == p)
+                teardown_slot_locked(hc, static_cast<uint8_t>(s));
+    };
+    uint32_t found = 0u;
+    for (uint8_t p = 1u; p <= hub.ports; ++p) {
+        uint8_t pst[4]{};
+        uint32_t got = 0u;
+        if (!usb_control_xfer(hc, hub_slot, 0xA3u, 0u, 0u, p, 4u, pst, &got) || got < 4u) {
+            ++hub.failures;
+            return found;
+        }
+        hub.failures = 0u;
+        switch (usb::hub_step(hub.port[p], static_cast<uint16_t>(pst[0] | (pst[1] << 8)),
+                              static_cast<uint16_t>(pst[2] | (pst[3] << 8)))) {
+        case usb::HubStep::None:
+            break;
+        case usb::HubStep::Remove:
+            klog("[RAVYN-USB] Hub xHCI%u slot=%u port %u: device gone\n", hc.idx, hub_slot, p);
+            drop(p);
+            break;
+        case usb::HubStep::Enumerate:
+            hub.port[p].present = enumerate_hub_port_locked(hc, hub_slot, p);
+            if (hub.port[p].present) ++found;
+            else drop(p);
+            break;
+        }
+    }
+    return found;
+}
+
 void configure_and_scan_hub_locked(XhciController &hc, uint8_t hub_slot, uint32_t root_port_idx,
                                    uint32_t speed, uint32_t parent_route) noexcept {
     uint8_t hd[16]{};
@@ -1348,35 +1433,13 @@ void configure_and_scan_hub_locked(XhciController &hc, uint8_t hub_slot, uint32_
     }
     udelay(pwr_ms * 1000u);
 
-    uint32_t enumerated = 0u;
-    for (uint8_t p = 1u; p <= nports; ++p) {
-        uint8_t pst[4]{};
-        if (!usb_control_xfer(hc, hub_slot, 0xA3u, 0u, 0u, p, 4u, pst, &got) || got < 4u) continue;
-        uint16_t st = static_cast<uint16_t>(pst[0] | (pst[1] << 8));
-        if ((st & usb::kHubPortStatConn) == 0u) continue;
-
-        /* Reset downstream hub port and enumerate attached device (tier 1 behind root hub) */
-        (void)usb_control_xfer(hc, hub_slot, 0x23u, 3u, usb::kHubFeatPortReset, p, 0u, nullptr, nullptr);
-        udelay(60000u);
-        (void)usb_control_xfer(hc, hub_slot, 0x23u, 1u, usb::kHubFeatCPortReset, p, 0u, nullptr, nullptr);
-        (void)usb_control_xfer(hc, hub_slot, 0x23u, 1u, usb::kHubFeatCPortConn, p, 0u, nullptr, nullptr);
-        if (!usb_control_xfer(hc, hub_slot, 0xA3u, 0u, 0u, p, 4u, pst, &got) || got < 4u) continue;
-        st = static_cast<uint16_t>(pst[0] | (pst[1] << 8));
-        if ((st & usb::kHubPortStatEnable) == 0u) continue;
-
-        uint32_t dev_speed = 1u; /* Full Speed */
-        if (speed >= 4u) {
-            dev_speed = 4u; /* SuperSpeed */
-        } else if (st & usb::kHubPortStatLowSpeed) {
-            dev_speed = 2u; /* Low Speed */
-        } else if (st & usb::kHubPortStatHighSpeed) {
-            dev_speed = 3u; /* High Speed */
-        }
-        if (parent_route == 0u && p <= 15u) {
-            enumerate_device_locked(hc, root_port_idx, dev_speed, static_cast<uint32_t>(p), hub_slot, p);
-            ++enumerated;
-        }
-    }
+    XhciController::Hub &hub = hc.hub[hub_slot];
+    hub = {};
+    hub.ports = nports;
+    hub.root_port = static_cast<uint8_t>(root_port_idx);
+    hub.speed = static_cast<uint8_t>(speed);
+    hub.route = parent_route & 0xFFFFFu;
+    const uint32_t enumerated = scan_hub_ports_locked(hc, hub_slot);
     klog("[RAVYN-USB] Hub xHCI%u slot=%u: %u downstream port(s), %u device(s) enumerated\n", hc.idx, hub_slot,
          nports, enumerated);
 }
@@ -1403,6 +1466,7 @@ void attach_net_locked(XhciController &hc, uint8_t slot_id, uint32_t port_idx, u
     NetCtx &net = g_usb->net;
     if (net.slot_id != 0u) {
         klog("[RAVYN-USB] xHCI%u slot=%u: second network adapter, not used\n", hc.idx, slot_id);
+        hc.described = false; /* the old one may be about to go: look again */
         return;
     }
     net.hc_idx = hc.idx; /* the slot's teardown frees the rings, also after a failure below */
@@ -1487,7 +1551,7 @@ void attach_net_locked(XhciController &hc, uint8_t slot_id, uint32_t port_idx, u
          ok ? "" : step, (comp.status >> 24) & 0xFFu, g_last_ctrl_cc);
 }
 
-void teardown_slot_locked(XhciController &hc, uint8_t slot_id, uint32_t depth = 0u) noexcept {
+void teardown_slot_locked(XhciController &hc, uint8_t slot_id, uint32_t depth) noexcept {
     if (slot_id == 0u || slot_id > kMaxSlotsPerHc || !hc.slot_live[slot_id]) return;
     hc.slot_live[slot_id] = 0u;
     /* Devices behind a hub have their own slots: tear those down first (max 5 hub tiers). */
@@ -1499,6 +1563,8 @@ void teardown_slot_locked(XhciController &hc, uint8_t slot_id, uint32_t depth = 
         }
     }
     hc.slot_parent[slot_id] = 0u;
+    hc.slot_port[slot_id] = 0u;
+    hc.hub[slot_id] = {};
 
     /* Stop the controller using this slot's rings before any of them is freed: until Disable Slot completes it
      * may still DMA into the endpoint rings and report buffers. */
@@ -1557,7 +1623,7 @@ void teardown_port_slot_locked(XhciController &hc, uint32_t port_idx) noexcept {
     teardown_slot_locked(hc, slot_id);
 }
 
-/* True once the port came out of reset enabled and the device was handed to enumeration; false leaves the
+/* True once the port came out of reset enabled and the device has told what it is; false leaves the
  * port to be retried by the next hot-plug scan. */
 bool enumerate_port_locked(XhciController &hc, uint32_t port_idx) noexcept {
     const uint32_t p_off = kOpPortScBase + port_idx * 0x10u;
@@ -1585,8 +1651,11 @@ bool enumerate_port_locked(XhciController &hc, uint32_t port_idx) noexcept {
         return false;
     }
     const uint32_t speed = (psc >> 10) & 0xFu;
+    hc.described = false;
     enumerate_device_locked(hc, port_idx, speed, 0u, 0u, 0u);
-    return true;
+    if (hc.described) return true;
+    teardown_port_slot_locked(hc, port_idx); /* the next scan tries again from the reset */
+    return false;
 }
 
 /* Leaves the pad in its mouse mode if it refuses the switch. macOS then gets the original descriptor. */
@@ -1625,6 +1694,8 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
      * enumeration fails part-way. */
     hc.slot_live[slot_id] = 1u;
     hc.slot_parent[slot_id] = parent_hub_slot;
+    hc.slot_port[slot_id] = parent_hub_port;
+    hc.hub[slot_id] = {};
     if (route_str == 0u) hc.port_slot[port_idx] = slot_id;
     const uint32_t tt_word =
         (parent_hub_slot != 0u && speed < 3u)
@@ -1693,6 +1764,7 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
              speed, g_last_ctrl_cc);
         return;
     }
+    hc.described = true;
     const uint16_t vid = static_cast<uint16_t>(dev_desc[8] | (dev_desc[9] << 8));
     const uint16_t pid = static_cast<uint16_t>(dev_desc[10] | (dev_desc[11] << 8));
     klog("[RAVYN-USB] xHCI%u port %u speed=%u slot=%u VID:PID=%04x:%04x class=%u\n", hc.idx, port_idx + 1u,
@@ -2044,11 +2116,20 @@ void xhci_worker_thread(void *) {
                             hc.port_enumerated[p] = 1u;
                             hc.port_tries[p] = 0u;
                         } else if (++hc.port_tries[p] == kMaxPortResetTries) {
-                            klog("[RAVYN-USB] xHCI%u port %u: still disabled after %u resets, waiting for a "
+                            klog("[RAVYN-USB] xHCI%u port %u: no usable device after %u resets, waiting for a "
                                  "replug\n",
                                  hc.idx, p + 1u, kMaxPortResetTries);
                         }
                     }
+                }
+                uint32_t connected = 0u;
+                for (uint32_t p = 0; p < hc.max_ports && p < 16u; ++p)
+                    connected |= (op_rd32(hc, kOpPortScBase + p * 0x10u) & 1u) << p;
+                xhci_host::watch_plug(hc.idx, (connected & ~hc.usb3_ports) != 0u, (connected & hc.usb3_ports) != 0u);
+                if ((tick & 255u) == 0u) { /* about once a second */
+                    for (uint32_t h = 1u; h <= kMaxSlotsPerHc; ++h)
+                        if (hc.slot_live[h] && hc.hub[h].ports && hc.hub[h].failures < 3u)
+                            (void)scan_hub_ports_locked(hc, static_cast<uint8_t>(h));
                 }
                 hid_watchdog_locked(hc);
                 if ((tick & 1023u) == 0u) publish_ports_locked(hc); /* about every 4 s */
@@ -2197,6 +2278,8 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
             const uint32_t range = hc.mmio.rd32(xecp + 8u);
             const uint32_t first = range & 0xFFu;
             const uint32_t count = (range >> 8) & 0xFFu;
+            for (uint32_t p = first; (cap >> 24) == 3u && p && p < first + count && p <= 16u; ++p)
+                hc.usb3_ports |= 1u << (p - 1u);
             klog("[RAVYN-USB] xHCI%u USB %x.%x root ports %u-%u\n", idx, cap >> 24, (cap >> 20) & 0xFu, first,
                  count ? first + count - 1u : first);
         }
