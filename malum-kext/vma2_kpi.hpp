@@ -267,6 +267,7 @@ void kpi_absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *result);
 uint64_t kpi_mach_absolute_time(void);
 void *kpi_IOCreateThread(ravyn::IOThreadFunc fn, void *arg);
 void kpi_IOExitThread(void);
+[[noreturn]] void kpi_panic(const char *fmt, ...);
 void *kpi_current_thread(void);
 int kpi_thread_policy_set(void *thread, uint32_t flavor, const uint32_t *policy_info, uint32_t count);
 void kpi_nanoseconds_to_absolutetime(uint64_t nanoseconds, uint64_t *result);

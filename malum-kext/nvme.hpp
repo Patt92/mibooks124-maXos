@@ -36,6 +36,9 @@ struct ControllerInfo {
 
 // Only set for boards where no other block driver can publish before root discovery.
 bool register_nvme(bool only_boot_disk = false) noexcept;
+/* A disk that may hold macOS is only published here, not by register_nvme(): it makes XNU load the APFS kext at once, which
+ * must not meet drivers that are still registering their classes (osmetaclass_lock.cpp). Last step before IOFindBSDRoot. */
+void publish_startup_disk() noexcept;
 void root_device_resolved() noexcept;
 bool is_online() noexcept;
 void query_info(ControllerInfo &out) noexcept;

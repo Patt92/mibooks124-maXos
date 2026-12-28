@@ -10,6 +10,7 @@
 #define BOARD_HVC_TEXT 0x77770009ULL /* x1..x3 hold up to 24 text bytes, NUL ends early */
 #define BOARD_HVC_BEAT 0x7777000aULL /* XNU's scheduler still runs */
 #define BOARD_HVC_PANEL 0x7777000bULL /* x1: 1 = the console may draw on the panel, 0 = XNU draws there */
+#define BOARD_HVC_DISK 0x7777000dULL /* x1 = BAR0 of the NVMe controller to shut down before a reset or power-off, 0 = none */
 #define BOARD_HVC_TRAPS 0x7777000cULL /* x1 = row; returns x1 = kind, x2 = count */
 #define BOARD_BOOTINFO_MAGIC 0x314f464e494d4c4dULL /* "MLMINFO1" */
 #ifndef __ASSEMBLER__

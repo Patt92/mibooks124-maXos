@@ -14,7 +14,6 @@
 #include "malum_platform.hpp"
 #include "partition_map.hpp"
 #include "nvme_pcie_host.hpp"
-#include "pcie_link_wait.hpp"
 #include "quiesce_policy.hpp"
 #include "storage_props.hpp"
 #include "vma2_kpi.hpp"
@@ -128,6 +127,7 @@ struct HostMemory {
 
 struct NvmeDriver {
     bool online;
+    bool writable;    /* malum_nvme=2 */
     bool needs_reset; /* a command timed out or completed out of order: queues are out of sync */
     IOLock *lock;
     MmioRegion bar0;
@@ -157,6 +157,7 @@ uint64_t *g_blk_vptr = nullptr;
 void *g_prov_inst = nullptr;
 void *g_blk_inst = nullptr;
 bool g_publish_deferred = false;
+bool g_startup_disk = false; /* waits for publish_startup_disk() */
 SmartRefreshPolicy g_smart_policy{};
 
 inline void trim_ascii(char *dst, const uint8_t *src, size_t len) noexcept {
@@ -425,6 +426,7 @@ bool nvme_recover_controller_locked(NvmeDriver &d) noexcept {
  * reset the controller so later commands work. The failed command itself is never replayed. */
 bool submit_io_cmd_locked(NvmeDriver &d, const NvmeSqe &cmd, uint64_t timeout_us) noexcept {
     if (!d.online) return false;
+    if (!d.writable && cmd.opc != kIoRead && cmd.opc != kIoFlush) return false;
     if (d.needs_reset && !nvme_recover_controller_locked(d)) return false;
     const bool ok = submit_sync_cmd(d, d.io_q, cmd, timeout_us);
     if (!ok && (d.needs_reset || (d.bar0.rd32(kRegCsts) & (1u << 1)) != 0u)) {
@@ -463,7 +465,7 @@ bool nvme_identify_and_smart(NvmeDriver &d) noexcept {
     d.info.hmmaxd = read_le16(ctrl + 336u);
     const uint16_t oncs = read_le16(ctrl + 520u);
     const uint8_t vwc = ctrl[525u];
-    d.info.supports_trim = (oncs & (1u << 2)) != 0u;
+    d.info.supports_trim = d.writable && (oncs & (1u << 2)) != 0u;
     d.info.supports_vwc = (vwc & 1u) != 0u;
     const uint32_t mdts_bytes = (mdts > 0u && mdts < 12u) ? (kPrpPageSize << mdts) : (256u * 1024u);
     d.info.max_transfer_bytes =
@@ -734,7 +736,7 @@ IOReturn blk_reportRemovability(void *, bool *rm) noexcept {
     return kIOReturnSuccess;
 }
 IOReturn blk_reportWriteProtection(void *, bool *wp) noexcept {
-    if (wp) *wp = false;
+    if (wp) *wp = !g_nvme || !g_nvme->writable;
     return kIOReturnSuccess;
 }
 IOReturn blk_getWriteCache(void *, bool *en) noexcept {
@@ -762,7 +764,7 @@ IOReturn blk_getWriteCache(void *, bool *en) noexcept {
 }
 IOReturn blk_setWriteCache(void *, bool enable) noexcept {
     if (!g_nvme || !g_nvme->online) return kIOReturnNotReady;
-    if (!g_nvme->info.supports_vwc) return kIOReturnUnsupported;
+    if (!g_nvme->writable || !g_nvme->info.supports_vwc) return kIOReturnUnsupported;
     NvmeSqe cmd{};
     cmd.opc = kAdminSetFeatures;
     cmd.cdw10 = kFeatVolatileWc;
@@ -973,9 +975,9 @@ bool shutdown_notify() noexcept {
 bool register_nvme(bool only_boot_disk) noexcept {
     if (g_nvme) return g_nvme->online;
 
-    uint32_t nvme_arg = 1u;
-    const bool has_nvme_arg = kpi_PE_parse_boot_argn("malum_nvme", &nvme_arg, sizeof(nvme_arg));
-    if (!pcie::nvme_enabled(has_nvme_arg, nvme_arg)) {
+    uint32_t mode = 1u; /* 0 off, 1 read-only, 2 read and write */
+    (void)kpi_PE_parse_boot_argn("malum_nvme", &mode, sizeof(mode));
+    if (mode == 0u) {
         klog("[MALUM-NVME] skipped (malum_nvme=0)\n");
         return false;
     }
@@ -987,6 +989,7 @@ bool register_nvme(bool only_boot_disk) noexcept {
     auto *drv = static_cast<NvmeDriver *>(kpi_IOMallocData(sizeof(NvmeDriver)));
     if (!drv) return false;
     mem_zero(drv, sizeof(NvmeDriver));
+    drv->writable = mode == 2u;
     drv->lock = kpi_IOLockAlloc();
     drv->info.pcie_gen = ep.link_gen;
     drv->info.pcie_width = ep.link_width;
@@ -1202,13 +1205,19 @@ bool register_nvme(bool only_boot_disk) noexcept {
                                              drv->info.model);
     }
     if (early) {
-        g_publish_deferred = false;
-        kpi_IOService_registerService(blk, 0u);
+        g_startup_disk = true;
     } else {
         g_publish_deferred = true;
         klog("[MALUM-NVME] drive is not the startup disk -> deferring registration until after root\n");
     }
     return true;
+}
+
+void publish_startup_disk() noexcept {
+    if (!g_startup_disk || !g_nvme || !g_nvme->online || !g_blk_inst) return;
+    g_startup_disk = false;
+    klog("[MALUM-NVME] publishing the startup disk\n");
+    kpi_IOService_registerService(static_cast<IOService *>(g_blk_inst), 0u);
 }
 
 void root_device_resolved() noexcept {

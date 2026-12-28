@@ -9,6 +9,8 @@
 #include "cpufreq_sc8180x.hpp"
 #include "eth.hpp"
 #include "modem_sc8180x.hpp"
+#include "nvme.hpp"
+#include "nvme_host_sc8180x.hpp"
 #include "present_sc8180x.hpp"
 #include "touch_sc8180x.hpp"
 #include "usb_sc8180x.hpp"
@@ -178,6 +180,26 @@ void core_thread(void *) {
         if (ms % kReportMs == 0u) klog("[MIBOOKS-CORES] moved threads to fast cores %u times\n", moves);
     }
 }
+
+bool g_root_found = false;
+
+/* A start that never finds its disk ends in a panic, whose text EL2 shows and keeps, instead of a silent wait. */
+void root_watch_thread(void *) {
+    for (uint32_t s = 0u; s < 90u; ++s) {
+        kpi_IOSleep(1000u);
+        if (__atomic_load_n(&g_root_found, __ATOMIC_ACQUIRE)) kpi_IOExitThread();
+        if (s % 15u == 14u) ravyn::klog("[MIBOOKS] no root disk after %u s, internal SSD %s\n", s + 1u, ravyn::nvme::is_online() ? "online" : "off");
+    }
+    kpi_panic("Malum: no root disk after 90 s");
+}
+
+/* XNU asks for the root disk again when it could not mount the one it was given, and does so without end, which scrolls the
+ * reason away. Stops there, so that the file system's messages stay on the console. */
+[[noreturn]] void stop_after_failed_mount() {
+    ravyn::klog("[MIBOOKS] the root disk was found, but mounting it failed; reason above\n");
+    kpi_IOSleep(300000u);
+    kpi_panic("Malum: mounting the root disk failed");
+}
 } // namespace
 
 extern "C" int malum_before_find_bsd_root(char *rootName, unsigned int rootNameSize, uint32_t *rootDev,
@@ -213,17 +235,24 @@ extern "C" int malum_before_find_bsd_root(char *rootName, unsigned int rootNameS
             (void)kpi_PE_parse_boot_argn("malum_cores", &choice, sizeof(choice));
             if (choice != 0) (void)kpi_IOCreateThread(core_thread, nullptr);
             klog("[MIBOOKS] touchscreen thread%s\n", sc8180x_touch::start() ? "+" : "-");
-            // The root disk is on USB here, so the controllers start before IOFindBSDRoot.
+            // The root disk is on USB or on the internal SSD, so both start before IOFindBSDRoot.
             klog("[MIBOOKS] usb%s\n", xhci::register_usb() ? "+" : "-");
+            const bool ssd = sc8180x_nvme::start();
+            klog("[MIBOOKS] internal SSD%s\n", ssd ? "+" : "-");
             int gui = 0;
             if (kpi_PE_parse_boot_argn("mibooks_gui", &gui, sizeof(gui)) && gui == 1)
                 klog("[MIBOOKS] display%s\n", sc8180x_panel::start_display() ? "+" : "-");
+            (void)kpi_IOCreateThread(root_watch_thread, nullptr);
+            nvme::publish_startup_disk();
         }
     }
+    if (s_active && __atomic_load_n(&g_root_found, __ATOMIC_ACQUIRE)) stop_after_failed_mount();
     const int status = kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
+    if (status == 0) __atomic_store_n(&g_root_found, true, __ATOMIC_RELEASE);
     if (s_active && status == 0) {
         if (rootName && rootNameSize) bootdev::publish_boot_uuid(bootdev::root_resolved(rootName));
         usb_stor::root_device_resolved();
+        nvme::root_device_resolved();
         klog("[MIBOOKS] network thread%s\n", eth::register_ethernet() ? "+" : "-");
         sc8180x_modem::publish();
         sc8180x_adsp::publish();

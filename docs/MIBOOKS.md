@@ -9,7 +9,7 @@ build is 27.3.1 (26C91). See [Build and flash](../INSTALL.md) for the complete i
 | Subsystem | Observed on the tablet | Limits |
 |---|---|---|
 | CPU and memory | XNU runs on all eight cores and reports 7.39 GiB of RAM. | XNU counts the two CPU clusters as one performance level; the driver makes it prefer the fast cores. |
-| Storage | macOS mounts its APFS root from USB, including through a USB 3 hub. | The deployment target is external USB storage. Keep backups. Until 2026-12-27 the driver did not report the stick's write cache; a restart then lost writes and damaged a volume. |
+| Storage | macOS mounts its APFS root from USB, including through a USB 3 hub, and from the internal SSD (2026-12-28, see [Internal SSD](#internal-ssd)). | Keep backups. Until 2026-12-27 the driver did not report the stick's write cache; a restart then lost writes and damaged a volume. |
 | Display | The login window and desktop run on the internal panel. | 2560 × 1600 pixels, shown as 1280 × 800 at scale 2. A system that has saved the earlier mode needs Scale 2 in /Library/Preferences/com.apple.windowserver.displays.plist. Metal render passes and compute functions run on the Adreno 680 (experimental, see below). |
 | Keyboard and touchpad | Keyboard input, pointer movement, click and right-click work. | The touchpad presents as a mouse. Scroll behavior still needs device validation. |
 | Touchscreen | Tap, scrolling with a run-out, zoom, drag and right click ([gestures and helper](../malum-touch/README.md)). Clicks, zoom and scrolling confirmed by hand on 2026-12-28. | macOS has no touch gestures of its own; the driver imitates a trackpad. The pen is ignored. The helper for small buttons is not part of the image build yet. |
@@ -171,3 +171,23 @@ to the CPU.
 Measured with `turnip-test` at 670 MHz (one clear and one covering triangle per pass, mean of 100): 512x512 0.05 ms, 2560x1600 0.41 ms, 4096x4096 2.70 ms;
 all pixels as expected. An empty submission takes about 20 us. At the login window a pass takes about 0.4 ms on average (512 passes, 1700 draws: 0.24 ms to
 record, 0.09 ms on the GPU, 0.04 ms cache maintenance); the CPU needed 100 to 113 ms for one glass pass.
+
+## Internal SSD
+
+The SSD is an NVMe drive behind PCIe 2 ([pcie_sc8180x.hpp](../malum-kext/mibooks/pcie_sc8180x.hpp)). UEFI trains the link; the
+driver enables the clocks, opens the SMMU streams and sets up the address translation itself. Sequential reads: 1.2 GB/s.
+
+- **Writing is off by default.** malum_nvme=1 is read-only, so that a stick cannot change the drive by accident. A kernel whose
+  root is on the SSD needs malum_nvme=2 (MALUM_EXTRA_BOOT_ARGS for ./system-image boot).
+- **A second disk from the same image needs its own UUIDs.** macOS tells containers and volumes apart by them:
+  [apfs_ids.py](../malum-xlate/apfs_ids.py) renews them in the detached image.
+- **diskutil apfs resizeContainer may lengthen the partition too.** A table written afterwards must keep that length. With a
+  shorter one XNU finds the disk but refuses the container ("superblock container size greater than device size"), and asks for
+  the root disk again without end. The driver now stops there and leaves the message on the console.
+- **Shutdown:** EL2 shuts the controller down right before the reset ([nvme_stop.h](../malum-xlate/nvme_stop.h)). Over one restart
+  the drive's count of unsafe shutdowns stayed the same (2026-12-28); with a halt action of XNU instead it had gone up. APFS still
+  reports "reloading after unclean unmount" for the container with the root volume at every start. Cause open; no loss seen.
+- **The still picture 40 to 50 s after the start is normal.** Core 7 stops drawing when XNU takes it. The login window follows
+  about a minute later.
+
+There is no installer for the SSD in this repository yet.

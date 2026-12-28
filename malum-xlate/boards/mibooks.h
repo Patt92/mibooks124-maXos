@@ -3,6 +3,7 @@
 #define BOARD_CORES 8
 #define BOARD_AFF_SHIFT 8
 #define BOARD_BOOT_CPU 4 /* XNU starts on a fast core (CPU_ORDER); firmware's core 0 joins later */
+#define BOARD_NVME_BAR_PA 0x70300000 /* malum-kext/mibooks/pcie_sc8180x.hpp kMemPa */
 #define BOARD_MIRROR_CPU 7 /* draws the boot console until XNU starts this core */
 #define BOARD_WATCHDOG_PA 0x17c10000
 #define BOARD_CNTFRQ_HZ 19200000ULL

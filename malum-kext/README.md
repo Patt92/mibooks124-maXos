@@ -11,7 +11,7 @@ Kernel drivers, freestanding C++20 (`-ffreestanding -nostdlib -Wall -Wextra -Wer
 | [display/](display/) | Display service for WindowServer (IOMobileFramebuffer), frame composition on the CPU, software Metal device |
 | `xhci.cpp`, `usb_storage.cpp`, `hid_touchpad.hpp`, `usb_ecm.hpp` | USB: hubs, keyboard, mouse, precision touchpad, mass storage, network adapters |
 | [qcom/](qcom/) | Shared memory, GLINK and QRTR: messages to the other processors of a Qualcomm chip |
-| `nvme.cpp`, `nvme_*` | NVMe core. Not in a board's suite yet: it needs a PCIe root port driver (`nvme_pcie_host.hpp`). |
+| `nvme.cpp`, `nvme_*` | NVMe core. The board supplies the PCIe root port side (`nvme_pcie_host.hpp`). |
 | `boot_device.cpp`, `partition_map.hpp`, `storage_*` | Startup disk selection, GPT, block device properties |
 | `eth_registry.cpp`, `eth.hpp`, `eth_tx.hpp` | Ethernet interface towards macOS |
 | `gen_vma2_kpi.py`, `vma2_kpi.hpp`, `kext_runtime.cpp` | Kernel addresses and vtable slots, taken from the kernelcache; runtime support |
@@ -42,6 +42,6 @@ Kernel drivers, freestanding C++20 (`-ffreestanding -nostdlib -Wall -Wextra -Wer
 | `malum_touch` | `1` | 0 leaves the touchscreen alone (Mi Book S). |
 | `malum_touch_scroll` | `100` | Percent of the finger's way that content scrolls, 25 to 300 (Mi Book S; `touch.scroll_percent` in the profile). |
 | `malum_touch_momentum` | `100` | Percent of the time a swipe runs on, 0 to 300 (Mi Book S; `touch.momentum_percent` in the profile). |
-| `malum_nvme` | `1` | 0 turns the NVMe driver off. |
+| `malum_nvme` | `1` | NVMe drive: 0 off, 1 read-only, 2 read and write. |
 | `malum_nvme_hmb_mb` | `128` | Cap in MiB for the NVMe host memory buffer, 0 turns it off. |
 | `mibooks_gui` | `0` | 1 starts the display service instead of the text console (Mi Book S). |

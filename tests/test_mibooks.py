@@ -104,7 +104,7 @@ class TestLayout(unittest.TestCase):
         text = (ROOT / "malum-xlate/boards/mibooks.h").read_text()
         header = {name: int(value, 16) for name, value in re.findall(r"#define BOARD_(\w+) (0x[0-9a-f]+)", text)}
         self.assertEqual(header, {name: getattr(board_mibooks, name) for name in header})
-        self.assertEqual(len(header), 22)
+        self.assertEqual(len(header), 23)
 
     def test_areas_are_disjoint_and_in_free_ram(self) -> None:
         b = board_mibooks
@@ -458,6 +458,36 @@ class TestUsbHost(unittest.TestCase):
                 with self.subTest(case=case):
                     run = subprocess.run([exe, case], capture_output=True, text=True, check=False)
                     self.assertEqual(run.returncode, 0, run.stdout)
+
+
+class TestPcie(unittest.TestCase):
+    def test_root_port_and_streams(self) -> None:
+        cxx = shutil.which("clang++") or shutil.which("g++")
+        if cxx is None:
+            self.skipTest("no C++ compiler")
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = str(Path(tmp) / "driver")
+            subprocess.run([cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "malum-kext"),
+                            str(ROOT / "tests/mibooks_pcie_driver.cpp"), "-o", exe], check=True)
+            run = subprocess.run([exe], capture_output=True, text=True, check=False)
+            self.assertEqual(run.returncode, 0, run.stdout)
+
+
+class TestDiskStop(unittest.TestCase):
+    def test_shutdown_notification(self) -> None:
+        cc = shutil.which("clang") or shutil.which("gcc")
+        if cc is None:
+            self.skipTest("no C compiler")
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = str(Path(tmp) / "driver")
+            subprocess.run([cc, "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "malum-xlate"),
+                            str(ROOT / "tests/nvme_stop_driver.c"), "-o", exe], check=True)
+            run = subprocess.run([exe], capture_output=True, text=True, check=False)
+            self.assertEqual(run.returncode, 0, run.stdout)
+
+    def test_both_sides_know_the_same_address(self) -> None:
+        header = (ROOT / "malum-kext/mibooks/pcie_sc8180x.hpp").read_text()
+        self.assertIn(f"kMemPa = {board_mibooks.NVME_BAR_PA:#x}ULL", header)
 
 
 class TestLauncherPatch(unittest.TestCase):

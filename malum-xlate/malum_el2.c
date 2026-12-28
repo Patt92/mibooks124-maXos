@@ -6,6 +6,7 @@
 
 /* GICv3 routes SGIs and finds redistributors by affinity, so XNU sees the real core number (VMPIDR = cpu << shift) and the Apple
  * DeviceTree's cpuN/reg is patched to match. */
+#include "nvme_stop.h"
 #include "fb_mirror.h"
 #define VMPIDR_CPU_SHIFT BOARD_AFF_SHIFT
 
@@ -190,6 +191,15 @@ static void el2_flush_xnu_smp_handoff(void) {
 
 extern void el2_secondary_trampoline(void);
 
+static volatile uint64_t g_disk_bar; /* BOARD_HVC_DISK */
+static uint32_t el2_read32(uint64_t pa) {
+    return *(volatile uint32_t *)(uintptr_t)pa;
+}
+static void el2_write32(uint64_t pa, uint32_t value) {
+    *(volatile uint32_t *)(uintptr_t)pa = value;
+    __asm__ volatile("dsb sy");
+}
+
 static inline uint64_t psci_smc4(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) {
     register uint64_t x0 __asm__("x0") = a0;
     register uint64_t x1 __asm__("x1") = a1;
@@ -305,6 +315,10 @@ void el2_handle_sync(TrapFrame *tf) {
             tf->x[0] = row < TRAP_KINDS ? 0ULL : (uint64_t)-1LL;
             tf->x[1] = row < TRAP_KINDS ? g_trap_kind[row] : 0ULL;
             tf->x[2] = row < TRAP_KINDS ? g_trap_count[row] : 0ULL;
+        } else if (fid == BOARD_HVC_DISK) {
+            const int known = tf->x[1] == 0ULL || tf->x[1] == BOARD_NVME_BAR_PA;
+            if (known) g_disk_bar = tf->x[1];
+            tf->x[0] = known ? 0ULL : (uint64_t)-1LL;
         } else if (fid == BOARD_HVC_PANEL) {
             tf->x[0] = board_mirror_show(tf->x[1] != 0ULL) ? 0ULL : (uint64_t)-1LL;
         } else if (fid == RAVYN_HVC_EL0_TIER1) {
@@ -345,6 +359,10 @@ void el2_handle_sync(TrapFrame *tf) {
             uart_puts(fid == 0x84000008ULL ? "[EL2] PSCI SYSTEM_OFF\n" : "[EL2] PSCI SYSTEM_RESET\n");
             if (board_show_panic()) fid = 0x84000009ULL; /* back to the boot menu */
             board_watchdog_stop();
+            if (g_disk_bar) {
+                const int stopped = nvme_stop(g_disk_bar, BOARD_CNTFRQ_HZ, el2_read32, el2_write32, board_ticks);
+                uart_puts(stopped > 0 ? "[EL2] SSD shut down\n" : stopped ? "[EL2] SSD shutdown TIMED OUT\n" : "[EL2] SSD not ready\n");
+            }
             uart_flush();
             uint64_t rc = psci_smc4(fid, 0ULL, 0ULL, 0ULL);
             uart_puts("[EL2] PSCI rc=");
