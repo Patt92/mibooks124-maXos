@@ -14074,6 +14074,14 @@ static BOOL rv_tex_desc_ok(id desc, BOOL iosurface, const char *what) {
     }
     return NO;
 }
+/* The largest WindowServer texture that gets memory the GPU can address; a larger one is drawn on
+ * the CPU. V3D has a limit per format. The host-memory back ends only register the allocation, and
+ * Core Animation's layers around a full-screen video need 50 MB on a 2560x1600 panel. */
+#ifdef MALUM_HOST_BUFFER_ADOPT
+#define RV_WS_TEX_MOST(v3d_mib) (128u * 1024u * 1024u)
+#else
+#define RV_WS_TEX_MOST(v3d_mib) ((v3d_mib) * 1024u * 1024u)
+#endif
 - (id)newTextureWithDescriptor:(id)desc {
     NSUInteger w = 256, h = 256, pf = 80;
     if (desc && !rv_tex_desc_ok(desc, NO, "newTextureWithDescriptor:")) return nil;
@@ -14159,11 +14167,11 @@ static BOOL rv_tex_desc_ok(id desc, BOOL iosurface, const char *what) {
     int wantHwBo =
         gDev.useHwBo || side > 1 || (imgs0 > 1 && bytes <= 64u * 1024u * 1024u) ||
         (gIsWindowServer &&
-         ((levels > 1 && bytes <= 40u * 1024u * 1024u) ||
+         ((levels > 1 && bytes <= RV_WS_TEX_MOST(40u)) ||
           ((pf == 80u || pf == 81u || pf == 70u || pf == 71u || pf == 554u || pf == 555u || pf == 115u) &&
-           w >= 64 && h >= 64 && bytes <= 40u * 1024u * 1024u) ||
-          (pf == 63u /* RG16Uint render targets */ && w >= 8 && h >= 8 && bytes <= 16u * 1024u * 1024u) ||
-          ((pf == 1u || pf == 10u || pf == 11u) && w >= 8 && h >= 8 && bytes <= 4u * 1024u * 1024u)));
+           w >= 64 && h >= 64 && bytes <= RV_WS_TEX_MOST(40u)) ||
+          (pf == 63u /* RG16Uint render targets */ && w >= 8 && h >= 8 && bytes <= RV_WS_TEX_MOST(16u)) ||
+          ((pf == 1u || pf == 10u || pf == 11u) && w >= 8 && h >= 8 && bytes <= RV_WS_TEX_MOST(4u))));
     if (wantHwBo && gDev.conn) {
         uint64_t in1 = bytes, out3[3] = {0, 0, 0};
         uint32_t oc = 3;
@@ -15200,7 +15208,10 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
     rv_app_tex(&mt, dst, &mir);
     if (!mt.handle) {
         rv_mirror_free(&mir);
-        rv_ws_air_decline(pso, "target has no GPU memory");
+        snprintf(err, sizeof(err), "%lux%lu pf %lu target (%lu bytes%s) has no GPU memory", dst->_width,
+                 dst->_height, dst->_pixelFormat, rv_tex_root(dst)->_allocationBytes,
+                 dst->_iosurface ? ", IOSurface" : "");
+        rv_ws_air_decline(pso, err);
         return NO;
     }
     /* A view can point into an imported output under another handle.
