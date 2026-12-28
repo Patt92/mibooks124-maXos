@@ -286,6 +286,8 @@ def configure(path: Path) -> None:
     cfg = read_profile(path) if exists else defaults()
     print('Lokales Profil · Enter übernimmt die Vorgabe, Strg+C bricht ab.')
     if not exists:
+        # Only for a new profile: with another ECID macOS takes an installed system for one on another machine.
+        cfg['hardware'].update(hw_identity.new_identity())
         choices = sorted((ROOT / 'downloads').glob('*.ipsw'))
         if len(choices) == 1:
             cfg['ipsw'] = str(choices[0].relative_to(ROOT))
@@ -403,6 +405,9 @@ def check(cfg: dict, bundle: Path | None, boot: Path) -> int:
         print('Hinweis: Kein lokales Metal-Bundle. Der Image-Schritt baut es nicht selbst.')
     if not cfg['graphics']['metal'] and bundle:
         print('Hinweis: Der Image-Schritt wählt vorhandene Bundles unabhängig vom Metal-Schalter aus.')
+    if not (hw := cfg['hardware'])['serial_number'] or not hw['ecid']:
+        print('Hinweis: Ohne hardware.serial_number und hardware.ecid haben alle so gebauten Geräte dieselbe Identität. '
+              'Ein neues Profil aus ./system-image configure bekommt eigene Werte.')
     if not cfg['root_partuuid']:
         issues.append('root_partuuid fehlt: ./system-image configure vergibt eine.')
     foreign = sorted(p.name for p in boot.glob('*') if p.name not in ('MALUM.EFI', 'INFO.TXT', 'SHA256SUMS', '.keep'))

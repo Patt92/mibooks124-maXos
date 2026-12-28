@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import re
+import secrets
 import struct
 import uuid
 
@@ -43,6 +44,13 @@ def check_text(name: str, value: str, size: int) -> None:
         raise ValueError(f"{name}: only A-Z and 0-9{' (region like D/A)' if name == 'region_info' else ''}")
     if len(value) >= size:
         raise ValueError(f"{name}: at most {size - 1} characters")
+
+
+def new_identity() -> dict[str, str]:
+    """Made-up serial numbers in Apple's format and a random ECID, so that no two profiles describe the same machine."""
+    serial = "Z" + "".join(secrets.choice("CDFGHJKLMNPQRTVWXY0123456789") for _ in range(9))
+    return {"serial_number": serial, "mlb_serial_number": f"{serial}{secrets.randbelow(10**7):07d}",
+            "ecid": f"0x{1 << 51 | secrets.randbits(51):x}"}
 
 
 def parse_ecid(value: str) -> int:

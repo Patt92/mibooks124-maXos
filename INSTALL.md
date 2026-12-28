@@ -54,7 +54,8 @@ before expecting new defaults to appear in an image.
 |---|---|
 | `os`, `ipsw` | Select the same macOS build for the kernel, trust caches and system volume. |
 | `root_partuuid` | Binds the EFI payload to the final APFS partition's GPT GUID. Preserve it for kernel updates. |
-| `hardware`, `extra_cdhashes` | Set device identity and additional trusted code hashes at boot. Only add hashes for binaries you intend to trust. |
+| `hardware` | Device identity. `configure` makes up serial numbers and an ECID for a new profile; macOS derives the hardware UUID from the ECID. Keep them for an installed system. |
+| `extra_cdhashes` | Additional trusted code hashes at boot. Only add hashes for binaries you intend to trust. |
 | `network.wifi_address`, `network.bluetooth_address` | The tablet's own addresses, such as `02:11:22:33:44:55`. Empty: every image gets new ones. |
 | `graphics.display`, `graphics.metal` | Display adds `mibooks_gui=1` and requires Metal. With display off the panel stays on the text console. See bundle selection below. |
 | `skip_setup`, `account`, `hostname`, `language`, `timezone` | Configure first login and system defaults. With setup skipped, replace the template password `Test` before deployment. |

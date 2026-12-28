@@ -51,6 +51,25 @@ class ProfileTests(LocalTest):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.path.read_bytes(), original)
 
+    def test_new_profile_gets_its_own_identity_and_keeps_it(self):
+        self.assertEqual([config.defaults()['hardware'][k] for k in ('serial_number', 'mlb_serial_number', 'ecid')], ['', '', ''])
+        seen = set()
+        for _ in range(2):
+            self.path.unlink(missing_ok=True)
+            self.assertEqual(self.cli('configure', answers='\n' * 30).returncode, 0)
+            hw = config.read_profile(self.path)['hardware']
+            self.assertRegex(hw['serial_number'], r'^Z[A-Z0-9]{9}$')
+            self.assertTrue(hw['mlb_serial_number'].startswith(hw['serial_number']) and len(hw['mlb_serial_number']) == 17)
+            seen.add((hw['serial_number'], config.hw_identity.platform_uuid(config.hw_identity.parse_ecid(hw['ecid']))))
+        self.assertEqual(len({s for s, _ in seen}), 2)
+        self.assertEqual(len({u for _, u in seen}), 2)
+        self.assertEqual(self.cli('configure', answers='\n' * 16 + 'j\n' * 5).returncode, 0)  # saved again
+        self.assertEqual(config.read_profile(self.path)['hardware'], hw)
+        cfg = config.defaults()  # an old profile without them is left alone, or an installed macOS would change its UUID
+        self.path.write_text(json.dumps(cfg))
+        self.assertEqual(self.cli('configure', answers='\n' * 16 + 'j\n' * 5).returncode, 0)
+        self.assertEqual(config.read_profile(self.path)['hardware'], cfg['hardware'])
+
     def test_dialog_switches_independent(self):
         # ipsw, out, size, host, zone, language, skip, name, full name, auto-login, ssh, display, metal, SSD, sleep, screen saver, save
         answers = ['', '', '', '', '', 'en-US', 'j', 'lab', 'Lab', 'n', 'n', 'n', 'n', 'j', 'j', 'j', 'j']
