@@ -26,6 +26,7 @@ from pathlib import Path
 from xml.parsers.expat import ExpatError
 
 import apfs_xart
+import device_files
 import gpt
 import macos_account
 import ssh_keys
@@ -53,9 +54,11 @@ DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True
 # flood the serial console with AppleVPKeyStore failures (no device keybag). mobileactivationd can never work
 # here: with no SEP there is no OS identity certificate, so it aborts on every XPC request that launches it
 # (a crash report each time, 20+ per boot). Disabled, its clients get an immediate error instead.
-# softwareupdated looks for updates at every login and may install them, which would replace the patched system. It drops the
-# preference AutomaticCheckEnabled again within seconds (27.3.1), so the daemon itself is off.
-IDLE_DAEMONS = ("com.apple.icloud.searchpartyd", "com.apple.mobileactivationd", "com.apple.softwareupdated")
+IDLE_DAEMONS = ("com.apple.icloud.searchpartyd", "com.apple.mobileactivationd")
+# softwareupdated stays on: xcode-select --install waits for it forever. It must not install a macOS update by itself, which would replace the
+# patched system. It drops the plain preference AutomaticCheckEnabled again within seconds (27.3.1), so these are managed ones.
+NO_AUTOMATIC_UPDATES = dict.fromkeys(("AutomaticCheckEnabled", "AutomaticDownload", "AutomaticallyInstallMacOSUpdates", "ConfigDataInstall",
+                                      "CriticalUpdateInstall"), False)
 # The same for per-user agents, disabled for the first account (uid 501) before it's created.
 # intelligenceplatformd runs into its own per-process memory limit during first-boot indexing and gets
 # jetsammed.
@@ -351,6 +354,7 @@ def disable_sleep(data: Path) -> None:
     prefs = plistlib.loads(path.read_bytes()) if path.exists() else {}
     for source in ("AC Power", "Battery Power"):  # a tablet that shows macOS its battery uses the second one off the charger
         prefs.setdefault(source, {}).update(NO_SLEEP)
+    prefs.setdefault("SystemPowerSettings", {})["SleepDisabled"] = True  # pmset disablesleep 1: the menu and a closed cover cannot do it either
     root_file(path, plistlib.dumps(prefs, fmt=plistlib.FMT_BINARY))
     print("[NVME-IMG] idle system, disk and display sleep and Power Nap are off", flush=True)
 
@@ -429,6 +433,23 @@ def install_login_wallpaper(data: Path, system: Path, account: Path) -> None:
     print(f"[NVME-IMG] login wallpaper for {guid}: {picture.stat().st_size:,} bytes", flush=True)
 
 
+def install_device_files(data: Path, wifi_address: str, bluetooth_address: str) -> None:
+    """Programs, firmware and jobs for the tablet's hardware (device_files.py)."""
+    for name, (content, mode) in device_files.files(wifi_address, bluetooth_address).items():
+        path = data / name
+        root_file(path, content, mode)
+        for folder in path.parents:
+            if folder == data / "usr" or folder == data / "Library":
+                break
+            os.chown(folder, 0, 0)
+            folder.chmod(0o755)
+    path = data / "private/var/db/com.apple.xpc.launchd/disabled.plist"
+    disabled = plistlib.loads(path.read_bytes()) if path.exists() else {}
+    disabled.update(dict.fromkeys(device_files.DISABLED, True))
+    root_file(path, plistlib.dumps(disabled))
+    print("[NVME-IMG] Wi-Fi, Bluetooth, GPU and touch: programs, firmware and jobs installed", flush=True)
+
+
 def group_system_data(grow: Path, system: str) -> bool:
     """Volume-group System (index 0) and Data (index 1); False if macOS refuses."""
     roles = []
@@ -488,6 +509,7 @@ def provision_data(data: Path, ssh_key: str | None, ip: ipaddress.IPv4Interface 
         ssh_dir.chmod(0o700)
         root_file(ssh_dir / "authorized_keys", f"{ssh_key}\n".encode(), 0o600)
     root_file(disabled_path, plistlib.dumps(disabled))
+    root_file(data / "Library/Managed Preferences/com.apple.SoftwareUpdate.plist", plistlib.dumps(NO_AUTOMATIC_UPDATES))
     # Creates the en0 network service (DHCP) on first boot, as Setup Assistant would; a no-op once it exists
     script = "/usr/sbin/networksetup -detectnewhardware"
     if hostname:  # only while macOS has no name yet, so that a later change stays
@@ -547,6 +569,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--size", default="48g", help="image size (mkfile syntax); the SSD can be larger")
     ap.add_argument("--root-ssh-key", type=Path, help="OpenSSH public key for root login (enables sshd)")
     ap.add_argument("--hostname", help="computer, local (Bonjour) and host name, e.g. malum")
+    ap.add_argument("--wifi-address", default="", help="the tablet's Wi-Fi address (default: a new one for this image)")
+    ap.add_argument("--bluetooth-address", default="", help="the tablet's Bluetooth address (default: a new one for this image)")
     ap.add_argument("--timezone", help="time zone, e.g. America/Chicago (default: Pacific)")
     ap.add_argument("--language", help="system language and region, e.g. de-DE (default: macOS's, English)")
     ap.add_argument("--ntp-server", default=DEFAULT_NTP_SERVER,
@@ -675,6 +699,7 @@ def main() -> None:
         if args.no_screensaver:
             disable_screensaver(data_mnt)
         keep_settings_index(data_mnt)
+        install_device_files(data_mnt, args.wifi_address, args.bluetooth_address)
         audiomxd_with_user(data_mnt)
         if args.account:
             name = macos_account.install(data_mnt, sys_mnt, args.account, args.kcpassword, user_key)

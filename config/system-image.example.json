@@ -21,6 +21,10 @@
     "authorized_keys": "downloads/authorized_keys",
     "root": true
   },
+  "network": {
+    "wifi_address": "",
+    "bluetooth_address": ""
+  },
   "graphics": {
     "display": true,
     "metal": true

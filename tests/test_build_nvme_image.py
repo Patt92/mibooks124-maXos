@@ -141,6 +141,11 @@ class TestProvisionData(unittest.TestCase):
         # No SEP, so these can't work here: mobileactivationd aborts on launch, intelligenceplatformd is jetsammed
         self.assertTrue(self.disabled()["com.apple.mobileactivationd"])
         self.assertTrue(self.disabled("disabled.501.plist")["com.apple.intelligenceplatformd"])
+        # xcode-select --install needs the daemon; it must not update macOS by itself
+        self.assertNotIn("com.apple.softwareupdated", self.disabled())
+        updates = plistlib.loads((self.data / "Library/Managed Preferences/com.apple.SoftwareUpdate.plist").read_bytes())
+        self.assertEqual(updates, bni.NO_AUTOMATIC_UPDATES)
+        self.assertFalse(any(updates.values()))
         keys = self.data / "private/var/root/.ssh/authorized_keys"
         self.assertEqual(keys.read_text(), KEY + "\n")
         self.assertEqual(keys.stat().st_mode & 0o777, 0o600)
@@ -267,13 +272,13 @@ class TestServicesAndSleep(unittest.TestCase):
             bni.disable_sleep(self.data)
         self.assertEqual(plistlib.loads(path.read_bytes()), {"AC Power": {
             "TCPKeepAlivePref": 1, "Display Sleep Timer": 0, "System Sleep Timer": 0, "Disk Sleep Timer": 0,
-            "DarkWakeBackgroundTasks": 0}, "Battery Power": bni.NO_SLEEP})
+            "DarkWakeBackgroundTasks": 0}, "Battery Power": bni.NO_SLEEP, "SystemPowerSettings": {"SleepDisabled": True}})
 
     def test_no_sleep_without_an_existing_file(self) -> None:
         with mock.patch("os.chown"), mock.patch("builtins.print"):
             bni.disable_sleep(self.data)
         prefs = plistlib.loads((self.data / "Library/Preferences/com.apple.PowerManagement.plist").read_bytes())
-        self.assertEqual(prefs, {"AC Power": bni.NO_SLEEP, "Battery Power": bni.NO_SLEEP})
+        self.assertEqual(prefs, {"AC Power": bni.NO_SLEEP, "Battery Power": bni.NO_SLEEP, "SystemPowerSettings": {"SleepDisabled": True}})
 
     def test_no_screensaver_agent(self) -> None:
         with mock.patch("os.chown"), mock.patch("builtins.print"):

@@ -17,6 +17,7 @@ import zipfile
 from xml.parsers.expat import ExpatError
 from pathlib import Path
 
+import device_files
 import hw_identity
 import macos_account
 import ssh_keys
@@ -154,6 +155,12 @@ def validate_settings(cfg: dict) -> None:
             isinstance(flag, str) and re.fullmatch(r'[A-Za-z0-9_]{1,64}/[A-Za-z0-9_]{1,64}', flag) for flag in flags):
         raise ConfigError('services.feature_flags_off: höchstens 64 verschiedene Einträge wie '
                           'BluetoothFeatures/SmartRoutingMacOS')
+    for key, address in cfg['network'].items():
+        try:
+            if address:
+                device_files.check_address(address)
+        except ValueError as exc:
+            raise ConfigError(f'network.{key}: {exc}') from None
     hw = cfg['hardware']
     try:
         for _, field, _ in hw_identity.TEXT_FIELDS:

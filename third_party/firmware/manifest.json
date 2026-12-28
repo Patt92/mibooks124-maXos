@@ -1,0 +1,69 @@
+{
+  "source": "https://github.com/CerteKim/googlebookos-xiaomi-book-s-12.4",
+  "files": [
+    {
+      "path": "wlan/wlanmdsp.mbn",
+      "bytes": 4317112,
+      "sha256": "9df5ce28747d4dbb67e0390209749d6b883e3e168b4ba764df2021490d0ead7f",
+      "maker": "Qualcomm",
+      "origin": "GooglebookOS, /lib/firmware",
+      "role": "Wi-Fi firmware; the modem processor loads it"
+    },
+    {
+      "path": "wlan/board-2.bin",
+      "bytes": 26416,
+      "sha256": "4438dc620acc597bced5b771ed5e152d907ee468795ebfd3794255803eb760b7",
+      "maker": "Qualcomm",
+      "origin": "GooglebookOS, /lib/firmware",
+      "role": "Calibration data of the board for ath10k firmware"
+    },
+    {
+      "path": "wlan/modemr.jsn",
+      "bytes": 563,
+      "sha256": "e0b5c308eaddd775ab8562a885574795ced6dd686d36affd04868219872a8ccc",
+      "maker": "Qualcomm",
+      "origin": "GooglebookOS, /lib/firmware",
+      "role": "List of the modem's services, first part"
+    },
+    {
+      "path": "wlan/modemuw.jsn",
+      "bytes": 714,
+      "sha256": "4374acba26e1ae6af19638c8b53670ed99a3a0840c5a425645fecdf202d7d71c",
+      "maker": "Qualcomm",
+      "origin": "GooglebookOS, /lib/firmware",
+      "role": "List of the modem's services, second part"
+    },
+    {
+      "path": "bluetooth/crbtfw21.tlv",
+      "bytes": 230252,
+      "sha256": "b393b6377bd86c5834c59681a4143f8c9954198911d6665448006f18a3d64fe1",
+      "maker": "Qualcomm",
+      "origin": "GooglebookOS, /lib/firmware/qca",
+      "role": "Bluetooth firmware"
+    },
+    {
+      "path": "bluetooth/crnv21.bin",
+      "bytes": 4710,
+      "sha256": "b803e66675b06e4a18ffa0c41611e4792ee62c362e6d12f23610e53b2b9be08a",
+      "maker": "Qualcomm",
+      "origin": "GooglebookOS, /lib/firmware/qca",
+      "role": "Bluetooth settings"
+    },
+    {
+      "path": "gpu/a680_gmu.bin",
+      "bytes": 104328,
+      "sha256": "add90dec8b8b7ed7e8490ba922c880a39d7d47592fbc2362307f1762e8435b7f",
+      "maker": "Qualcomm",
+      "origin": "GooglebookOS, /lib/firmware",
+      "role": "Firmware of the GPU's management unit"
+    },
+    {
+      "path": "gpu/a680_sqe.fw",
+      "bytes": 32456,
+      "sha256": "e041bb4dfd7c9eeb66c2ba0b7029360971680190a902c8898f32a80152886bb0",
+      "maker": "Qualcomm",
+      "origin": "GooglebookOS, /lib/firmware",
+      "role": "Microcode of the GPU's command processor"
+    }
+  ]
+}

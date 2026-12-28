@@ -1,0 +1,2 @@
+d5592be817ec2504a1c73782de4006a48e8f49aea5a4824edededad2a471a220  malum-bluetooth/malum-bluetool.c
+4210a368fb257dc07b0bf4f34b680549820a70fa9bdeaaba82ebf84b7b0b49d7  malum-touch/aim.m

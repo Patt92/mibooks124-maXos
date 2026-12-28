@@ -211,6 +211,9 @@ def build_image(cfg: dict) -> None:
             cmd += ["--kcpassword", kcpassword]
     if cfg["hostname"]:
         cmd += ["--hostname", cfg["hostname"]]
+    for key in ("wifi_address", "bluetooth_address"):
+        if cfg["network"][key]:
+            cmd += [f"--{key.replace('_', '-')}", cfg["network"][key]]
     if cfg["timezone"]:
         cmd += ["--timezone", cfg["timezone"]]
     if cfg["language"]:
