@@ -9,7 +9,9 @@
 | Cache for finished programs | ✅ |
 | Isolation between programs | ✅ |
 | Restart after a hang | ✅ |
-| 4x MSAA, layered targets, cube and array textures, stored depth and stencil (drawn by the CPU) | ❌ |
+| 4x MSAA, masks without a fragment function, depth and stencil kept in memory | ✅ |
+| Layered targets, cube and array textures, kept 4x samples, combined depth and stencil in memory (drawn by the CPU) | ❌ |
+| Kernels that read a texture they write, argument buffers (computed by the CPU) | ❌ |
 
 ## How it works
 
@@ -22,14 +24,15 @@
 
 - **Isolation:** every client has its own translation tables and reaches only memory it imported itself.
 - **Hangs:** a submission that stands still for 2 s ends with an error and the GPU is restarted.
-- **Compute:** there is one GPU program per threadgroup size. It is built at the first dispatch while the CPU computes, and comes from the cache later
-  ([mfcpu_gpu_kernel.c](../../malum-metal/plugin/cpu/mfcpu_gpu_kernel.c)). Dispatches below 4096 threads stay on the CPU.
+- **Compute:** there is one GPU program per threadgroup size. The first dispatch waits until it is built; later it comes from the cache
+  ([mfcpu_gpu_kernel.c](../../malum-metal/plugin/cpu/mfcpu_gpu_kernel.c)).
 - **Program cache:** finished programs lie in `malum-adreno` in the user's cache directory. The largest QuartzCore function takes 6 to 27 s to compile once
   per build of the bundle. The login window stands still during that time.
 - **Large layers:** one buffer may have up to 128 MB. Safari's cinema mode uses layers of 50 MB.
 - **Row pitch:** a colour target whose pitch the GPU cannot use is drawn into an image of the driver and copied back.
 - **Byte order:** the end of a window's memory is exact, so images whose height is no multiple of the GPU's blocks are loaded by a draw instead of the usual
   copy. For BGRA that draw has to undo the byte order ([turnip.patch](../../malum-metal/mesa/patches/turnip.patch)); otherwise red and blue change places.
+- **4 samples:** the samples live in an image of the driver, and the average goes to the resolve texture. A pass that loads or keeps the samples is the CPU's.
 - **Shutdown:** the GMU has to be told to slumber before its power goes; otherwise its next start times out.
 
 ## Settings
@@ -59,4 +62,5 @@ Letters in `/private/tmp/malum_gpu_knobs` switch on checks. With C every draw is
 that differs (`replay FILE probe`). With K the CPU computes every dispatch again and differences are logged.
 
 `scripts/build-turnip.py --sdk build/MacOSX.sdk --tests` builds Turnip and the programs `adreno-test` and `turnip-test` for the device.
+`tests/adreno/pass_test.m` draws masks, 4x MSAA and kept depth on the device through a given bundle.
 Host tests: `tests/test_adreno.py`, `tests/test_metal_raster.py`.

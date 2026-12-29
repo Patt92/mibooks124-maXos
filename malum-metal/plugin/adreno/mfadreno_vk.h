@@ -118,7 +118,7 @@ struct mfadreno_image {
     VkImage image;
     VkImageView view;
 };
-enum mfadreno_use { USE_READ, USE_ATTACHMENT, USE_STORED };
+enum mfadreno_use { USE_READ, USE_ATTACHMENT, USE_ATTACHMENT_4X, USE_STORED };
 bool mfadreno_scratch_image(VkFormat format, uint32_t w, uint32_t h, uint32_t depth, uint32_t levels, uint32_t swizzle, enum mfadreno_use use, uint32_t serial,
                             struct mfadreno_image *out);
 VkSampler mfadreno_sampler(const struct mfcs_sampler *s);

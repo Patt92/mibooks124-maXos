@@ -61,6 +61,7 @@ bool mfadreno_cache_key(const struct mfrp_pipeline_desc *d, const struct mf_air_
         add(&h, c->write_mask);
     }
     add(&h, d->depth_format), add(&h, d->stencil_format), add(&h, d->has_vertex_desc), add(&h, d->topology_class);
+    add(&h, d->sample_count), add(&h, d->alpha_to_coverage), add(&h, d->rasterization_enabled);
     for (unsigned i = 0; d->has_vertex_desc && i < MFRP_MAX_ATTRS; ++i) add(&h, d->attr[i].format), add(&h, d->attr[i].buffer), add(&h, d->attr[i].offset);
     for (unsigned i = 0; d->has_vertex_desc && i < MFCS_MAX_BUFFERS; ++i)
         add(&h, d->layout[i].stride), add(&h, d->layout[i].step_function), add(&h, d->layout[i].step_rate);

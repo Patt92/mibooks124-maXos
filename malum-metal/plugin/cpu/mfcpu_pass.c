@@ -162,7 +162,6 @@ void mfrp_ws_bound_draws(struct mfrp_pass *pass, mfrp_ws_lookup lookup, void *ct
 
 int mfrp_pass_set_color_store(struct mfrp_pass *pass, unsigned index, uint8_t store, uint8_t resolve, char *err,
                               size_t err_size) {
-    (void)store;
     if (!pass || index >= MFRP_MAX_RTS || !pass->color[index].p) {
         snprintf(err, err_size, "CPU: the pass has no colour attachment %u", index);
         return 0;
@@ -171,11 +170,12 @@ int mfrp_pass_set_color_store(struct mfrp_pass *pass, unsigned index, uint8_t st
         snprintf(err, err_size, "CPU: colour attachment %u has no resolve texture", index);
         return 0;
     }
+    pass->d.color[index].store = store;
     pass->color[index].do_resolve = resolve && pass->color[index].ms;
     return 1;
 }
 int mfrp_pass_set_zs_store(struct mfrp_pass *pass, uint8_t stencil, uint8_t store) {
-    (void)pass, (void)stencil, (void)store; /* depth and stencil are always in memory */
+    if (pass) (stencil ? &pass->d.stencil : &pass->d.depth)->store = store;
     return 1;
 }
 int mfrp_pass_barrier(struct mfrp_pass *pass, char *err, size_t err_size) {

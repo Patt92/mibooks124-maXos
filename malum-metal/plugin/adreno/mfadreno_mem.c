@@ -224,12 +224,16 @@ bool mfadreno_scratch_image(VkFormat format, uint32_t w, uint32_t h, uint32_t de
     }
     if (!slot) return false;
     const VkImageCreateInfo info = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = depth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D,
-        .format = format, .extent = {w, h, depth}, .mipLevels = levels, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+        .format = format, .extent = {w, h, depth}, .mipLevels = levels, .arrayLayers = 1,
+        .samples = use == USE_ATTACHMENT_4X ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT,
         .usage = use == USE_STORED                             ? VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
                  : use == USE_READ                             ? VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                 : use == USE_ATTACHMENT_4X ? (aspect(format) == VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                                                                                           : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)
                  : aspect(format) == VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT |
                                                                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
-                                                               : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT};
+                                                               : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                                                     VK_IMAGE_USAGE_TRANSFER_DST_BIT};
     struct scratch s = {format, w, h, depth, levels, swizzle, serial, use, VK_NULL_HANDLE, 0, {VK_NULL_HANDLE, VK_NULL_HANDLE}};
     if (vk.CreateImage(vk.device, &info, NULL, &s.im.image) != VK_SUCCESS) return false;
     VkMemoryRequirements need;

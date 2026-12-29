@@ -1,5 +1,5 @@
 /* mfcpu_gpu_kernel.c - compute functions on the GPU, in front of the CPU's interpreter (mfcs_dispatch). A function's GPU program depends on the
- * threadgroup's size, so it is made at the first dispatch: from the program cache at once, otherwise by a background thread while the CPU goes on.
+ * threadgroup's size, so it is made at the first dispatch, which waits for it: the interpreter takes longer for most than the compiler.
  * With the letter K in /private/tmp/malum_gpu_knobs the CPU computes every dispatch again and what differs is logged; the CPU's result stays. */
 #include "mfcpu_gpu_kernel.h"
 
@@ -14,17 +14,16 @@
 #include <string.h>
 
 #if defined(MFCPU_WITH_GPU) && defined(MFGPU_ADRENO)
-enum { VARIANTS = 6, SMALL_WORK = 4096 };
+enum { VARIANTS = 6 };
 
 struct variant {
     struct mfadreno_kernel_desc d; /* its pointers are the function's */
     struct mfadreno_program *program;
-    int state; /* 0 unused, 1 being made, 2 ready, 3 stays on the CPU */
+    int state; /* 0 unused, 2 ready, 3 stays on the CPU */
     uint32_t runs;
 };
 struct mfcpu_gpu_kernel {
     pthread_mutex_t lock;
-    unsigned refs; /* the pipeline and the threads that make programs */
     void *bitcode;
     size_t size;
     char name[128];
@@ -46,42 +45,29 @@ struct mfcpu_gpu_kernel *mfcpu_gpu_kernel_new(const void *bitcode, size_t size, 
     snprintf(k->name, sizeof(k->name), "%s", name);
     k->has_constants = constants != NULL;
     if (constants) k->constants = *constants;
-    k->refs = 1;
     pthread_mutex_init(&k->lock, NULL);
     return k;
 }
 
 void mfcpu_gpu_kernel_free(struct mfcpu_gpu_kernel *k) {
-    if (!k || __atomic_sub_fetch(&k->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
+    if (!k) return;
     for (unsigned i = 0; i < VARIANTS; ++i) mfadreno_program_free(k->variant[i].program);
     pthread_mutex_destroy(&k->lock);
     free(k->bitcode);
     free(k);
 }
 
-struct job {
-    struct mfcpu_gpu_kernel *k;
-    struct variant *v;
-};
-static void *make(void *arg) {
-    struct job j = *(struct job *)arg;
-    free(arg);
-#ifdef __APPLE__
-    pthread_setname_np("GPU compile");
-    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0); /* below the drawing threads */
-#endif
+static void make(const struct mfcpu_gpu_kernel *k, struct variant *v) {
     char err[256] = "";
     const uint64_t t0 = mfcpu_now_us();
-    struct mfadreno_program *p = mfadreno_kernel_build(&j.v->d, err, sizeof(err));
-    const uint32_t *t = j.v->d.threads;
-    if (p) mfcpu_log("GPU: kernel %s, %ux%ux%u, compiled for the GPU (%llu us)", j.k->name, t[0], t[1], t[2], (unsigned long long)(mfcpu_now_us() - t0));
-    else mfcpu_log("CPU: kernel %s, %ux%ux%u, stays on the CPU: %s", j.k->name, t[0], t[1], t[2], err);
-    pthread_mutex_lock(&j.k->lock);
-    j.v->program = p;
-    __atomic_store_n(&j.v->state, p ? 2 : 3, __ATOMIC_RELEASE);
-    pthread_mutex_unlock(&j.k->lock);
-    mfcpu_gpu_kernel_free(j.k);
-    return NULL;
+    const uint32_t *t = v->d.threads;
+    const bool cached = (v->program = mfadreno_kernel_cached(&v->d)) != NULL;
+    if (!cached) v->program = mfadreno_kernel_build(&v->d, err, sizeof(err));
+    if (v->program)
+        mfcpu_log("GPU: kernel %s, %ux%ux%u, %s (%llu us)", k->name, t[0], t[1], t[2], cached ? "from the program cache" : "compiled for the GPU",
+                  (unsigned long long)(mfcpu_now_us() - t0));
+    else mfcpu_log("CPU: kernel %s, %ux%ux%u, stays on the CPU: %s", k->name, t[0], t[1], t[2], err);
+    __atomic_store_n(&v->state, v->program ? 2 : 3, __ATOMIC_RELEASE);
 }
 
 static struct variant *find(struct mfcpu_gpu_kernel *k, const struct mfadreno_kernel_desc *d) {
@@ -91,27 +77,8 @@ static struct variant *find(struct mfcpu_gpu_kernel *k, const struct mfadreno_ke
         struct variant *c = &k->variant[i];
         if (c->state == 0) {
             c->d = *d;
-            c->state = 1;
             v = c;
-            c->program = mfadreno_kernel_cached(d);
-            if (c->program) {
-                __atomic_store_n(&c->state, 2, __ATOMIC_RELEASE);
-                mfcpu_log("GPU: kernel %s, %ux%ux%u, from the program cache", k->name, d->threads[0], d->threads[1], d->threads[2]);
-                break;
-            }
-            struct job *j = malloc(sizeof(*j));
-            pthread_attr_t attr;
-            pthread_t t;
-            pthread_attr_init(&attr);
-            pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-            __atomic_add_fetch(&k->refs, 1, __ATOMIC_RELAXED);
-            if (j) *j = (struct job){k, c};
-            if (!j || pthread_create(&t, &attr, make, j) != 0) {
-                free(j);
-                __atomic_sub_fetch(&k->refs, 1, __ATOMIC_RELAXED);
-                c->state = 3;
-            }
-            pthread_attr_destroy(&attr);
+            make(k, c);
         } else if (!memcmp(c->d.threads, d->threads, sizeof(d->threads)) && !memcmp(c->d.block, d->block, sizeof(d->block)) && c->d.clip == d->clip &&
                    !memcmp(c->d.threadgroup_length, d->threadgroup_length, sizeof(d->threadgroup_length))) {
             v = c;
@@ -125,14 +92,11 @@ int mfcpu_gpu_kernel_run(struct mfcpu_gpu_kernel *k, const struct mfcs_bindings 
                          const uint32_t *grid) {
     static bool stopped;
     if (!k || __atomic_load_n(&stopped, __ATOMIC_RELAXED)) return 0;
-    uint64_t work = 1;
     struct mfadreno_kernel_desc d = {k->bitcode, k->size, k->name, k->has_constants ? &k->constants : NULL, NULL, 0, {0}, {0}, {0}, false};
     for (unsigned i = 0; i < 3; ++i) {
         d.threads[i] = threads[i] ? threads[i] : 1u;
-        work *= (uint64_t)groups[i] * d.threads[i];
         if (grid && grid[i] < groups[i] * d.threads[i]) d.clip = true;
     }
-    if (work < SMALL_WORK) return 0; /* done on the CPU before the GPU would have begun */
     if (!mfadreno_dev_ready()) return 0;
     d.block[0] = b->imageblock_width;
     d.block[1] = b->imageblock_height;

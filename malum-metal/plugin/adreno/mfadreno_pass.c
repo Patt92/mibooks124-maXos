@@ -24,7 +24,7 @@ struct range {
     uint32_t handle;
     uint64_t offset, bytes;
 };
-/* A colour attachment that is drawn in an image of the driver and copied back. */
+/* An attachment that is drawn in an image of the driver and copied back. */
 struct stand_in {
     VkImage image; /* null: drawn in place */
     VkBuffer buffer;
@@ -45,7 +45,9 @@ struct recorder {
     bool unseen; /* the targets hold something that functions reading them would not see yet */
     VkImage targets[MFRP_MAX_RTS];
     VkImageView target_views[MFRP_MAX_RTS];
-    struct stand_in stand_in[MFRP_MAX_RTS], stored[16];
+    struct stand_in stand_in[MFRP_MAX_RTS], zs[2], stored[16];
+    VkImage resolves[MFRP_MAX_RTS]; /* of a pass with 4 samples, whose targets are images of the driver */
+    VkImageView resolve_views[MFRP_MAX_RTS];
     unsigned nstored;
 };
 static struct recorder rec;
@@ -452,12 +454,16 @@ static bool draw(struct recorder *r, const struct mfcpu_recorded_draw *rd) {
     return true;
 }
 
+/* Depth or stencil whose values are to be in memory after the pass. */
+static bool kept(const struct mfrp_attachment *a) { return a->pixel_format && a->handle && a->store; }
+
 /* The pixels a pass can change: everything if it clears, else the union of its draws' scissors. */
 static VkRect2D area(const struct mfrp_pass *pass) {
     const uint32_t w = pass->d.width, h = pass->d.height;
     uint32_t x0 = w, y0 = h, x1 = 0, y1 = 0;
     for (unsigned i = 0; i < MFRP_MAX_RTS; ++i)
-        if (pass->color[i].p && pass->d.color[i].load == 2) return (VkRect2D){{0, 0}, {w, h}};
+        if (pass->color[i].p && (pass->d.color[i].load == 2 || pass->d.samples == 4)) return (VkRect2D){{0, 0}, {w, h}}; /* 4 samples: resolves all */
+    if ((kept(&pass->d.depth) && pass->d.depth.load == 2) || (kept(&pass->d.stencil) && pass->d.stencil.load == 2)) return (VkRect2D){{0, 0}, {w, h}};
     for (uint32_t i = 0; i < pass->rec_count; ++i) {
         const struct mfrp_draw_state *st = &pass->rec[i].st;
         const uint32_t x = st->has_scissor ? MIN(st->scissor[0], w) : 0, y = st->has_scissor ? MIN(st->scissor[1], h) : 0;
@@ -466,6 +472,13 @@ static VkRect2D area(const struct mfrp_pass *pass) {
         x0 = MIN(x0, x), y0 = MIN(y0, y), x1 = MAX(x1, x + sw), y1 = MAX(y1, y + sh);
     }
     return x0 < x1 && y0 < y1 ? (VkRect2D){{(int32_t)x0, (int32_t)y0}, {x1 - x0, y1 - y0}} : (VkRect2D){{0, 0}, {0, 0}};
+}
+
+/* The format the pipelines of the pass name. */
+static VkFormat zs_format(const struct mfrp_pass *pass) {
+    return pass->d.depth.pixel_format && pass->d.stencil.pixel_format ? VK_FORMAT_D32_SFLOAT_S8_UINT
+           : pass->d.depth.pixel_format                               ? VK_FORMAT_D32_SFLOAT
+                                                                      : VK_FORMAT_S8_UINT;
 }
 
 static void image_barrier(struct recorder *r, VkImage image, VkPipelineStageFlags from, VkAccessFlags written, VkPipelineStageFlags to, VkAccessFlags used) {
@@ -477,8 +490,8 @@ static void image_barrier(struct recorder *r, VkImage image, VkPipelineStageFlag
 
 /* For rows the hardware cannot draw into (IOSurfaces of other alignment): what the pass may change is copied to an image of the driver now, and back
  * when the pass has drawn (copy_back). */
-static bool stand_in(struct recorder *r, unsigned i, const struct mfadreno_import *im, VkFormat format, uint32_t bpp, VkRect2D at) {
-    const struct mfrp_attachment *c = &r->pass->d.color[i];
+static bool stand_in(struct recorder *r, unsigned i, const struct mfrp_attachment *c, const struct mfadreno_import *im, VkFormat format, uint32_t bpp,
+                     VkRect2D at, VkImageView *view) {
     struct stand_in *s = &r->stand_in[i];
     struct mfadreno_image image;
     if (c->pitch % bpp || (im->skew + c->offset) % MAX(bpp, 4u))
@@ -488,12 +501,21 @@ static bool stand_in(struct recorder *r, unsigned i, const struct mfadreno_impor
         {.bufferOffset = im->skew + c->offset + (uint64_t)at.offset.y * c->pitch + (uint64_t)at.offset.x * bpp, .bufferRowLength = c->pitch / bpp,
          .bufferImageHeight = at.extent.height, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageOffset = {at.offset.x, at.offset.y, 0},
          .imageExtent = {at.extent.width, at.extent.height, 1}}};
-    r->target_views[i] = image.view;
+    *view = image.view;
     image_barrier(r, s->image, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
     if (c->load != 2) vk.CmdCopyBufferToImage(r->cb, s->buffer, s->image, VK_IMAGE_LAYOUT_GENERAL, 1, &s->copy);
     image_barrier(r, s->image, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
                   VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_INPUT_ATTACHMENT_READ_BIT);
     return true;
+}
+/* Depth and stencil images, whole and in the layout they always have. */
+static void zs_barrier(struct recorder *r, VkImage image, VkPipelineStageFlags from, VkAccessFlags written, VkPipelineStageFlags to, VkAccessFlags used) {
+    const VkFormat format = zs_format(r->pass);
+    const VkImageMemoryBarrier b = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = written, .dstAccessMask = used,
+        .oldLayout = written ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL, .image = image,
+        .subresourceRange = {(format != VK_FORMAT_S8_UINT ? VK_IMAGE_ASPECT_DEPTH_BIT : 0u) | (format != VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u),
+                             0, 1, 0, 1}};
+    vk.CmdPipelineBarrier(r->cb, from, to, 0, 0, NULL, 0, NULL, 1, &b);
 }
 static void copy_back(struct recorder *r) {
     for (unsigned i = 0; i < MFRP_MAX_RTS; ++i) {
@@ -503,6 +525,41 @@ static void copy_back(struct recorder *r) {
                       VK_ACCESS_TRANSFER_READ_BIT);
         vk.CmdCopyImageToBuffer(r->cb, s->image, VK_IMAGE_LAYOUT_GENERAL, s->buffer, 1, &s->copy);
     }
+    for (unsigned i = 0; i < 2; ++i) {
+        const struct stand_in *s = &r->zs[i];
+        if (!s->image) continue;
+        zs_barrier(r, s->image, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                   VK_ACCESS_TRANSFER_READ_BIT);
+        vk.CmdCopyImageToBuffer(r->cb, s->image, VK_IMAGE_LAYOUT_GENERAL, s->buffer, 1, &s->copy);
+    }
+}
+
+/* A target of 4 samples: an image of the driver, whose average goes to the resolve texture. */
+static bool target_4x(struct recorder *r, unsigned i, VkFormat format, uint32_t bpp, VkRect2D at, VkRenderingAttachmentInfo *a) {
+    const struct mfrp_pass *pass = r->pass;
+    const struct mfrp_attachment *c = &pass->d.color[i];
+    struct mfadreno_image image;
+    if (c->load == 1 || c->store) return refuse(r, "4 samples per pixel in memory (load %u, store %u)", c->load, c->store);
+    if (!mfadreno_scratch_image(format, pass->d.width, pass->d.height, 1, 1, 0, USE_ATTACHMENT_4X, r->serial, &image))
+        return refuse(r, "no memory for a target of 4 samples");
+    r->target_views[i] = image.view;
+    a->storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    if (!pass->color[i].do_resolve) return true;
+    struct mfrp_attachment to = *c;
+    to.handle = c->resolve_handle, to.offset = c->resolve_offset, to.pitch = c->resolve_pitch, to.load = 2;
+    const uint64_t bytes = (uint64_t)to.pitch * (pass->d.height - 1u) + pass->d.width * bpp;
+    const struct mfadreno_import *im = object(r, to.handle, to.offset, bytes);
+    if (!im || !will_write(r, to.handle, im, to.offset, bytes)) return false;
+    if (in_place(im, to.offset, to.pitch, bpp)
+            ? !linear_image(r, im, to.offset, format, pass->d.width, pass->d.height, to.pitch, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0, &r->resolves[i],
+                            &r->resolve_views[i])
+            : !stand_in(r, i, &to, im, format, bpp, at, &r->resolve_views[i]))
+        return false;
+    const int class = mfcpu_format_class(c->pixel_format);
+    a->resolveMode = class == MFCPU_TEX_UINT || class == MFCPU_TEX_INT ? VK_RESOLVE_MODE_SAMPLE_ZERO_BIT : VK_RESOLVE_MODE_AVERAGE_BIT;
+    a->resolveImageView = r->resolve_views[i];
+    a->resolveImageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    return true;
 }
 
 static bool colour_targets(struct recorder *r, VkRect2D at, VkRenderingAttachmentInfo *a, uint32_t *count) {
@@ -515,16 +572,6 @@ static bool colour_targets(struct recorder *r, VkRect2D at, VkRenderingAttachmen
         const VkFormat format = mfadreno_pixel_format(c->pixel_format);
         const uint32_t bpp = pass->color[i].bpp;
         if (!format) return refuse(r, "colour attachment of format %u", c->pixel_format);
-        const struct mfadreno_import *im = object(r, c->handle, c->offset, (uint64_t)c->pitch * (pass->d.height - 1u) + pass->d.width * bpp);
-        if (!im) return false;
-        const uint64_t rows = (uint64_t)(at.extent.height - 1u) * c->pitch + pass->d.width * bpp;
-        if (!will_write(r, c->handle, im, c->offset + (uint64_t)at.offset.y * c->pitch, rows)) return false;
-        if (in_place(im, c->offset, c->pitch, bpp)
-                ? !linear_image(r, im, c->offset, format, pass->d.width, pass->d.height, c->pitch,
-                                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT, 0, &r->targets[i], &r->target_views[i])
-                : !stand_in(r, i, im, format, bpp, at))
-            return false;
-        a[i].imageView = r->target_views[i];
         a[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         a[i].loadOp = c->load == 2 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
         a[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -534,12 +581,53 @@ static bool colour_targets(struct recorder *r, VkRect2D at, VkRenderingAttachmen
             else if (class == MFCPU_TEX_INT) a[i].clearValue.color.int32[k] = (int32_t)c->clear[k];
             else a[i].clearValue.color.float32[k] = (float)c->clear[k];
         *count = i + 1;
+        if (pass->d.samples == 4) {
+            if (!target_4x(r, i, format, bpp, at, &a[i])) return false;
+            if (c->load != 2) a[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            a[i].imageView = r->target_views[i];
+            continue;
+        }
+        const struct mfadreno_import *im = object(r, c->handle, c->offset, (uint64_t)c->pitch * (pass->d.height - 1u) + pass->d.width * bpp);
+        if (!im) return false;
+        const uint64_t rows = (uint64_t)(at.extent.height - 1u) * c->pitch + pass->d.width * bpp;
+        if (!will_write(r, c->handle, im, c->offset + (uint64_t)at.offset.y * c->pitch, rows)) return false;
+        if (in_place(im, c->offset, c->pitch, bpp)
+                ? !linear_image(r, im, c->offset, format, pass->d.width, pass->d.height, c->pitch,
+                                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT, 0, &r->targets[i], &r->target_views[i])
+                : !stand_in(r, i, c, im, format, bpp, at, &r->target_views[i]))
+            return false;
+        a[i].imageView = r->target_views[i];
     }
     return true;
 }
 
-/* Depth and stencil live in tile memory for the pass; one that has to be loaded or kept is left to the CPU. */
-static bool depth_targets(struct recorder *r, VkRenderingAttachmentInfo *z, VkRenderingAttachmentInfo *s, bool *has_z, bool *has_s) {
+/* Depth (4 bytes a pixel) or stencil (1) that the pass loads or keeps: copied from and to the program's memory. */
+static bool zs_memory(struct recorder *r, unsigned stencil, VkImage image, VkRect2D at) {
+    const struct mfrp_attachment *a = stencil ? &r->pass->d.stencil : &r->pass->d.depth;
+    const uint32_t bpp = stencil ? 1u : 4u;
+    if (a->load != 1 && !kept(a)) return true;
+    if (!a->handle || r->pass->d.samples == 4 || a->pixel_format != (stencil ? 253u : 252u) || a->pitch % bpp || a->offset % 4u)
+        return refuse(r, "%s of format %u, %u samples, in memory (load %u, store %u)", stencil ? "stencil" : "depth", a->pixel_format, r->pass->d.samples,
+                      a->load, a->store);
+    const uint64_t first = (uint64_t)at.offset.y * a->pitch + (uint64_t)at.offset.x * bpp;
+    const uint64_t bytes = (uint64_t)a->pitch * (at.extent.height - 1u) + at.extent.width * bpp;
+    const struct mfadreno_import *im = object(r, a->handle, a->offset + first, bytes);
+    if (!im) return false;
+    if ((im->skew + a->offset + first) % 4u) return refuse(r, "stencil at an odd address");
+    const struct stand_in s = {image, im->buffer,
+        {.bufferOffset = im->skew + a->offset + first, .bufferRowLength = a->pitch / bpp, .bufferImageHeight = at.extent.height,
+         .imageSubresource = {stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1}, .imageOffset = {at.offset.x, at.offset.y, 0},
+         .imageExtent = {at.extent.width, at.extent.height, 1}}};
+    if (a->load == 1) {
+        flush(r, a->handle, im, a->offset + first, bytes);
+        vk.CmdCopyBufferToImage(r->cb, s.buffer, image, VK_IMAGE_LAYOUT_GENERAL, 1, &s.copy);
+    }
+    if (!kept(a)) return true;
+    r->zs[stencil] = s;
+    return will_write(r, a->handle, im, a->offset + first, bytes);
+}
+
+static bool depth_targets(struct recorder *r, VkRect2D at, VkRenderingAttachmentInfo *z, VkRenderingAttachmentInfo *s, bool *has_z, bool *has_s) {
     const struct mfrp_attachment *d = &r->pass->d.depth, *t = &r->pass->d.stencil;
     *has_z = *has_s = false;
     for (uint32_t i = 0; i < r->pass->rec_count; ++i) {
@@ -547,20 +635,27 @@ static bool depth_targets(struct recorder *r, VkRenderingAttachmentInfo *z, VkRe
         *has_z |= d->pixel_format && (st->depth_compare != 7 || st->depth_write);
         *has_s |= t->pixel_format && st->stencil_enabled;
     }
-    if ((*has_z && (d->load == 1 || (d->store && d->handle))) || (*has_s && (t->load == 1 || (t->store && t->handle))))
-        return refuse(r, "depth (load %u, store %u) or stencil (load %u, store %u) in memory", d->load, d->store, t->load, t->store);
-    if ((d->pixel_format && d->store && d->handle && d->load == 2) || (t->pixel_format && t->store && t->handle && t->load == 2))
-        return refuse(r, "clears depth or stencil in memory");
+    *has_z |= kept(d) && d->load == 2; /* the cleared values */
+    *has_s |= kept(t) && t->load == 2;
     if (!*has_z && !*has_s) return true;
-    /* the format the pipelines of the pass name */
-    const VkFormat format = d->pixel_format && t->pixel_format ? VK_FORMAT_D32_SFLOAT_S8_UINT : d->pixel_format ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_S8_UINT;
     struct mfadreno_image image;
-    if (!mfadreno_scratch_image(format, r->pass->d.width, r->pass->d.height, 1, 1, 0, USE_ATTACHMENT, r->serial, &image)) return refuse(r, "no memory for depth");
+    if (!mfadreno_scratch_image(zs_format(r->pass), r->pass->d.width, r->pass->d.height, 1, 1, 0, r->pass->d.samples == 4 ? USE_ATTACHMENT_4X : USE_ATTACHMENT,
+                                r->serial, &image))
+        return refuse(r, "no memory for depth");
+    zs_barrier(r, image.image, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    if ((*has_z && !zs_memory(r, 0, image.image, at)) || (*has_s && !zs_memory(r, 1, image.image, at))) return false;
+    zs_barrier(r, image.image, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+               VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
     *has_z = d->pixel_format != 0;
     *has_s = t->pixel_format != 0;
     *z = (VkRenderingAttachmentInfo){.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = image.view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
                                      .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE};
     *s = *z;
+    if (d->load == 1) z->loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    if (t->load == 1) s->loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    if (r->zs[0].image) z->storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    if (r->zs[1].image) s->storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     z->clearValue.depthStencil.depth = d->load == 2 ? (float)d->clear[0] : 1.0f;
     s->clearValue.depthStencil.stencil = t->load == 2 ? (uint32_t)t->clear[1] : 0;
     return true;
@@ -595,7 +690,7 @@ static bool record(struct recorder *r, VkRect2D at) {
     bool has_z, has_s;
     const VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     if (vk.BeginCommandBuffer(r->cb, &begin) != VK_SUCCESS) return refuse(r, "no command buffer");
-    if (!colour_targets(r, at, colour, &count) || !depth_targets(r, &z, &s, &has_z, &has_s) || !collect_textures(r)) return false;
+    if (!colour_targets(r, at, colour, &count) || !depth_targets(r, at, &z, &s, &has_z, &has_s) || !collect_textures(r)) return false;
     const VkRenderingInfo info = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = at, .layerCount = 1, .colorAttachmentCount = count,
         .pColorAttachments = colour, .pDepthAttachment = has_z ? &z : NULL, .pStencilAttachment = has_s ? &s : NULL};
     vk.CmdBeginRendering(r->cb, &info);
@@ -619,6 +714,8 @@ static bool begin(struct recorder *r, struct mfrp_pass *pass, char *why, size_t 
     memset(r->targets, 0, sizeof(r->targets));
     memset(r->target_views, 0, sizeof(r->target_views));
     memset(r->stand_in, 0, sizeof(r->stand_in));
+    memset(r->zs, 0, sizeof(r->zs));
+    memset(r->resolves, 0, sizeof(r->resolves));
     const bool ready = prepare_commands();
     r->cb = command_buffer;
     mfadreno_upload_reset();
@@ -646,6 +743,10 @@ static void clean(struct recorder *r) {
         vk.DestroyImage(vk.device, r->views[i].image, NULL);
     }
     for (unsigned i = 0; i < MFRP_MAX_RTS; ++i) {
+        if (r->resolves[i]) {
+            vk.DestroyImageView(vk.device, r->resolve_views[i], NULL);
+            vk.DestroyImage(vk.device, r->resolves[i], NULL);
+        }
         if (!r->targets[i]) continue; /* a stand-in is kept for later passes */
         vk.DestroyImageView(vk.device, r->target_views[i], NULL);
         vk.DestroyImage(vk.device, r->targets[i], NULL);
@@ -702,16 +803,12 @@ int mfadreno_pass_run(struct mfrp_pass *pass, char *why, size_t why_size) {
         snprintf(why, why_size, lost ? "GPU: stopped after a failure" : "GPU: not available");
         return 0;
     }
-    if (pass->d.samples > 1 || pass->d.layers > 1) {
-        snprintf(why, why_size, "GPU: %u samples, %u layers", pass->d.samples, pass->d.layers);
+    if (pass->d.layers > 1) {
+        snprintf(why, why_size, "GPU: %u layers", pass->d.layers);
         return 0;
     }
     const VkRect2D at = area(pass);
-    if (!at.extent.width && !pass->d.depth.store && !pass->d.stencil.store) return 1; /* changes nothing */
-    if (!at.extent.width) {
-        snprintf(why, why_size, "GPU: only depth or stencil");
-        return 0;
-    }
+    if (!at.extent.width) return 1; /* changes nothing */
     int result = 0;
     mfadreno_lock();
     struct recorder *r = &rec;

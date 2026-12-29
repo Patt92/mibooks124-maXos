@@ -317,7 +317,7 @@ static bool vertex_input(const struct mfrp_pipeline_desc *d, const struct mfadre
     return true;
 }
 
-/* key: names the functions in the cache, NULL: no cache. Without vs and fs the pipeline must come from the cache. */
+/* key: names the functions in the cache, NULL: no cache. Without vs the pipeline must come from the cache. */
 static bool build(struct mfadreno_program *p, const struct mfrp_pipeline_desc *d, nir_shader *vs, nir_shader *fs, const uint8_t *key, VkPipelineCache cache,
                   char *err, size_t err_size) {
     VkVertexInputAttributeDescription attributes[MFRP_MAX_ATTRS];
@@ -368,9 +368,11 @@ static bool build(struct mfadreno_program *p, const struct mfrp_pipeline_desc *d
     const VkPipelineInputAssemblyStateCreateInfo assembly = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
                                                              .topology = topology[d->topology_class & 3]};
     const VkPipelineViewportStateCreateInfo viewport = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
-    const VkPipelineRasterizationStateCreateInfo raster = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .lineWidth = 1.0f};
+    const VkPipelineRasterizationStateCreateInfo raster = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .rasterizerDiscardEnable = !d->rasterization_enabled, .lineWidth = 1.0f};
     const VkPipelineMultisampleStateCreateInfo samples = {.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-                                                          .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+                                                          .rasterizationSamples = d->sample_count == 4 ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT,
+        .alphaToCoverageEnable = d->alpha_to_coverage};
     const VkPipelineDepthStencilStateCreateInfo zstate = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     const VkPipelineColorBlendStateCreateInfo colour = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
         .flags = p->fs.air.fb_fetch_mask ? VK_PIPELINE_COLOR_BLEND_STATE_CREATE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_BIT_EXT : 0,
@@ -383,7 +385,7 @@ static bool build(struct mfadreno_program *p, const struct mfrp_pipeline_desc *d
     const VkPipelineDynamicStateCreateInfo dynamic = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
                                                       .dynamicStateCount = sizeof(states) / sizeof(states[0]), .pDynamicStates = states};
     const VkGraphicsPipelineCreateInfo info = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &rendering,
-        .flags = vs && fs ? 0 : VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, .stageCount = 2, .pStages = stages,
+        .flags = vs ? 0 : VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, .stageCount = d->fs_bitcode ? 2 : 1, .pStages = stages,
         .pVertexInputState = &input, .pInputAssemblyState = &assembly, .pViewportState = &viewport, .pRasterizationState = &raster,
         .pMultisampleState = &samples, .pDepthStencilState = &zstate, .pColorBlendState = &colour, .pDynamicState = &dynamic, .layout = vk.layout};
     int sig = 0;
@@ -392,11 +394,12 @@ static bool build(struct mfadreno_program *p, const struct mfrp_pipeline_desc *d
     return r == VK_SUCCESS;
 }
 
+static bool possible(const struct mfrp_pipeline_desc *d) { return (d->sample_count <= 1 || d->sample_count == 4) && !d->alpha_to_one; }
+
 static struct mfadreno_program *build_program(const struct mfrp_pipeline_desc *d, const struct mf_air_constants *vs_fc,
                                               const struct mf_air_constants *fs_fc, char *err, size_t err_size) {
-    if (!d->fs_bitcode || !d->rasterization_enabled || d->sample_count > 1 || d->alpha_to_coverage || d->alpha_to_one) {
-        snprintf(err, err_size, "GPU: no pipeline yet for fragment function %d, rasterization %d, %u samples, alpha to coverage %d, to one %d",
-                 d->fs_bitcode != NULL, d->rasterization_enabled, d->sample_count, d->alpha_to_coverage, d->alpha_to_one);
+    if (!possible(d)) {
+        snprintf(err, err_size, "GPU: no pipeline for %u samples, alpha to one %d", d->sample_count, d->alpha_to_one);
         return NULL;
     }
     struct mfadreno_program *p = calloc(1, sizeof(*p));
@@ -405,12 +408,18 @@ static struct mfadreno_program *build_program(const struct mfrp_pipeline_desc *d
     bool ok = p && varyings;
     if (!ok) snprintf(err, err_size, "GPU: out of memory");
     if (ok) vs = mfadreno_from_air(d->vs_bitcode, d->vs_size, d->vs_name, vs_fc, d->vs_linked, d->vs_linked_count, varyings, NULL, &p->vs, err, err_size);
-    if (vs) fs = mfadreno_from_air(d->fs_bitcode, d->fs_size, d->fs_name, fs_fc, d->fs_linked, d->fs_linked_count, varyings, NULL, &p->fs, err, err_size);
+    if (vs && d->fs_bitcode) /* without one the pipeline writes only depth and stencil */
+        fs = mfadreno_from_air(d->fs_bitcode, d->fs_size, d->fs_name, fs_fc, d->fs_linked, d->fs_linked_count, varyings, NULL, &p->fs, err, err_size);
+    const bool made = vs && (fs || !d->fs_bitcode);
+    if (made && p->fs.air.fb_fetch_mask && d->sample_count > 1) {
+        snprintf(err, err_size, "GPU: %s reads a target of 4 samples", d->fs_name);
+        ok = false;
+    }
     uint8_t key[MFADRENO_KEY_BYTES];
     VkPipelineCache cache = VK_NULL_HANDLE; /* of this pipeline alone, for its file */
     const VkPipelineCacheCreateInfo empty = {.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-    const bool keep = vs && fs && mfadreno_cache_key(d, vs_fc, fs_fc, key) && vk.CreatePipelineCache(vk.device, &empty, NULL, &cache) == VK_SUCCESS;
-    ok = vs && fs && build(p, d, vs, fs, keep ? key : NULL, cache, err, err_size);
+    const bool keep = made && ok && mfadreno_cache_key(d, vs_fc, fs_fc, key) && vk.CreatePipelineCache(vk.device, &empty, NULL, &cache) == VK_SUCCESS;
+    ok = made && ok && build(p, d, vs, fs, keep ? key : NULL, cache, err, err_size);
     if (ok && keep) mfadreno_cache_store(key, p, cache);
     if (keep) vk.DestroyPipelineCache(vk.device, cache, NULL);
     if (vs) ralloc_free(vs);
@@ -466,7 +475,7 @@ struct mfadreno_program *mfadreno_program_cached(const struct mfrp_pipeline_desc
     uint8_t key[MFADRENO_KEY_BYTES];
     VkPipelineCache cache;
     char err[160];
-    if (!d->fs_bitcode || !d->rasterization_enabled || d->sample_count > 1 || d->alpha_to_coverage || d->alpha_to_one) return NULL;
+    if (!possible(d)) return NULL;
     if (!mfadreno_cache_key(d, vs_fc, fs_fc, key)) return NULL;
     struct mfadreno_program *p = calloc(1, sizeof(*p));
     if (!p || !mfadreno_cache_load(key, p, &cache)) {

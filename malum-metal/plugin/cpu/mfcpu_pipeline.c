@@ -309,12 +309,12 @@ static bool own_functions(struct mfrp_pipeline *pl, const struct mfrp_pipeline_d
     uint8_t *p = malloc(names_at + vn + fn);
     if (!p) return false;
     memcpy(p, d->vs_bitcode, d->vs_size);
-    memcpy(p + fs_at, d->fs_bitcode, d->fs_size);
+    if (d->fs_bitcode) memcpy(p + fs_at, d->fs_bitcode, d->fs_size);
     if (vn) memcpy(p + names_at, d->vs_name, vn);
     if (fn) memcpy(p + names_at + vn, d->fs_name, fn);
     pl->own = p;
     pl->d.vs_bitcode = p;
-    pl->d.fs_bitcode = p + fs_at;
+    pl->d.fs_bitcode = d->fs_bitcode ? p + fs_at : NULL;
     pl->d.vs_name = vn ? (const char *)p + names_at : NULL;
     pl->d.fs_name = fn ? (const char *)p + names_at + vn : NULL;
     return true;
@@ -326,7 +326,7 @@ static void translate(struct mfrp_pipeline *pl, const struct mfrp_pipeline_desc 
 #ifdef MFCPU_WITH_GPU
     /* The GPU's program is made here, on the drawing thread (a few ms to some tens); the CPU's, which takes as long, only when a pass has to run there.
      * Linked functions live only for this call, so with those both are made now. */
-    if (d->fs_bitcode && mfgpu_dev_ready()) {
+    if (mfgpu_dev_ready()) {
         if (!load_gpu(pl, d)) build_gpu(pl, d, false);
         if (pl->gpu && !has_linked(d) && (pl->cached || own_functions(pl, d))) {
             __atomic_store_n(&pl->state, 1, __ATOMIC_RELEASE);
