@@ -47,6 +47,29 @@ struct Sensor {
         pins.wr32(pin * kPin + 4u, high ? kHigh : 0u);
         pins.wr32(pin * kPin, kOutput);
     }
+    /* The power chip's bus refuses an access now and then, a read or a write, about one in some thousand. Both can be repeated without harm; after a write
+     * the register says whether it took effect. */
+    int read(const spmi::Peripheral<MmioRegion> &supply, uint8_t reg) const noexcept {
+        for (uint32_t n = 0; n < 3u; ++n) {
+            if (const int value = supply.read(reg, s_delay); value >= 0) return value;
+            klog("[CAMERA] register 0x%x of a supply: try %u refused\n", reg, n);
+            kpi_IOSleep(1u);
+        }
+        return -1;
+    }
+    bool switch_supply(uint32_t i, bool on) noexcept {
+        spmi::Peripheral<MmioRegion> supply;
+        if (!supply.open(core, observer, kChip, kSupplies[i].address)) return false;
+        for (uint32_t n = 0; n < 3u; ++n) {
+            const bool sent = spmi::write(channel[i], kEnable, {static_cast<uint8_t>(on ? kOn : 0u)}, s_delay);
+            const uint32_t status = channel[i].rd32(8u);
+            const int now = read(supply, kEnable);
+            if (now >= 0 && ((now & kOn) != 0) == on) return true;
+            klog("[CAMERA] %s to %u: try %u, sent %u, status 0x%x, reads %d\n", kSupplies[i].name, on ? 1u : 0u, n, sent ? 1u : 0u, status, now);
+            kpi_IOSleep(1u);
+        }
+        return false;
+    }
     /* Everything is looked at before anything is switched. */
     const char *supplies_on() noexcept {
         bool on[3] = {};
@@ -54,8 +77,8 @@ struct Sensor {
             const auto &s = kSupplies[i];
             spmi::Peripheral<MmioRegion> supply;
             if (!supply.open(core, observer, kChip, s.address)) return "a supply is unknown";
-            const int type = supply.read(4u, s_delay), low = supply.read(kVoltage, s_delay), high = supply.read(kVoltage + 1u, s_delay),
-                      enabled = supply.read(kEnable, s_delay), at = spmi::writable(core, config, kOwner, kChip, s.address);
+            const int type = read(supply, 4u), low = read(supply, kVoltage), high = read(supply, kVoltage + 1u),
+                      enabled = read(supply, kEnable), at = spmi::writable(core, config, kOwner, kChip, s.address);
             klog("[CAMERA] %s: type %d, voltage 0x%02x%02x mV, enable 0x%x, channel %d\n", s.name, type, high, low, enabled, at);
             if (type < 0 || low < 0 || high < 0 || enabled < 0) return "a supply cannot be read";
             const uint32_t millivolt = static_cast<uint32_t>(high << 8 | low);
@@ -66,7 +89,7 @@ struct Sensor {
         for (uint32_t i = 0; i < 3u; ++i) {
             if (!on[i]) {
                 ours[i] = true;
-                if (!spmi::write(channel[i], kEnable, {kOn}, s_delay)) return "a supply does not come on";
+                if (!switch_supply(i, true)) return "a supply does not come on";
             }
             kpi_IOSleep(2u);
         }
@@ -75,7 +98,7 @@ struct Sensor {
     void supplies_off() noexcept {
         for (uint32_t i = 3u; i-- > 0u;)
             if (ours[i]) {
-                if (spmi::write(channel[i], kEnable, {0u}, s_delay)) ours[i] = false;
+                if (switch_supply(i, false)) ours[i] = false;
                 else klog("[CAMERA] %s stays on\n", kSupplies[i].name);
             }
     }
