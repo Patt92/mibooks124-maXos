@@ -1,6 +1,6 @@
 # Front camera of the Mi Book S: plan
 
-This is a design; no driver exists. Only the front camera is wanted. The rear one (Samsung S5K3L6, I2C 0x10, CSI PHY 0) stays without power and
+Step 1 of the work below runs on the device; there are no pictures yet. Only the front camera is wanted. The rear one (Samsung S5K3L6, I2C 0x10, CSI PHY 0) stays without power and
 without a driver, as no Mac has one.
 
 ## Hardware (live device tree, GooglebookOS modules of kernel 6.18)
@@ -15,7 +15,8 @@ without a driver, as no Mac has one.
 | Modes | 2592x1944, 1296x972, 1280x720, 10-bit Bayer; tables in `a51_gc5035.ko`, `.rodata` |
 | Receiver | qcom-camss: decoder (CSID) and image front end (VFE), raw output through an RDI |
 
-L14A is shared with the rear camera; its reset and power pins (22, 125) must stay in the off state.
+The power manager's name list lacks at least one of the three supplies; all three are switched at the power chip (SPMI, chip 1, 0x4d00, 0x4000, 0x4900), which
+holds 1800, 1200 and 2856 mV from the start. L14A is shared with the rear camera; its reset and power pins (22, 125) must stay in the off state.
 
 ## Way into macOS
 
@@ -31,7 +32,8 @@ for permission and showing its camera indicator. Read from the program of 26C91,
 
 ## Order of work
 
-1. Sensor answers with its chip id; powers off again.
+1. Done: the sensor answers with its chip id 0x5035 and is switched off again. [camera_sc8180x.cpp](../malum-kext/mibooks/camera_sc8180x.cpp),
+   boot argument `malum_camera=1`, off by default. The sensor and the control bus ran from the 19.2 MHz crystal, not yet from 24 MHz.
 2. One raw frame in memory, from the sensor's or the decoder's test pattern first, then a real one.
 3. Picture: black level, white balance, demosaicing and exposure control, on the GPU where possible.
 4. Service for macOS; test with Photo Booth, FaceTime and Safari.

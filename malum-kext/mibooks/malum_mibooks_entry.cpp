@@ -15,6 +15,7 @@
 #include "nvme.hpp"
 #include "nvme_host_sc8180x.hpp"
 #include "present_sc8180x.hpp"
+#include "camera_sc8180x.hpp"
 #include "touch_sc8180x.hpp"
 #include "venus_sc8180x.hpp"
 #include "video_bridge.hpp"
@@ -266,6 +267,7 @@ extern "C" int malum_before_find_bsd_root(char *rootName, unsigned int rootNameS
         klog("[MIBOOKS] /dev/malum-touch%s\n", sc8180x_touch::publish() ? "+" : "-");
         klog("[MIBOOKS] backlight thread%s\n", sc8180x_backlight::start() ? "+" : "-");
         klog("[MIBOOKS] battery thread%s\n", sc8180x_battery::start() ? "+" : "-");
+        if (sc8180x_camera::start()) klog("[MIBOOKS] camera thread+\n");
         klog("[MIBOOKS] buttons thread%s\n", sc8180x_buttons::start() ? "+" : "-");
         klog("[MIBOOKS] /dev/malum-wlan%s\n", sc8180x_wlan::publish() ? "+" : "-");
         if (video_bridge::publish()) klog("[MIBOOKS] /dev/malum-video+\n");
