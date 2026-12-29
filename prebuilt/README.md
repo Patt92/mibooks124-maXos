@@ -8,8 +8,8 @@ its `SOURCE.txt` matches the checked-out sources ([metal_source.py](../scripts/m
 | | |
 |---|---|
 | Build | `scripts/build-metal-bundle.py` on Linux |
-| Executable SHA-256 | `5c9fbda61abeaa4ec267f34b892eddef75edd5add6924d1e9f86ced027673a2b` |
-| CDHashes | arm64 `feaac0b2dc1bdf9e155c649932a5adb7ac86c986`, arm64e `95bc8f23851f3f21438a37034a8467ab883beaa1` |
+| Executable SHA-256 | `64817e7ab581479e269a83e5b0142c05af0177d674ef90b2c3bb4e6ba08831c0` |
+| CDHashes | arm64 `e11cc09cf86f4cbd82be24ca4f769202c1d63e34`, arm64e `ab0b493c55759e8e0de809f6d05088e1606c53e3` |
 | Run on a device | Mi Book S 12.4: WindowServer uses this file |
 
 It contains no Apple code. Parts of Mesa (MIT) and LLVM (Apache-2.0 WITH LLVM-exception) are linked in; their notices are in the bundle.

@@ -32,7 +32,7 @@ std::string log_text, loaded;
 const OSMetaClass *constructed_meta;
 unsigned attached, detached, registered, class_size = 0x300, kext_error;
 bool start_ok = true, no_resources;
-int pre_handle;
+int pre_handle, test_argument;
 } // namespace
 extern "C" {
 extern const OSMetaClass kpi_gMetaClass_IOAccelerator{7};
@@ -48,6 +48,12 @@ void ravyn_darwin_iolog_tramp(const char *, const uint64_t *, size_t) {}
 void ravyn_mlog_klog(const char *fmt, const uint64_t *args, size_t count) {
     log_text += fmt;
     if (count == 1) log_text += reinterpret_cast<const char *>(args[0]); // the single %s reason
+}
+int kpi_PE_parse_boot_argn(const char *name, void *out, int size) {
+    CHECK(!std::strcmp(name, "malum_metal_test") && size == sizeof(int));
+    if (!test_argument) return 0; // not among the boot arguments: out stays as it is
+    *static_cast<int *>(out) = test_argument;
+    return 1;
 }
 IOService *kpi_IOService_getResourceService() {
     return no_resources ? nullptr : &resources;
@@ -141,6 +147,10 @@ int main(int argc, char **argv) {
         CHECK(get(instance) == constructed_meta && constructed_meta);
         CHECK(log_text.find("registered") != std::string::npos);
         CHECK(!ravyn::display::accel::publish() && registered == 1);
+    } else if (mode == "test-plugin") {
+        test_argument = 1;
+        CHECK(ravyn::display::accel::publish());
+        CHECK(strings["MetalPluginName"] == "MalumMetalTest" && strings["MetalPluginClassName"] == "MalumMTLDevice");
     } else if (mode == "no-resources") {
         no_resources = true;
         refused("IOResources missing");

@@ -19,6 +19,7 @@ static NSString *const kSource = @"#include <metal_stdlib>\nusing namespace meta
     "vertex V deep(uint i [[vertex_id]], constant float4 &box [[buffer(0)]], constant float &z [[buffer(1)]]) {\n"
     "  return {float4(i & 1 ? box.z : box.x, i & 2 ? box.w : box.y, z, 1)}; }\n"
     "fragment float4 more(V v [[stage_in]], texture2d<float> t [[texture(0)]]) { return t.read(uint2(v.at.xy)) + float4(1, 2, 3, 0) / 255; }\n"
+    "fragment float4 darker(float4 under [[color(0)]]) { return under * 0.5 + float4(0, 0, 0.25, 0.5); }\n"
     "fragment float4 green() { return float4(0, 1, 0, 1); }\n"
     "fragment float4 red() { return float4(1, 0, 0, 1); }\n"
     "kernel void square(device uint *out [[buffer(0)]], uint i [[thread_position_in_grid]]) { out[i] = i * i + 1; }\n"
@@ -329,6 +330,45 @@ static void chain(NSUInteger w, NSUInteger h, int steps, int every, BOOL reuse) 
     printf("%d passes on each other, %lux%lu%s%s: %u wrong, %.2f ms\n", steps, (unsigned long)w, (unsigned long)h, every ? ", kernels between" : "", reuse ? ", two textures" : "", wrong,
            (CFAbsoluteTimeGetCurrent() - start) * 1000 / (ROUNDS - 2));
 }
+/* Passes that add some small boxes to a large picture, as WindowServer's do: what they do not touch should cost nothing. */
+static void sparse(NSUInteger w, NSUInteger h, MTLPixelFormat format, int boxes) {
+    id<MTLRenderPipelineState> red = pipeline(@"corner", @"red", format, 0, 0, 1);
+    id<MTLTexture> out = texture(format, w, h, 1);
+    run(pass(out, MTLLoadActionClear), ^(id<MTLRenderCommandEncoder> e) { (void)e; });
+    enum { WARM = 5, PASSES = 60 };
+    double start = 0;
+    for (int n = 0; n < WARM + PASSES; ++n) {
+        if (n == WARM) start = CFAbsoluteTimeGetCurrent();
+        run(pass(out, MTLLoadActionLoad), ^(id<MTLRenderCommandEncoder> e) {
+            [e setRenderPipelineState:red];
+            for (int k = 0; k < boxes; ++k) box(e, -0.9f + 0.05f * k, -0.9f, -0.87f + 0.05f * k, -0.8f);
+        });
+    }
+    printf("%d boxes on %lux%lu, format %lu: %.2f ms a pass\n", boxes, (unsigned long)w, (unsigned long)h, (unsigned long)format,
+           (CFAbsoluteTimeGetCurrent() - start) * 1000 / PASSES);
+    if (format == MTLPixelFormatBGRA8Unorm) CHECK(at(out, w / 2, h / 2) == 0xff0000ffu, "%08x between the boxes", at(out, w / 2, h / 2));
+}
+/* Draws that read the target themselves ([[color(0)]]), each on top of the ones before: loaded from memory and then changed in the pass. */
+static void reads_target(NSUInteger w, NSUInteger h) {
+    id<MTLRenderPipelineState> darker = pipeline(@"corner", @"darker", MTLPixelFormatBGRA8Unorm, 0, 0, 1), red = pipeline(@"corner", @"red", MTLPixelFormatBGRA8Unorm, 0, 0, 1);
+    id<MTLTexture> out = texture(MTLPixelFormatBGRA8Unorm, w, h, 1);
+    run(pass(out, MTLLoadActionClear), ^(id<MTLRenderCommandEncoder> e) { [e setRenderPipelineState:red]; box(e, -1, -1, 0, 1); });
+    run(pass(out, MTLLoadActionLoad), ^(id<MTLRenderCommandEncoder> e) {
+        [e setRenderPipelineState:darker];
+        box(e, -1, -1, 1, 0); box(e, -1, -1, 1, 0); box(e, -1, -1, 1, 0);
+    });
+    /* red (1, 0, 0) and blue (0, 0, 1), three times halved with a quarter of blue added */
+    unsigned wrong = 0;
+    for (NSUInteger y = 0; y < h; y += 3)
+        for (NSUInteger x = 1; x < w; x += 3) {
+            const uint32_t c = at(out, x, y);
+            const int red_ = c >> 16 & 255, blue = c & 255, left = x < w / 2, below = y >= h / 2;
+            const int want_red = left ? (below ? 32 : 255) : 0, want_blue = left ? (below ? 112 : 0) : (below ? 143 : 255);
+            wrong += abs(red_ - want_red) > 2 || abs(blue - want_blue) > 2;
+        }
+    CHECK(!wrong, "%u wrong; %08x %08x", wrong, at(out, 1, h - 1), at(out, w - 1, h - 1));
+    printf("draws that read their target, %lux%lu: %u wrong\n", (unsigned long)w, (unsigned long)h, wrong);
+}
 static void fill(id<MTLTexture> t, NSUInteger slice, NSUInteger level, float base) {
     const NSUInteger w = t.width >> level, h = t.height >> level;
     float v[64];
@@ -398,6 +438,8 @@ int main(int argc, char **argv) {
         if (argc > 2) {
             frame_time(2048, 1384, NO), frame_time(2048, 1384, YES);
             static const NSUInteger sizes[][2] = {{32, 32}, {128, 128}, {512, 512}, {1280, 800}, {2560, 1600}};
+            sparse(2560, 1600, MTLPixelFormatBGRA8Unorm, 3); sparse(2560, 1600, MTLPixelFormatBGRA8Unorm, 33);
+            sparse(2560, 1600, MTLPixelFormatRGBA16Float, 33); sparse(1280, 800, MTLPixelFormatBGRA8Unorm, 33);
             for (int i = 0; i < 5; ++i) chain(sizes[i][0], sizes[i][1], 60, 0, YES);
             return bad != 0;
         }
@@ -408,6 +450,7 @@ int main(int argc, char **argv) {
         small_kernel();
         read_and_write(256, 64); read_and_write(37, 21);
         array(); cube();
+        reads_target(200, 120); reads_target(1280, 800);
         chain(200, 120, 70, 0, NO); chain(200, 120, 70, 0, YES); chain(64, 64, 70, 9, YES); chain(1280, 800, 30, 0, YES);
         puts(bad ? "FAILED" : "ALL PASS");
     }

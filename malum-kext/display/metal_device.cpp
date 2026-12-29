@@ -31,13 +31,20 @@ OSObject *no_alloc(const OSMetaClass *) noexcept {
 // The instance lives for the whole boot. A failed single attempt leaks at most this one object.
 void keep(void *) noexcept {}
 
+/* malum_metal_test=1: this start loads MalumMetalTest.bundle, so that an experiment leaves the plug-in of the other starts alone. */
+bool test_plugin() noexcept {
+    int test = 0;
+    (void)kpi_PE_parse_boot_argn("malum_metal_test", &test, sizeof(test));
+    return test == 1;
+}
+
 bool describe(IOService *s) noexcept {
     kpi_IORegistryEntry_setName(s, name, nullptr);
     // IOAccelRevision/IOAcceleratorTypes are values Metal accepted on 26B131.
     // They are not a hardware capability claim; MalumRenderer is what the plug-in validates.
     return kpi_IORegistryEntry_setPropStr(s, "IOClass", name) &&
            kpi_IORegistryEntry_setPropStr(s, "IOMatchCategory", "IOAccelerator") &&
-           kpi_IORegistryEntry_setPropStr(s, "MetalPluginName", kPluginName) &&
+           kpi_IORegistryEntry_setPropStr(s, "MetalPluginName", test_plugin() ? kTestPluginName : kPluginName) &&
            kpi_IORegistryEntry_setPropStr(s, "MetalPluginClassName", kPluginClass) &&
            kpi_IORegistryEntry_setPropStr(s, "model", kModel) &&
            kpi_IORegistryEntry_setPropStr(s, "MalumRenderer", kRenderer) &&

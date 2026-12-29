@@ -168,7 +168,7 @@ class TestMetalBundle(unittest.TestCase):
         header = (ROOT/'malum-kext/display/metal_device.hpp').read_text()
         device = (ROOT/'malum-metal/plugin/cpu/CpuDevice.m').read_text()
         plist = (self.out/'Contents/Info.plist').read_text()
-        self.assertIn('"MetalPluginName", kPluginName', accel)
+        self.assertIn('"MetalPluginName", test_plugin() ? kTestPluginName : kPluginName', accel)
         self.assertIn(f'kPluginName[] = "{bundle.NAME}", kPluginClass[] = "{bundle.PRINCIPAL}"', header)
         renderer = re.search(r'kRenderer\[\] = "([^"]+)"', header).group(1)
         self.assertIn(f'kRenderer[] = "{renderer}"', device)

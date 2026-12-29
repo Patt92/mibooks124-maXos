@@ -6,6 +6,7 @@ namespace ravyn::display::accel {
 // Registry property the user-space plug-in checks before it calls itself a device.
 // Compiled into the plug-in in /Library/GPUBundles; both sides have to change together.
 inline constexpr char kPluginName[] = "MalumMetal", kPluginClass[] = "MalumMTLDevice";
+inline constexpr char kTestPluginName[] = "MalumMetalTest"; // malum_metal_test=1
 inline constexpr char kRenderer[] = "cpu-software-v1";
 
 // Publish MalumAccelerator once. Returns false on any failure;

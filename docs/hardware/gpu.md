@@ -39,6 +39,8 @@
 - **4 samples:** the samples live in an image of the driver, and the average goes to the resolve texture. Samples and depth that a pass keeps stay in that image for the next pass, until the texture's memory is given back; they are never written to the memory itself. If the CPU has to draw a pass in between, the samples in the image are dropped.
 - **Joined passes:** a pass of 4 samples that goes on with the samples and depth of the one before is drawn together with it, so they stay in tile memory
   ([mfcpu_join.c](../../malum-metal/plugin/cpu/mfcpu_join.c)). Maps draws its frames like that.
+- **WindowServer draws straight into memory:** it adds a few small things to the whole desktop some ten times a frame. Through tile memory each such pass
+  loaded and stored all of it. [CpuDevice.m](../../malum-metal/plugin/cpu/CpuDevice.m) tells Turnip so; applications keep its automatic choice.
 - **Shutdown:** the GMU has to be told to slumber before its power goes; otherwise its next start times out.
 
 ## Settings
@@ -49,7 +51,8 @@
 
 ## Good to know
 
-The memory stays at the throughput the firmware chose. A higher one brought no measurable gain and coincided with missing USB Ethernet.
+The memory stays at the throughput the firmware chose. Asking the power manager for the highest (MC0, SH0 and ACV, all accepted) changed neither copies by the
+CPU (13 GB/s with one thread, 16 with four) nor by the GPU, and once coincided with missing USB Ethernet.
 
 ## Measurements
 
@@ -66,6 +69,9 @@ buffers, 5.2 ms in one, where they are joined.
 
 An application that clears a CAMetalLayer of 1240 × 800 pixels at every tick of its display link got 25 frames a second while WindowServer waited for each of
 its passes and copied its vertex buffers for each, and 60 since it does neither (804 of 807 frames within 20 ms).
+
+33 small boxes on 2560 × 1600 pixels of 64 bits that are loaded and kept: 1.28 ms through tile memory, 0.30 ms straight into memory. WindowServer's passes over
+the whole desktop took 0.85 ms instead of 1.3 while a full window was moved and resized, and all of its GPU time went down by a quarter.
 
 ## Finding wrong pixels
 

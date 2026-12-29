@@ -54,6 +54,9 @@ static bool renderer_matches(mach_port_t port) {
         if (access(kWindowServerOptIn, 0) != 0) return nil;
         gDev.isWindowServer = 1;
         gIsWindowServer = 1;
+        // Turnip, before it starts: draw straight into memory. WindowServer adds a few small things to the whole desktop some ten times a
+        // frame; through tile memory each such pass loaded and stored all of it, 1.3 ms instead of 0.3 (tests/adreno/pass_test.m, "boxes").
+        setenv("TU_DEBUG", "sysmem", 0);
     } else {
         switch (metal_policy(prog, getenv("MALUM_NO_METAL_APP") != NULL)) {
         case METAL_NONE: return nil;
