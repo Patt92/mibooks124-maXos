@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the freestanding C++20 driver suite of a board (BOARDS) and inject it into the macOS vma2 kernelcache.
 
-It replaces the unused body of FairPlayIOKit: .rodata (RO), .text (RX) and .data + .bss (RW) go to the fixed regions in kernel_builds.py, and
+It replaces unused code of kexts for absent hardware: .rodata (RO), .text (RX) and .data + .bss (RW) go to the fixed regions in kernel_builds.py, and
 bsd_init's call to _IOFindBSDRoot goes to malum_before_find_bsd_root in the board's entry point.
 
 RO/RX split and per-file optimisation layout adopted from Pectin by Cosmo (github.com/Cosmo/pectin), used with permission.
@@ -22,12 +22,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "malum-xlate"))
 import kernel_builds as kb  # noqa: E402
 
 VIRT_BASE = kb.VIRT_BASE
-KEXT_RO_VA = 0xfffffe0008d00000
-KEXT_RO_MAX = 0x7f000
-KEXT_RX_VA = 0xfffffe0008d88000
-KEXT_RX_MAX = 0x6f000
-KEXT_RW_VA = 0xfffffe000ad1e000
-KEXT_RW_MAX = 0x6000
+KEXT_RO_VA, KEXT_RO_MAX = kb.DEFAULT.kext_ro, kb.DEFAULT.kext_ro_max
+KEXT_RX_VA, KEXT_RX_MAX = kb.DEFAULT.kext_rx, kb.DEFAULT.kext_rx_max
+KEXT_RW_VA, KEXT_RW_MAX = kb.DEFAULT.kext_rw, kb.DEFAULT.kext_rw_max
 HOOK_BL_VA, HOOK_EXPECTED_INSN = kb.DEFAULT.kext_hook  # bsd_init -> _IOFindBSDRoot
 BRK_DEAD_INSN = 0xd429a980  # brk #0x4d4c
 
@@ -98,7 +95,7 @@ def validate_region_sizes(
     rx_max: int = KEXT_RX_MAX,
     rw_max: int = KEXT_RW_MAX,
 ) -> None:
-    """Fail if RO, RX, or RW overflows its fixed FairPlayIOKit kernelcache slot."""
+    """Fail if RO, RX, or RW overflows its fixed kernelcache slot."""
     if not (0 <= ro_len <= ro_max and 0 <= ro_span <= ro_max):
         raise ValueError(f"RO overflow: len={ro_len:#x}, span={ro_span:#x} > {ro_max:#x}")
     if not (0 < rx_len <= rx_max and 0 < rx_span <= rx_max):
@@ -248,7 +245,7 @@ def main() -> None:
     ap.add_argument("--synthetic-kpi", action="store_true",
                     help="Use synthetic KPI stubs for CI/host -Werror compile checks without Apple kernelcache")
     ap.add_argument("--brk-test-ro", action="store_true",
-                    help="Keep .rodata in RX and fill the FairPlayIOKit RO slot with BRK #0x4d4c "
+                    help="Keep .rodata in RX and fill the RO slot with BRK #0x4d4c "
                          "to prove the RO slot is dead on hardware")
     args = ap.parse_args()
 
@@ -331,7 +328,7 @@ def main() -> None:
         subprocess.run([*cflags, opt, "-c", str(src), "-o", str(obj)], check=True)
         objs.append(obj)
 
-    # 3. Link into exact FairPlayIOKit RO (.rodata), RX (.text), and RW (.data + .bss) addresses
+    # 3. Link into exact RO (.rodata), RX (.text), and RW (.data + .bss) addresses
     ld_path = build / "malum_kext.ld"
     ld_path.write_text(generate_linker_script(build / "vma2_kpi_addrs.ld", brk_test_ro=args.brk_test_ro,
                                              ro_va=slots.kext_ro, rx_va=slots.kext_rx, rw_va=slots.kext_rw))

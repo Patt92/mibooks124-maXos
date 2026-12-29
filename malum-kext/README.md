@@ -1,7 +1,7 @@
 # malum-kext
 
 Kernel drivers, freestanding C++20 (`-ffreestanding -nostdlib -Wall -Wextra -Werror`), injected into the macOS vma2 kernelcache by
-[build_malum_kext.py](build_malum_kext.py). They replace the unused body of FairPlayIOKit and start from bsd_init's call to _IOFindBSDRoot.
+[build_malum_kext.py](build_malum_kext.py). They replace unused code of AppleBCMWLANCore (Broadcom Wi-Fi) and start from bsd_init's call to _IOFindBSDRoot.
 
 ## Layout
 

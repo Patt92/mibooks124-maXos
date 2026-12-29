@@ -1,4 +1,4 @@
-"""Host tests for malum-kext FairPlayIOKit RO/RX/RW layout, overflow checks,
+"""Host tests for malum-kext RO/RX/RW layout, overflow checks,
 per-file optimisation policy, --brk-test-ro mode, and kernelcache byte-identity."""
 
 import importlib.util
@@ -9,13 +9,13 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BUILD_SCRIPT = REPO_ROOT / "malum-kext" / "build_malum_kext.py"
 
-# macOS 27.2.1 vma2_arm64.img FairPlayIOKit and UDF segment bounds (from fileset headers)
-FAIRPLAY_TEXT_EXEC_START = 0xfffffe0008c5b0d0
-FAIRPLAY_TEXT_EXEC_END = 0xfffffe0008df73f4
-FAIRPLAY_DATA_START = 0xfffffe000ad18210
-FAIRPLAY_DATA_END = 0xfffffe000ad24328
-EL1_SHIM_START = 0xfffffe0008d80000
-EL1_SHIM_END = 0xfffffe0008d88000
+# The donor ranges of the default build (kernel_builds.py), and UDF in macOS 27.2.1 (from fileset headers)
+DONOR_TEXT_START = 0xfffffe0008120538
+DONOR_TEXT_END = 0xfffffe000820dcb8
+DONOR_DATA_START = 0xfffffe000ad4ab70
+DONOR_DATA_END = 0xfffffe000ad523b8
+EL1_SHIM_START = 0xfffffe0008170000
+EL1_SHIM_END = 0xfffffe0008178000
 UDF_TEXT_EXEC_START = 0xfffffe0009e8f540
 UDF_TEXT_EXEC_END = 0xfffffe0009ec015c
 UDF_DATA_START = 0xfffffe000ae1d9b0
@@ -35,27 +35,27 @@ class TestKextLayout(unittest.TestCase):
     def setUp(self):
         self.mod = _load_build_mod()
 
-    def test_region_constants_aligned_non_overlapping_and_inside_fairplay(self):
+    def test_region_constants_aligned_non_overlapping_and_inside_the_donors(self):
         m = self.mod
-        self.assertEqual(m.KEXT_RO_VA, 0xfffffe0008d00000)
-        self.assertEqual(m.KEXT_RO_MAX, 0x7f000)
-        self.assertEqual(m.KEXT_RX_VA, 0xfffffe0008d88000)
+        self.assertEqual(m.KEXT_RO_VA, 0xfffffe0008121000)
+        self.assertEqual(m.KEXT_RO_MAX, 0x4f000)
+        self.assertEqual(m.KEXT_RX_VA, 0xfffffe0008178000)
         self.assertEqual(m.KEXT_RX_MAX, 0x6f000)
-        self.assertEqual(m.KEXT_RW_VA, 0xfffffe000ad1e000)
-        self.assertEqual(m.KEXT_RW_MAX, 0x6000)
+        self.assertEqual(m.KEXT_RW_VA, 0xfffffe000ad4b000)
+        self.assertEqual(m.KEXT_RW_MAX, 0x7000)
 
         for va in (m.KEXT_RO_VA, m.KEXT_RX_VA, m.KEXT_RW_VA):
             self.assertEqual(va & 0xfff, 0)
 
-        # RO and RX stay strictly inside FairPlayIOKit __TEXT_EXEC and do not touch the EL1 shim
-        self.assertGreaterEqual(m.KEXT_RO_VA, FAIRPLAY_TEXT_EXEC_START)
+        # RO and RX stay strictly inside the donor text and do not touch the EL1 shim
+        self.assertGreaterEqual(m.KEXT_RO_VA, DONOR_TEXT_START)
         self.assertLessEqual(m.KEXT_RO_VA + m.KEXT_RO_MAX, EL1_SHIM_START)
         self.assertGreaterEqual(m.KEXT_RX_VA, EL1_SHIM_END)
-        self.assertLessEqual(m.KEXT_RX_VA + m.KEXT_RX_MAX, FAIRPLAY_TEXT_EXEC_END)
+        self.assertLessEqual(m.KEXT_RX_VA + m.KEXT_RX_MAX, DONOR_TEXT_END)
 
-        # RW stays strictly inside FairPlayIOKit __DATA
-        self.assertGreaterEqual(m.KEXT_RW_VA, FAIRPLAY_DATA_START)
-        self.assertLessEqual(m.KEXT_RW_VA + m.KEXT_RW_MAX, FAIRPLAY_DATA_END)
+        # RW stays strictly inside the donor data
+        self.assertGreaterEqual(m.KEXT_RW_VA, DONOR_DATA_START)
+        self.assertLessEqual(m.KEXT_RW_VA + m.KEXT_RW_MAX, DONOR_DATA_END)
 
         # UDF is completely disjoint from all three regions
         for va, sz in (
@@ -168,9 +168,9 @@ class TestKextLayout(unittest.TestCase):
         self.assertLess(ld_brk.index("_ro_end = .;"), ld_brk.index(".rodata : ALIGN(16)"))
         self.assertLess(ld_brk.index(".rodata : ALIGN(16)"), ld_brk.index("_rx_end = .;"))
 
-    def test_injection_preserves_fairplay_outside_regions_and_all_udf_bytes(self):
+    def test_injection_preserves_the_donors_outside_regions_and_all_udf_bytes(self):
         m = self.mod
-        # Build a deterministic synthetic kernelcache image covering FairPlayIOKit and UDF
+        # Build a deterministic synthetic kernelcache image covering the donors and UDF
         img_end_va = UDF_DATA_END + 0x1000
         img_size = img_end_va - m.VIRT_BASE
         orig = bytearray((i * 73 + 19) & 0xff for i in range(img_size))
@@ -193,11 +193,11 @@ class TestKextLayout(unittest.TestCase):
         self.assertEqual(kc[rw_off : rw_off + len(rw_payload)], rw_payload)
         self.assertEqual(kc[rw_off + len(rw_payload) : rw_off + rw_span], b"\x00" * (rw_span - len(rw_payload)))
 
-        # FairPlayIOKit bytes outside our three injected ranges must be byte-identical to orig
-        fp_exec_lo = FAIRPLAY_TEXT_EXEC_START - m.VIRT_BASE
-        fp_exec_hi = FAIRPLAY_TEXT_EXEC_END - m.VIRT_BASE
-        fp_data_lo = FAIRPLAY_DATA_START - m.VIRT_BASE
-        fp_data_hi = FAIRPLAY_DATA_END - m.VIRT_BASE
+        # Donor bytes outside our three injected ranges must be byte-identical to orig
+        fp_exec_lo = DONOR_TEXT_START - m.VIRT_BASE
+        fp_exec_hi = DONOR_TEXT_END - m.VIRT_BASE
+        fp_data_lo = DONOR_DATA_START - m.VIRT_BASE
+        fp_data_hi = DONOR_DATA_END - m.VIRT_BASE
 
         self.assertEqual(kc[fp_exec_lo:ro_off], orig[fp_exec_lo:ro_off])
         self.assertEqual(kc[ro_off + len(ro_payload) : rx_off], orig[ro_off + len(ro_payload) : rx_off])

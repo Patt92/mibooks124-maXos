@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compile the pure-EL1 shim (malum_el1_shim.c: EL0 arm64e emulation + GICv2/GICv3 helpers) and
-inject it into a macOS 27.2.1 (26B131) vma2 kernelcache inside FairPlayIOKit's unused RX body
-at 0xfffffe0008d80000.
+inject it into a vma2 kernelcache at 0xfffffe0008170000, between the driver suite's RO and RX slots
+(kernel_builds.py).
 
 Fresh mode (default) patches a translated but not yet injected kernelcache: it checks every
 original instruction, installs the shim, its hooks and the one-time boot patches.
@@ -36,8 +36,8 @@ def _build(build: "kb.KernelBuild | None") -> "kb.KernelBuild":
     return build or BUILD
 
 
-SHIM_VA = 0xFFFFFE0008D80000
-SHIM_REGION = 0x8000  # 32 KiB inside FairPlayIOKit dead cipher body; kext RX starts right after
+SHIM_VA = 0xFFFFFE0008170000
+SHIM_REGION = 0x8000  # 32 KiB inside the donor text of every build; kext RX starts right after
 # Default-build aliases (tests and callers that do not pass a build).
 HOOK_VA = _DEFAULT.shim.hook  # sleh_synchronous, ESR_EC == 0 callout (10 instruction slots)
 HOOK_SLOTS = 10
@@ -225,6 +225,37 @@ def patch_repeat_tlbi(kc: bytearray, start: int, size: int) -> None:
         wr32(kc, site, enc_b(site, stub))
 
 
+# FairPlayIOKit uses FEAT_SHA3's EOR3 without asking whether the CPU has it; ARMv8.2 cores without it panic at boot.
+# Apple Account sign-in needs the kext. Each EOR3 becomes a branch to a stub with two EORs, which need no other register.
+EOR3_STUBS_VA, EOR3_STUBS_MAX, EOR3_STUB_SIZE = SHIM_VA + 0x6000, 128, 16
+
+
+def eor3_as_two_eors(insn: int) -> tuple[int, int]:
+    d, n, a, m = insn & 31, insn >> 5 & 31, insn >> 10 & 31, insn >> 16 & 31
+    if d == n == a == m:  # d ^ d ^ d
+        return NOP_INSN, NOP_INSN
+    # The first EOR overwrites d, so the source left for the second one must not be d.
+    first, second, last = sorted((n, m, a), key=lambda source: source != d)
+    return 0x6E201C00 | second << 16 | first << 5 | d, 0x6E201C00 | last << 16 | d << 5 | d
+
+
+def patch_fairplay_eor3(kc: bytearray, allow_already_patched: bool) -> int:
+    """Returns the number of replaced instructions; 0 if they had been replaced before."""
+    start, size = kb.fileset_segment(kc, "com.apple.driver.FairPlayIOKit", "__TEXT_EXEC")
+    words = struct.unpack_from(f"<{size // 4}I", kc, off(start))
+    sites = [start + i * 4 for i, w in enumerate(words) if w & 0xFFE08000 == 0xCE000000]
+    if not sites and allow_already_patched and branch_target(EOR3_STUBS_VA + 8, rd32(kc, EOR3_STUBS_VA + 8)):
+        return 0
+    if not 0 < len(sites) <= EOR3_STUBS_MAX:
+        raise RuntimeError(f"expected 1 to {EOR3_STUBS_MAX} EOR3 in FairPlayIOKit, found {len(sites)}")
+    for i, site in enumerate(sites):
+        stub = EOR3_STUBS_VA + i * EOR3_STUB_SIZE
+        for j, insn in enumerate((*eor3_as_two_eors(rd32(kc, site)), enc_b(stub + 8, site + 4))):
+            wr32(kc, stub + j * 4, insn)
+        wr32(kc, site, enc_b(site, stub))
+    return len(sites)
+
+
 def off(va: int) -> int:
     return va - VIRT_BASE
 
@@ -339,8 +370,8 @@ SECTIONS {{
     subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", str(elf), str(binf)], check=True)
     shim = binf.read_bytes()
     tramp_end = ((SHIM_VA + len(shim) + 63) & ~63) + TRAMP_COUNT * TRAMP_STRIDE
-    if not shim or tramp_end > SHIM_VA + SHIM_REGION:
-        raise RuntimeError(f"shim ({len(shim)} B) plus trampolines does not fit in {SHIM_REGION:#x} B")
+    if not shim or tramp_end > EOR3_STUBS_VA:
+        raise RuntimeError(f"shim ({len(shim)} B) plus trampolines does not fit in {EOR3_STUBS_VA - SHIM_VA:#x} B")
     return shim, syms
 
 
@@ -370,7 +401,7 @@ def install(kc: bytearray, shim: bytes, syms: dict[str, int], build=None) -> Non
     sh = b.shim
     kc[off(SHIM_VA):off(SHIM_VA) + len(shim)] = shim
     tramp = (SHIM_VA + len(shim) + 63) & ~63
-    if tramp + TRAMP_COUNT * TRAMP_STRIDE > HOLE_STUB_VA:
+    if tramp + TRAMP_COUNT * TRAMP_STRIDE > EOR3_STUBS_VA:
         raise RuntimeError("the shim reaches the stubs behind it")
     pe_t, iar_t, eoir_t, irq_t = (tramp + i * TRAMP_STRIDE for i in range(TRAMP_COUNT))
     trampolines = {
@@ -738,6 +769,7 @@ def main(argv: list[str] | None = None) -> None:
         patch_pac_key_calls(kc, allow_already_patched=True)
         patch_repeat_tlbi(kc, build.text_exec_off, build.text_exec_size)
         patch_memory_hole(kc, board.HOLE_START, board.HOLE_END, build)
+        patch_fairplay_eor3(kc, allow_already_patched=True)
         active_csr = read_csr_config(kc, build)
     else:
         active_csr = CSR_BASELINE if csr_override is None else csr_override
@@ -756,6 +788,7 @@ def main(argv: list[str] | None = None) -> None:
         patch_pac_key_calls(kc, allow_already_patched=False)
         patch_repeat_tlbi(kc, build.text_exec_off, build.text_exec_size)
         patch_memory_hole(kc, board.HOLE_START, board.HOLE_END, build)
+        print(f"[EL1-SHIM] FairPlayIOKit: {patch_fairplay_eor3(kc, allow_already_patched=False)} EOR3 replaced")
 
     tmp = args.kc_out.with_name(args.kc_out.name + ".tmp")
     tmp.write_bytes(kc)

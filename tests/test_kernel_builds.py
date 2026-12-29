@@ -1,6 +1,7 @@
 """The per-build kernelcache tables against the local 26B131, 26C62 and 26C91 kernels."""
 from __future__ import annotations
 
+import bisect
 import re
 import shutil
 import struct
@@ -20,7 +21,7 @@ KERNELS = {
     "26C62": ROOT / "build/downloads/macos27-27.3-26C62/kernelcache.release.vma2.macho",
     "26C91": ROOT / "build/downloads/macos27-27.3.1-26C91/kernelcache.release.vma2.macho",
 }
-SHIM = 0xFFFFFE0008D80000, 0x8000
+SHIM = 0xFFFFFE0008170000, 0x8000
 LIVE = re.compile(r"^_(__start|__stop|___chkstk|OSKext|IOService|PE_|kern_|cpu_|vm_)")
 
 
@@ -42,11 +43,9 @@ class TestKernelBuilds(unittest.TestCase):
                 data = bytearray(path.read_bytes())
                 build = kb.detect(bytes(data))
                 counts = malum_xlate.translate_buffer(data, apply_vma2_patches=True, build=build)
-                self.assertEqual((counts["fips"], counts["fairplay"]), (3, 1))
+                self.assertEqual(counts["fips"], 3)
                 for va, _ in build.fips:
                     self.assertEqual(kb.word(bytes(data), va), 0xD503201F)
-                self.assertEqual(kb.word(bytes(data), build.fairplay[0]), 0x52800000)
-                self.assertEqual(kb.word(bytes(data), build.fairplay[0] + 4), 0xD65F03C0)
                 # A different build's sites must be refused rather than patched blindly.
                 other = kb.B26C62 if build.build == "26B131" else kb.B26B131
                 with self.assertRaises(ValueError):
@@ -57,8 +56,8 @@ class TestKernelBuilds(unittest.TestCase):
         for build_id, path in KERNELS.items():
             with self.subTest(build=build_id):
                 build = kb.BUILDS[build_id]
-                text_lo, text_hi = build.fairplay_text
-                data_lo, data_hi = build.fairplay_data
+                text_lo, text_hi = build.donor_text
+                data_lo, data_hi = build.donor_data
                 self.assertGreaterEqual(build.kext_ro, text_lo)
                 self.assertLessEqual(build.kext_ro + build.kext_ro_max, SHIM[0])
                 self.assertGreaterEqual(build.kext_rx, SHIM[0] + SHIM[1])
@@ -82,6 +81,62 @@ class TestKernelBuilds(unittest.TestCase):
                 addr = int(m[1], 16)
                 if any(lo <= addr < hi for lo, hi in slots):
                     self.assertIsNone(LIVE.match(m[2]), f"{build_id}: live symbol {m[2]} at {addr:#x}")
+
+    @unittest.skipUnless(shutil.which("llvm-nm"), "llvm-nm missing")
+    def test_slots_spare_fairplay_and_what_the_donor_runs_when_it_loads(self):
+        """Apple Account sign-in needs FairPlayIOKit. AppleBCMWLANCore still runs its static initialisers and
+        metaclass functions, so nothing they reach by BL may be replaced."""
+        load_time = re.compile(r"GLOBAL__|MetaClass|_start$|_stop$|_realmain|_antimain|__cxx_global")
+        for build_id, path in KERNELS.items():
+            with self.subTest(build=build_id):
+                data, build = path.read_bytes(), kb.BUILDS[build_id]
+                lo, hi = build.kext_ro, build.kext_rx + build.kext_rx_max
+                text = subprocess.run(["llvm-nm", "--defined-only", str(path)], capture_output=True, text=True,
+                                      check=True).stdout
+                symbols = sorted((int(m[1], 16), m[2]) for m in re.finditer(r"^([0-9a-f]{16}) \S (.+)$", text, re.M))
+                self.assertEqual([n for a, n in symbols if lo <= a < hi and "FairPlay" in n], [])
+                starts = sorted({a for a, _ in symbols if abs(a - lo) < 0x300000})
+                todo = [a for a, n in symbols if "BCMWLAN" in n and abs(a - lo) < 0x300000 and load_time.search(n)]
+                self.assertGreater(len(todo), 100)
+                seen = set()
+                while todo:
+                    start = todo.pop()
+                    if start in seen:
+                        continue
+                    seen.add(start)
+                    end = starts[bisect.bisect_right(starts, start)]
+                    self.assertFalse(start < hi and end > lo, f"load-time code at {start:#x} is in a slot")
+                    for pc in range(start, end - 3, 4):
+                        insn = kb.word(data, pc)
+                        if insn >> 26 in (0b000101, 0b100101):
+                            offset = (insn & 0x3FFFFFF) - ((insn >> 25 & 1) << 26)
+                            target = pc + 4 * offset
+                            if build.donor_text[0] - 0x80000 < target < build.donor_text[1] + 0x100000:
+                                todo.append(starts[bisect.bisect_right(starts, target) - 1])
+
+    def test_fairplay_eor3_becomes_two_eors(self):
+        import inject_el1_shim as shim
+        for d in range(4):  # every way the registers can coincide
+            for n in range(4):
+                for a in range(4):
+                    for m in range(4):
+                        regs = [1, 2, 4, 8]
+                        want = regs[n] ^ regs[a] ^ regs[m]
+                        for insn in shim.eor3_as_two_eors(0xCE000000 | m << 16 | a << 10 | n << 5 | d):
+                            if insn == shim.NOP_INSN:
+                                continue
+                            self.assertEqual(insn & 0xFFE0FC00, 0x6E201C00)
+                            regs[insn & 31] = regs[insn >> 5 & 31] ^ regs[insn >> 16 & 31]
+                        self.assertEqual(regs[d], want, (d, n, a, m))
+        for build_id, path in KERNELS.items():
+            with self.subTest(build=build_id):
+                kc = bytearray(path.read_bytes())
+                self.assertEqual(shim.patch_fairplay_eor3(kc, allow_already_patched=False), 108)
+                done = bytes(kc)
+                self.assertEqual(shim.patch_fairplay_eor3(kc, allow_already_patched=True), 0)
+                self.assertEqual(done, bytes(kc))
+                with self.assertRaisesRegex(RuntimeError, "found 0"):
+                    shim.patch_fairplay_eor3(kc, allow_already_patched=False)
 
     def test_el1_shim_and_el2_targets_are_per_build(self):
         """The shim calls phystokv/rtclock_intr and reads gInterruptController; EL2 enters at the

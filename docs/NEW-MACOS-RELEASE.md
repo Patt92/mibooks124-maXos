@@ -33,14 +33,14 @@ record how in a comment next to it.
 
 | Field | What it is | How to derive |
 |---|---|---|
-| `fips`, `fairplay`, `boot_patches`, `csr_*`, `hw_crypt*`, `kext_hook`, `gicv3_group0`, `reset_vector` | Integrity and bring-up patch sites | Exported symbols where possible, otherwise masked instruction neighbourhoods (see the 26C62 notes in `kernel_builds.py`) |
+| `fips`, `boot_patches`, `csr_*`, `hw_crypt*`, `kext_hook`, `gicv3_group0`, `reset_vector` | Integrity and bring-up patch sites | Exported symbols where possible, otherwise masked instruction neighbourhoods (see the 26C62 notes in `kernel_builds.py`) |
 | `shim` (hook, irq, iar, eoir, pe, init_*) | EL1 shim trampolines | As above |
 | `shim.phystokv`, `shim.rtclock_intr` | Functions the EL1 shim calls | Not exported. Match the 26B131 function by its instruction sequence with PC-relative fields masked (128 words for `phystokv`, which has a twin 0x3e0 later) |
 | `shim.g_int_ctrl` | `gInterruptController` | The ADRP+LDR at `shim.irq`; `check_shim_targets` recomputes it |
 | `shim.gicd_ptr`, `shim.gicc_ptr` | GICv2 pointers (GICv2 only) | The one LDR of `gicd_ptr` in `pe_fiq_init`; `gicc_ptr = gicd_ptr + 8` |
 | `entry` | Kernel entry for EL2 | `LC_UNIXTHREAD` pc; `malum_pack.py` checks it |
 | `reset_data`, `boot_args_kva`, `boot_pt`, `cpu_ttep` | Data a secondary core reads before its MMU is on | Find the 26B131 ADRP+ADD/LDR sites that load them, match each site in the new kernel; every site of one object must agree |
-| `kext_ro/rx/rw` | Dead FairPlay space for the driver suite | No live symbol may start inside; host test |
+| `kext_ro/rx/rw` | Space for the driver suite and the EL1 shim: AppleBCMWLANCore code (RO, shim, RX) and an AppleM2ScalerCSCDriver table (RW) | `donor_text` is the largest gap between the functions reachable by BL from its static initialisers and metaclass functions; host test. FairPlayIOKit must stay untouched: Apple Account sign-in needs it |
 | `mfb_cached_size`, `mfb_site` | Where `IOMobileFramebufferLegacy` caches width/height | Every 26B131 `ldr/str w, [x, #0x1bf0]`, matched into the new kernel; `verify()` checks one site |
 | `bootlogo_*` | Boot logo member and digest | From the IPSW |
 

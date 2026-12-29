@@ -66,7 +66,6 @@ class KernelBuild:
     text_exec_off: int
     text_exec_size: int
     fips: tuple[tuple[int, int], ...]
-    fairplay: tuple[int, int]
     shim: Shim
     csr_config: int
     csr_zero: int
@@ -79,15 +78,16 @@ class KernelBuild:
     reset_vector: tuple[int, int, int]  # va, original, replacement
     bootlogo_member: str
     bootlogo_sha256: str
-    # Dead FairPlayIOKit cipher slots for the injected driver suite (RO, RX, RW).
+    # Slots for the injected driver suite: RO and RX in the body of AppleBCMWLANCore, RW in a coefficient table of
+    # AppleM2ScalerCSCDriver. Both kexts match only hardware these boards lack; what runs when they load is outside.
     kext_ro: int
     kext_ro_max: int
     kext_rx: int
     kext_rx_max: int
     kext_rw: int
     kext_rw_max: int
-    fairplay_text: tuple[int, int]  # FairPlayIOKit __TEXT_EXEC span (dead cipher bodies)
-    fairplay_data: tuple[int, int]  # FairPlayIOKit __DATA span
+    donor_text: tuple[int, int]  # the part of AppleBCMWLANCore no load-time code reaches
+    donor_data: tuple[int, int]  # displayScalerSevenTapCoefficients
     # EL2 stub (malum_el2.c, passed as -D by malum_pack.py): the kernel entry (LC_UNIXTHREAD pc) and
     # the data a secondary core reads before its MMU is on (ResetHandlerData, BootArgs, the bootstrap
     # page tables, cpu_ttep), which EL2 cleans to PoC before PSCI CPU_ON.
@@ -134,7 +134,6 @@ B26B131 = KernelBuild(
     text_exec_size=0x028D0000,
     fips=((0xFFFFFE0009D25118, 0x35002040), (0xFFFFFE0009D254C8, 0x35000280),
           (0xFFFFFE0009D254DC, 0x35000200)),
-    fairplay=(0xFFFFFE0008C62A60, 0xA9BE4FF4),
     shim=Shim(hook=0xFFFFFE000A0A450C, ret_ok=0xFFFFFE000A0A4C7C, fall=0xFFFFFE000A0A4534,
               pe=0xFFFFFE000A7F7B24, pe_epilogue=0xFFFFFE000A7F7C88, pe_orig=0xD53800A8,
               iar=0xFFFFFE000A0A81B0, iar_orig=0xD538C814, eoir=0xFFFFFE000A0A81D0,
@@ -188,11 +187,11 @@ B26B131 = KernelBuild(
     ),
     bootlogo_member="Firmware/all_flash/applelogo@2x~mac-USBc.im4p",
     bootlogo_sha256="ea667655f90bcfcea308d4f0d5b9169d019b66b7351c4984e611514ccd73e1f6",
-    kext_ro=0xFFFFFE0008D00000, kext_ro_max=0x7F000,
-    kext_rx=0xFFFFFE0008D88000, kext_rx_max=0x6F000,
-    kext_rw=0xFFFFFE000AD1E000, kext_rw_max=0x6000,
-    fairplay_text=(0xFFFFFE0008C5B0D0, 0xFFFFFE0008DF73F4),
-    fairplay_data=(0xFFFFFE000AD18210, 0xFFFFFE000AD24328),
+    kext_ro=0xFFFFFE0008121000, kext_ro_max=0x4F000,
+    kext_rx=0xFFFFFE0008178000, kext_rx_max=0x6F000,
+    kext_rw=0xFFFFFE000ACDB000, kext_rw_max=0x7000,
+    donor_text=(0xFFFFFE000810632C, 0xFFFFFE00081F3AA8),
+    donor_data=(0xFFFFFE000ACDAB98, 0xFFFFFE000ACE23E0),
     mfb_cached_size=0x1BF0, mfb_site=(0xFFFFFE00086AC5F8, 0xB95BF000),
     pset_choice=0xFFFFFE0009F60460,
     entry=0xFFFFFE0009ED0480, reset_data=0xFFFFFE0007890000, boot_args_kva=0xFFFFFE00078A4C40,
@@ -207,7 +206,6 @@ B26C62 = KernelBuild(
     text_exec_size=0x028F8000,
     fips=((0xFFFFFE0009D5D9D8, 0x35002040), (0xFFFFFE0009D5DD88, 0x35000280),
           (0xFFFFFE0009D5DD9C, 0x35000200)),
-    fairplay=(0xFFFFFE0008C905F0, 0xA9BE4FF4),
     shim=Shim(hook=0xFFFFFE000A0DF878, ret_ok=0xFFFFFE000A0DFFE8, fall=0xFFFFFE000A0DF8A0,
               pe=0xFFFFFE000A83ACF0, pe_epilogue=0xFFFFFE000A83AE54, pe_orig=0xD53800A8,
               iar=0xFFFFFE000A0E351C, iar_orig=0xD538C814, eoir=0xFFFFFE000A0E353C,
@@ -262,13 +260,11 @@ B26C62 = KernelBuild(
     ),
     bootlogo_member="Firmware/all_flash/applelogo@2x~mac-USBc.im4p",
     bootlogo_sha256="0c927d549073f05c6f707b58bebbf5a5c0ee6f6c35b7a873d8f4a2968d80b52d",
-    # FairPlayIOKit __TEXT_EXEC here spans 0x8c88c60..0x8e24f84: RO after the live kext support
-    # functions and before the EL1 shim at 0x8d80000, RX after the shim up to the segment end.
-    kext_ro=0xFFFFFE0008D29000, kext_ro_max=0x57000,
-    kext_rx=0xFFFFFE0008DB5B90, kext_rx_max=0x6F000,
-    kext_rw=0xFFFFFE000AD8E270, kext_rw_max=0x6000,
-    fairplay_text=(0xFFFFFE0008C88C60, 0xFFFFFE0008E24F84),
-    fairplay_data=(0xFFFFFE000AD88480, 0xFFFFFE000AD94598),
+    kext_ro=0xFFFFFE0008121000, kext_ro_max=0x4F000,
+    kext_rx=0xFFFFFE0008178000, kext_rx_max=0x6F000,
+    kext_rw=0xFFFFFE000AD4B000, kext_rw_max=0x7000,
+    donor_text=(0xFFFFFE0008120538, 0xFFFFFE000820DCB8),
+    donor_data=(0xFFFFFE000AD4AB70, 0xFFFFFE000AD523B8),
     # Entry from LC_UNIXTHREAD. The four data addresses come from the 26B131 ADRP+ADD/LDR sites that
     # load them (start.s +0x38000, arm_init/pmap +0x3b36c/+0x4320c), matched by masked instruction
     # sequences; every site of one object gave the same 26C62 target.
@@ -343,6 +339,27 @@ def segments(data: bytes) -> dict[str, tuple[int, int, int]]:
     return out
 
 
+def fileset_segment(data: bytes, bundle: str, segment: str) -> tuple[int, int]:
+    """(address, size) of a segment of one kext in the kernelcache."""
+    def commands(header: int):
+        pos = header + 32
+        for _ in range(struct.unpack_from("<I", data, header + 16)[0]):
+            cmd, size = struct.unpack_from("<II", data, pos)
+            yield cmd, size, pos
+            pos += size
+
+    for cmd, size, pos in commands(0):
+        if cmd != 0x80000035:  # LC_FILESET_ENTRY
+            continue
+        fileoff, name = struct.unpack_from("<QI", data, pos + 16)
+        if bytes(data[pos + name:pos + size]).split(b"\0")[0].decode() != bundle:
+            continue
+        for sub, _, at in commands(fileoff):
+            if sub == 0x19 and bytes(data[at + 8:at + 24]).rstrip(b"\0").decode() == segment:
+                return struct.unpack_from("<2Q", data, at + 24)
+    raise ValueError(f"no {segment} of {bundle} in this kernelcache")
+
+
 def detect(data: bytes) -> KernelBuild:
     """Pick the build whose __TEXT_EXEC matches this kernelcache."""
     segs = segments(data)
@@ -385,7 +402,6 @@ def verify(data: bytes, build: KernelBuild) -> list[str]:
     if build.uuid and macho_uuid(data) != build.uuid:
         problems.append(f"LC_UUID {macho_uuid(data)} != {build.build}'s {build.uuid}")
     checks = [("fips", va, exp) for va, exp in build.fips]
-    checks.append(("fairplay", *build.fairplay))
     s = build.shim
     checks += [("pe", s.pe, s.pe_orig), ("iar", s.iar, s.iar_orig), ("eoir", s.eoir, s.eoir_orig),
                ("irq", s.irq, s.irq_orig), ("csr_zero", build.csr_zero, build.csr_zero_expect),
@@ -398,8 +414,6 @@ def verify(data: bytes, build: KernelBuild) -> list[str]:
             continue
         if got != exp:
             problems.append(f"{label} at {va:#x}: {got:#010x} != {exp:#010x}")
-        elif label == "fairplay" and struct.unpack_from("<I", data, va + 4 - VIRT_BASE)[0] != 0xA9017BFD:
-            problems.append(f"FairPlay prologue at {va + 4:#x} changed")
     for patch in build.boot_patches:
         if patch.expect is None:
             continue

@@ -25,7 +25,6 @@ _DEFAULT = kb.DEFAULT
 VMA2_TEXT_EXEC_OFF = _DEFAULT.text_exec_off
 VMA2_TEXT_EXEC_SIZE = _DEFAULT.text_exec_size
 CORECRYPTO_FIPS_PATCHES = _DEFAULT.fips
-FAIRPLAY_START_VA, FAIRPLAY_START_ORIG = _DEFAULT.fairplay
 
 
 def translate_insn(w: int) -> tuple[int, str | None]:
@@ -94,7 +93,7 @@ def translate_buffer(
             f"exceeds buffer length 0x{len(buf):x}"
         )
 
-    counts = {"ret": 0, "eret": 0, "br": 0, "blr": 0, "nop": 0, "pacga": 0, "sb": 0, "fips": 0, "fairplay": 0}
+    counts = {"ret": 0, "eret": 0, "br": 0, "blr": 0, "nop": 0, "pacga": 0, "sb": 0, "fips": 0}
     view = memoryview(buf)[text_exec_off : text_exec_off + text_exec_sz].cast("I")
     try:
         for i in range(len(view)):
@@ -118,16 +117,6 @@ def translate_buffer(
             struct.pack_into("<I", buf, off_p, 0xD503201F)
             counts["fips"] += 1
 
-        va, exp = build.fairplay
-        fp_off = va - VMA2_VIRT_BASE
-        if not 0 <= fp_off <= len(buf) - 8:
-            raise ValueError(f"FairPlay site {va:#x} is outside the kernelcache")
-        got = struct.unpack_from("<I", buf, fp_off)[0]
-        if got != exp or struct.unpack_from("<I", buf, fp_off + 4)[0] != 0xA9017BFD:
-            raise ValueError(f"FairPlay site {va:#x}: unexpected prologue (wrong build?)")
-        struct.pack_into("<II", buf, fp_off, 0x52800000, 0xD65F03C0)  # mov w0, #0; ret
-        counts["fairplay"] += 1
-
     return counts
 
 
@@ -142,7 +131,7 @@ def main() -> None:
                     help="override the build's __TEXT_EXEC file offset")
     ap.add_argument("--text-exec-size", type=lambda s: int(s, 0), default=None,
                     help="override the build's __TEXT_EXEC size")
-    ap.add_argument("--no-vma2-patches", action="store_true", help="Skip corecrypto FIPS and FairPlayIOKit patches")
+    ap.add_argument("--no-vma2-patches", action="store_true", help="Skip the corecrypto FIPS patches")
     args = ap.parse_args()
 
     if not args.in_img.is_file():
@@ -165,7 +154,7 @@ def main() -> None:
     print(
         f"  RET={counts['ret']:,} ERET={counts['eret']:,} BR={counts['br']:,} BLR={counts['blr']:,} "
         f"NOP(PAC/AUT/XPAC)={counts['nop']:,} PACGA={counts['pacga']:,} SB/TLBI/SYS={counts['sb']:,} "
-        f"FIPS={counts['fips']} FairPlay={counts['fairplay']} build={build.build if build else 'custom range'}"
+        f"FIPS={counts['fips']} build={build.build if build else 'custom range'}"
     )
 
 
