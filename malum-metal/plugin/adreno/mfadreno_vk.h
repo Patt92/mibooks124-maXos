@@ -95,7 +95,13 @@ void mfadreno_cache_store(const uint8_t key[MFADRENO_KEY_BYTES], const struct mf
 void mfadreno_lock(void);
 void mfadreno_unlock(void);
 enum { MFADRENO_JOBS = 12 }; /* recorded or running at a time */
-void mfadreno_idle(void); /* mfadreno_pass.c: returns when the GPU has nothing left to do; before anything it may use is destroyed */
+/* mfadreno_line.c. Runs the commands after all before them; not later: they have ended when it returns. The caller holds mfadreno_lock. */
+void mfadreno_line_add(VkCommandBuffer commands, bool later);
+uint64_t mfadreno_line_queued(void), mfadreno_line_ended(void); /* ever */
+void mfadreno_line_wait(uint64_t n);                             /* until n have ended */
+VkResult mfadreno_line_result(uint64_t n, uint64_t *us);         /* of number n, which has ended; adds its time */
+bool mfadreno_line_lost(void);
+void mfadreno_idle(void); /* returns when the GPU has nothing left to do; before anything it may use is destroyed */
 /* Before the GPU reads and after it has written; costs nothing where the GPU looks into the CPU's caches. */
 void mfadreno_cache_flush(const void *p, size_t bytes);
 struct mfadreno_import {

@@ -196,6 +196,32 @@ int mfrp_finish(struct mfrp_ticket *ticket) {
 void mfrp_wait_resource(uint32_t handle) {
     mfcpu_join_flush_handle(handle);
 }
+uint64_t mfcpu_picture_queued(uint32_t number) {
+#ifdef MFGPU_ADRENO
+    return mfadreno_picture_queued(number);
+#else
+    return number;
+#endif
+}
+void mfcpu_picture_shown(void) {
+#ifdef MFGPU_ADRENO
+    static uint32_t times;
+    if (__atomic_fetch_add(&times, 1, __ATOMIC_RELAXED) % 64 == 0) mfcpu_log("GPU: the next picture goes into the memory of the last one");
+    mfadreno_picture_shown();
+#endif
+}
+uint64_t mfrp_leave(struct mfrp_ticket *ticket, uint32_t handle) {
+#ifdef MFGPU_ADRENO
+    const uint32_t number = mfcpu_knob('L') ? 0 : mfadreno_picture_begun();
+    return number ? mfcpu_join_leave(ticket, handle, number) : 0;
+#else
+    (void)ticket, (void)handle;
+    return 0;
+#endif
+}
+bool mfrp_left(uint64_t number) {
+    return mfcpu_join_left(number);
+}
 void mfrp_desktop_barrier(void) {
     mfcpu_join_flush();
 }
@@ -591,7 +617,12 @@ static bool screenshot_due(const struct mfrp_pass *pass) {
         --trace;
         log_shot_pass(pass, "traced");
     }
-    if (!pass->has_output || pass->d.width < 1000 || stat("/private/tmp/malum_shot", &st) != 0 ||
+    if (!pass->has_output || pass->d.width < 1000) return false;
+    static uint64_t looked; /* a file system call for every such pass was a hundredth of WindowServer's time */
+    const uint64_t now = mfcpu_now_us();
+    if (now - __atomic_load_n(&looked, __ATOMIC_RELAXED) < 250000u) return false;
+    __atomic_store_n(&looked, now, __ATOMIC_RELAXED);
+    if (stat("/private/tmp/malum_shot", &st) != 0 ||
         (long long)st.st_mtime == last)
         return false;
     last = (long long)st.st_mtime;
@@ -614,11 +645,21 @@ static void write_screenshot(const struct mfrp_pass *pass, const char *path) {
     if (fclose(f) == 0 && ok && rename(part, path) == 0) mfcpu_log("CPU: framebuffer written to %s", path);
 }
 
-bool mfcpu_pass_compared(void) {
+bool mfcpu_knob(char c) {
 #ifdef MFCPU_WITH_GPU
-    return mfgpu_knob('C');
+    return mfgpu_knob(c);
 #else
+    (void)c;
     return false;
+#endif
+}
+bool mfcpu_pass_compared(void) { return mfcpu_knob('C'); }
+bool mfcpu_gpu_wait_to(uint64_t n) {
+#ifdef MFGPU_ADRENO
+    return mfadreno_wait_to(n);
+#else
+    (void)n;
+    return mfcpu_gpu_wait();
 #endif
 }
 bool mfcpu_gpu_wait(void) {

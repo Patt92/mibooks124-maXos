@@ -99,6 +99,8 @@ struct mfrp_pass {
 int mfcpu_pass_now(struct mfrp_pass *pass, uint64_t *gpu_us, char *err, size_t err_size);
 bool mfcpu_pass_gpu(struct mfrp_pass *pass);
 bool mfcpu_gpu_wait(void); /* for all passes that ran later; false if one failed */
+bool mfcpu_gpu_wait_to(uint64_t n); /* until the GPU has ended n of them, from any thread; false once it is lost */
+bool mfcpu_knob(char c); /* diagnostics: mfadreno_knob */
 bool mfcpu_pass_compared(void); /* diagnostics want every pass by itself */
 
 /* mfcpu_join.c: passes that go on with the samples of the one before are drawn as one. */
@@ -106,6 +108,10 @@ int mfcpu_join_end(struct mfrp_pass *pass, uint64_t *gpu_us, char *err, size_t e
 void mfcpu_join_flush(void);                 /* before any other work */
 void mfcpu_join_flush_handle(uint32_t handle); /* before the memory changes or goes */
 bool mfcpu_join_finish(struct mfrp_ticket *ticket);
+uint64_t mfcpu_join_leave(struct mfrp_ticket *ticket, uint32_t handle, uint32_t picture);
+uint64_t mfcpu_picture_queued(uint32_t number); /* its last pass is with the GPU: for mfcpu_gpu_wait_to */
+void mfcpu_picture_shown(void); /* waits for the display (mfrp_leave) */
+bool mfcpu_join_left(uint64_t number);
 
 /* mfcpu_draw.c: run the pass's recorded draws in order (false + err when one fails), or drop
  * them (an aborted or failed pass); both release what the draws hold */

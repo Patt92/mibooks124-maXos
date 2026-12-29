@@ -293,7 +293,25 @@ const char *prepare() noexcept {
     return map_panel() ? nullptr : "no panel";
 }
 
+/* A desktop picture that is shown by a thread of ours once the GPU has drawn it (malum_late=0: WindowServer waits). WindowServer goes on meanwhile; with the next one it
+ * waits here until this one is on the panel. */
+struct {
+    IOLock *lock;
+    bool busy;
+    task_t task; /* retained */
+    Request request;
+    uint32_t number;
+} late{};
+IOLock *drawing = nullptr; /* one picture or pointer at a time; not needed without late.lock */
+
+
 } // namespace
+
+void wait_late() noexcept {
+    if (!late.lock) return;
+    platform::ScopedIoLock held(late.lock);
+    while (late.busy) (void)kpi_IOLockSleep(late.lock, &late.busy, 0u);
+}
 
 bool linked() noexcept {
     return panel != nullptr;
@@ -301,6 +319,7 @@ bool linked() noexcept {
 
 bool restore_console() noexcept {
     if (!composer) return false;
+    wait_late();
     if (two_screens && shown_screen != 0u) { /* the console draws on the first */
         wait_for_screen();
         show_screen(0u);
@@ -313,10 +332,9 @@ bool restore_console() noexcept {
     return console_visible(true);
 }
 
-IOReturn submit(task_t task, const Request &wanted) noexcept {
+static IOReturn draw(task_t task, const Request &wanted, uint64_t &end) noexcept {
     Request r = wanted;
     if (r.cursor_changed && display::pointer_hidden()) r.pointer = {}; /* a finger is on the screen */
-    if (!task || task != kpi_current_task() || !root || !composer || !panel) return kIOReturnNotPrivileged;
     const uint64_t start = now_usec();
     Source base, mouse;
     if (r.cursor_changed && r.pointer.surface)
@@ -340,14 +358,66 @@ IOReturn submit(task_t task, const Request &wanted) noexcept {
     platform::dsb_sy();
 
     static uint32_t s_frames = 0u;
-    const uint64_t end = now_usec();
+    end = now_usec();
     if (++s_frames <= 4u || !(s_frames & 1023u))
         klog("[MALUM-GUI] frame %u: %llu us by the %s, %s\n", s_frames, end - start, by_gpu ? "GPU" : "CPU", r.desktop ? "desktop" : "pointer");
-    /* The pointer's swaps come from a thread with a pace of its own. */
-    if (r.desktop) {
-        note_pace(end);
-        if (const uint32_t early = clock_pace.wait_us(end); early >= 1000u) kpi_IOSleep(early / 1000u);
+    return rc;
+}
+/* The pointer's swaps come from a thread with a pace of its own. */
+static void keep_pace(uint64_t end) noexcept {
+    note_pace(end);
+    if (const uint32_t early = clock_pace.wait_us(end); early >= 1000u) kpi_IOSleep(early / 1000u);
+}
+static void late_thread(void *) {
+    for (;;) {
+        kpi_IOLockLock(late.lock);
+        while (!late.busy) (void)kpi_IOLockSleep(late.lock, &late.request, 0u);
+        const Request r = late.request;
+        const uint32_t number = late.number;
+        kpi_IOLockUnlock(late.lock);
+        static uint32_t missed = 0u;
+        if (!sc8180x_adreno::wait_picture(number, 250u) && ++missed <= 8u) klog("[MALUM-GUI] a picture was not drawn within 250 ms\n");
+        uint64_t end = now_usec();
+        {
+            platform::ScopedIoLock held(drawing);
+            if (const IOReturn rc = draw(late.task, r, end); rc != kIOReturnSuccess && ++missed <= 8u)
+                klog("[MALUM-GUI] a late picture was not shown: 0x%x\n", static_cast<uint32_t>(rc));
+        }
+        keep_pace(end);
+        kpi_task_deallocate(late.task);
+        kpi_IOLockLock(late.lock);
+        late.busy = false;
+        kpi_IOLockWakeup(late.lock, &late.busy, false);
+        kpi_IOLockUnlock(late.lock);
     }
+}
+
+IOReturn submit(task_t task, const Request &r) noexcept {
+    if (!task || task != kpi_current_task() || !root || !composer || !panel) return kIOReturnNotPrivileged;
+    uint64_t end = 0u;
+    if (!late.lock) {
+        const IOReturn rc = draw(task, r, end);
+        if (rc == kIOReturnSuccess && r.desktop) keep_pace(end);
+        return rc;
+    }
+    if (r.desktop) wait_late();
+    if (r.desktop && taken && gpu.usable) {
+        kpi_task_reference(task);
+        platform::ScopedIoLock held(late.lock);
+        late.task = task;
+        late.request = r;
+        late.number = sc8180x_adreno::pictures_begun();
+        late.busy = true;
+        kpi_IOLockWakeup(late.lock, &late.request, false);
+        return kIOReturnSuccess;
+    }
+    IOReturn rc;
+    if (r.desktop) (void)sc8180x_adreno::wait_picture(sc8180x_adreno::pictures_begun(), 250u);
+    {
+        platform::ScopedIoLock held(drawing);
+        rc = draw(task, r, end);
+    }
+    if (rc == kIOReturnSuccess && r.desktop) keep_pace(end);
     return rc;
 }
 
@@ -355,6 +425,11 @@ bool start_display() noexcept {
     if (const char *why = prepare()) {
         klog("[MALUM-GUI] no display service: %s\n", why);
         return false;
+    }
+    if (sc8180x_adreno::late_pictures() && (drawing = kpi_IOLockAlloc())) {
+        late.lock = kpi_IOLockAlloc();
+        if (late.lock && !kpi_IOCreateThread(late_thread, nullptr)) late.lock = nullptr;
+        klog("[MALUM-GUI] late pictures%s\n", late.lock ? "+" : "-");
     }
     auto *provider = create_provider();
     return provider && mfb::publish(provider);

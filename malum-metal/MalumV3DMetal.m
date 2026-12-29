@@ -12482,12 +12482,13 @@ extern MalumDispatchQueue dispatch_queue_create(const char *label, void *attr);
 struct rv_overlap {
     MalumV3DCommandBuffer *cb;
     uint64_t seq;
+    uint64_t left; /* of mfrp_leave, in place of seq */
     int n;
     id done[32];
 };
 static void rv_overlap_finish(void *ctx) {
     struct rv_overlap *o = ctx;
-    const int ok = mfws_wait_job(o->seq);
+    const int ok = o->left ? mfrp_left(o->left) : mfws_wait_job(o->seq);
     @autoreleasepool {
         MalumV3DCommandBuffer *cb = o->cb;
         static int sBad = 0;
@@ -12815,9 +12816,12 @@ static int malum_present_timing_fd(void) {
 }
 
 - (void)commit {
+    const uint64_t left = gIsWindowServer && _presentTex && !_sigCount && !_rvDrawableCount && !_cpuWrotePresent && !_rvErr[0]
+                              ? mfrp_leave(&_renderTicket, _presentTex->_boHandle)
+                              : 0;
     /* The scanout converter may read another import of the same IOSurface. */
-    if (gIsWindowServer) mfrp_desktop_barrier();
-    rv_render_barrier(self);
+    if (gIsWindowServer && !left) mfrp_desktop_barrier();
+    if (!left) rv_render_barrier(self);
     if (!gIsWindowServer && rv_cb_defers(self)) {
         [self rvCommitDeferred];
         return;
@@ -13265,11 +13269,12 @@ static int malum_present_timing_fd(void) {
     }
     static int sDefer = -1;
     if (sDefer < 0) sDefer = getenv("MALUM_DEFER_DONE") ? 1 : 0;
-    if (overlapJob) {
+    if (overlapJob || left) {
         struct rv_overlap *o = calloc(1, sizeof(*o));
         if (o) {
             o->cb = [self retain];
             o->seq = overlapJob;
+            o->left = left;
             o->n = nDone;
             for (int i = 0; i < nDone; ++i)
                 o->done[i] = localDone[i];
@@ -13279,6 +13284,7 @@ static int malum_present_timing_fd(void) {
             return;
         }
         mfws_flush();
+        if (left && !mfrp_left(left) && !_rvErr[0]) snprintf(_rvErr, sizeof(_rvErr), "GPU: a pass failed");
     }
     if (sDefer) {
         /* experiment: completion handlers of this command buffer run after the NEXT commit */

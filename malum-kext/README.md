@@ -31,6 +31,7 @@ Kernel drivers, freestanding C++20 (`-ffreestanding -nostdlib -Wall -Wextra -Wer
 | `malum_battery` | `1` | 0 leaves macOS without the battery (Mi Book S). |
 | `malum_bootdev` | `1` | 0 turns off startup disk selection. |
 | `malum_buttons` | `1` | 0 leaves the volume buttons on the edge alone (Mi Book S). |
+| `malum_late` | `1` | 0 has WindowServer wait until the GPU has drawn a picture before it goes on (Mi Book S, [GPU](../docs/hardware/gpu.md)). |
 | `malum_metal_test` | `0` | 1 has macOS load `MalumMetalTest.bundle` in place of `MalumMetal.bundle` in this start, to try a plug-in without touching the other one. |
 | `malum_flip` | `1` | 0 draws straight into the picture the panel shows, as before; 1 draws every desktop frame into a second one and changes to it between two frames (Mi Book S). |
 | `malum_clk` | `1` | 0 keeps the clocks the firmware set (Mi Book S). |

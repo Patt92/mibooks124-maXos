@@ -5,7 +5,6 @@
 #include "mfcpu_mem.h"
 #include "mfcpu_render.h"
 
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,25 +50,15 @@ struct recorder {
     VkImageView resolve_views[MFRP_MAX_RTS];
     unsigned nstored;
 };
-/* Jobs run in the order they were queued: number n in jobs[n % MFADRENO_JOBS]. The numbers and results are guarded by line.lock, all else by
- * mfadreno_lock, but for what the worker reads of a queued job. */
+/* Number n of the line (mfadreno_line.c) in jobs[n % MFADRENO_JOBS]; guarded by mfadreno_lock. */
 static struct job {
     struct recorder rec;
     VkCommandPool command_pool;
     VkCommandBuffer command_buffer;
-    VkFence fence;
     VkDescriptorPool pools[MAX_POOLS];
     struct mfcpu_recorded_draw *draws; /* of a pass that may run later: held until it has */
     uint32_t ndraws;
-    uint64_t gpu_us;
-    VkResult result;
 } jobs[MFADRENO_JOBS];
-static struct {
-    pthread_mutex_t lock;
-    pthread_cond_t queued_one, ended_one;
-    uint64_t queued, ended; /* jobs ever */
-    bool worker;
-} line = {.lock = PTHREAD_MUTEX_INITIALIZER, .queued_one = PTHREAD_COND_INITIALIZER, .ended_one = PTHREAD_COND_INITIALIZER};
 static uint64_t cleaned; /* jobs whose objects are gone */
 static bool failed;      /* since mfadreno_finish */
 static struct old_draws {
@@ -87,13 +76,11 @@ static struct {
 #define refuse(r, ...) (snprintf((r)->err, (r)->err_size, "GPU: " __VA_ARGS__), false)
 
 static bool prepare_commands(struct job *j) {
-    if (j->fence) return true;
+    if (j->command_buffer) return true;
     const VkCommandPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     if (vk.CreateCommandPool(vk.device, &pool, NULL, &j->command_pool) != VK_SUCCESS) return false;
     const VkCommandBufferAllocateInfo info = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = j->command_pool, .commandBufferCount = 1};
-    const VkFenceCreateInfo f = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    return vk.AllocateCommandBuffers(vk.device, &info, &j->command_buffer) == VK_SUCCESS &&
-           vk.CreateFence(vk.device, &f, NULL, &j->fence) == VK_SUCCESS;
+    return vk.AllocateCommandBuffers(vk.device, &info, &j->command_buffer) == VK_SUCCESS;
 }
 
 static VkDescriptorSet new_set(struct recorder *r) {
@@ -752,64 +739,6 @@ static bool record(struct recorder *r, VkRect2D at) {
     return end_commands(r);
 }
 
-static bool lost; /* after a failure nothing runs on the GPU any more */
-
-static void run_job(struct job *j) {
-    const uint64_t t0 = mfcpu_now_us();
-    const VkSubmitInfo info = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &j->rec.cb};
-    VkResult v = __atomic_load_n(&lost, __ATOMIC_ACQUIRE) ? VK_ERROR_DEVICE_LOST : vk.QueueSubmit(vk.queue, 1, &info, j->fence);
-    if (v == VK_SUCCESS) v = vk.WaitForFences(vk.device, 1, &j->fence, VK_TRUE, UINT64_MAX);
-    if (v != VK_SUCCESS) __atomic_store_n(&lost, true, __ATOMIC_RELEASE);
-    j->result = v;
-    j->gpu_us = mfcpu_now_us() - t0;
-}
-static void *worker(void *arg) {
-    (void)arg;
-    pthread_setname_np("GPU passes");
-    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-    pthread_mutex_lock(&line.lock);
-    for (;;) {
-        while (line.ended == line.queued) pthread_cond_wait(&line.queued_one, &line.lock);
-        struct job *j = &jobs[line.ended % MFADRENO_JOBS];
-        pthread_mutex_unlock(&line.lock);
-        run_job(j);
-        pthread_mutex_lock(&line.lock);
-        ++line.ended;
-        pthread_cond_broadcast(&line.ended_one);
-    }
-    return NULL;
-}
-/* Waits until n jobs have ended. */
-static void wait_for(uint64_t n) {
-    pthread_mutex_lock(&line.lock);
-    while (line.ended < n) pthread_cond_wait(&line.ended_one, &line.lock);
-    pthread_mutex_unlock(&line.lock);
-}
-void mfadreno_idle(void) { wait_for(line.queued); /* only grows with mfadreno_lock held, which the caller has */ }
-
-/* Queues the job for the worker, or runs it here if it is to end now and nothing is before it. */
-static void queue_job(struct job *j, bool later) {
-    pthread_mutex_lock(&line.lock);
-    if (later && !line.worker) {
-        pthread_t t;
-        line.worker = pthread_create(&t, NULL, worker, NULL) == 0;
-        if (line.worker) pthread_detach(t);
-    }
-    const bool here = !line.worker || (!later && line.ended == line.queued);
-    if (here) {
-        pthread_mutex_unlock(&line.lock);
-        run_job(j); /* the worker sleeps: nothing is queued, and only the holder of mfadreno_lock queues */
-        pthread_mutex_lock(&line.lock);
-        ++line.queued;
-        ++line.ended;
-    } else {
-        ++line.queued;
-        pthread_cond_signal(&line.queued_one);
-    }
-    pthread_mutex_unlock(&line.lock);
-    if (!later) mfadreno_idle();
-}
-
 static void clean(struct job *j);
 /* Clears up after the first n jobs, which have ended. */
 static void clean_to(uint64_t n) {
@@ -820,9 +749,7 @@ static void clean_to(uint64_t n) {
             const uint8_t *p = mfcpu_mem_host(w->handle, w->offset, w->bytes, NULL);
             if (p) mfadreno_cache_flush(p, w->bytes);
         }
-        (void)vk.ResetFences(vk.device, 1, &j->fence);
-        failed |= j->result != VK_SUCCESS;
-        spent.gpu_us += j->gpu_us;
+        failed |= mfadreno_line_result(cleaned, &spent.gpu_us) != VK_SUCCESS;
         clean(j);
         if (!j->draws) continue;
         struct old_draws *old = malloc(sizeof(*old));
@@ -845,7 +772,7 @@ static void unlock_and_release(void) {
 bool mfadreno_finish(void) {
     mfadreno_lock();
     mfadreno_idle();
-    clean_to(line.queued);
+    clean_to(mfadreno_line_queued());
     const bool good = !failed;
     failed = false;
     unlock_and_release();
@@ -854,12 +781,9 @@ bool mfadreno_finish(void) {
 
 /* The next free job, for both kinds of work, with the lock held. */
 static struct recorder *begin(struct mfrp_pass *pass, char *why, size_t why_size) {
-    const uint64_t n = line.queued;
-    if (n >= MFADRENO_JOBS) wait_for(n - MFADRENO_JOBS + 1u);
-    pthread_mutex_lock(&line.lock);
-    const uint64_t ended = line.ended;
-    pthread_mutex_unlock(&line.lock);
-    clean_to(ended);
+    const uint64_t n = mfadreno_line_queued();
+    if (n >= MFADRENO_JOBS) mfadreno_line_wait(n - MFADRENO_JOBS + 1u);
+    clean_to(mfadreno_line_ended());
     struct job *j = &jobs[n % MFADRENO_JOBS];
     struct recorder *r = &j->rec;
     r->pass = pass;
@@ -883,7 +807,7 @@ static struct recorder *begin(struct mfrp_pass *pass, char *why, size_t why_size
 }
 static void clean(struct job *j) {
     struct recorder *r = &j->rec;
-    if (j->fence) (void)vk.ResetCommandPool(vk.device, j->command_pool, 0);
+    if (j->command_buffer) (void)vk.ResetCommandPool(vk.device, j->command_pool, 0);
     for (unsigned i = 0; i < r->nviews; ++i) {
         if (!r->views[i].image) continue;
         vk.DestroyImageView(vk.device, r->views[i].view, NULL);
@@ -907,8 +831,8 @@ int mfadreno_kernel_run(const struct mfadreno_program *p, const struct mfcs_bind
     _Static_assert(offsetof(struct mfcs_bindings, buffers) == offsetof(struct mfrp_stage_bindings, buffers) &&
                        offsetof(struct mfcs_bindings, textures) == offsetof(struct mfrp_stage_bindings, textures) &&
                        offsetof(struct mfcs_bindings, samplers) == offsetof(struct mfrp_stage_bindings, samplers), "bindings");
-    if (!mfadreno_dev_ready() || lost || groups[0] > 65535 || groups[1] > 65535 || groups[2] > 65535) {
-        snprintf(why, why_size, lost ? "GPU: stopped after a failure" : "GPU: not available, or too many threadgroups");
+    if (!mfadreno_dev_ready() || mfadreno_line_lost() || groups[0] > 65535 || groups[1] > 65535 || groups[2] > 65535) {
+        snprintf(why, why_size, mfadreno_line_lost() ? "GPU: stopped after a failure" : "GPU: not available, or too many threadgroups");
         return 0;
     }
     int result = 0;
@@ -930,8 +854,9 @@ int mfadreno_kernel_run(const struct mfadreno_program *p, const struct mfcs_bind
         for (unsigned i = 0; i < r->nstored; ++i)
             vk.CmdCopyImageToBuffer(r->cb, r->stored[i].image, VK_IMAGE_LAYOUT_GENERAL, r->stored[i].buffer, 1, &r->stored[i].copy);
         if (end_commands(r)) {
-            queue_job(job_of(r), false);
-            const VkResult v = job_of(r)->result;
+            mfadreno_line_add(r->cb, false);
+            uint64_t us = 0;
+            const VkResult v = mfadreno_line_result(mfadreno_line_queued() - 1u, &us);
             result = v == VK_SUCCESS ? 1 : -1;
             if (result < 0) snprintf(why, why_size, "GPU: %d", v);
         }
@@ -953,8 +878,8 @@ static void kept_lost(const struct mfrp_pass_desc *d) {
 }
 
 int mfadreno_pass_run(struct mfrp_pass *pass, char *why, size_t why_size) {
-    if (!mfadreno_dev_ready() || lost) {
-        snprintf(why, why_size, lost ? "GPU: stopped after a failure" : "GPU: not available");
+    if (!mfadreno_dev_ready() || mfadreno_line_lost()) {
+        snprintf(why, why_size, mfadreno_line_lost() ? "GPU: stopped after a failure" : "GPU: not available");
         return 0;
     }
     if (pass->d.layers > 1) {
@@ -979,10 +904,12 @@ int mfadreno_pass_run(struct mfrp_pass *pass, char *why, size_t why_size) {
             pass->rec_count = pass->rec_cap = 0;
             r->pass = NULL;
         }
-        queue_job(j, pass->later);
-        result = pass->later || j->result == VK_SUCCESS ? 1 : -1;
+        mfadreno_line_add(r->cb, pass->later);
+        uint64_t us = 0;
+        const VkResult v = pass->later ? VK_SUCCESS : mfadreno_line_result(mfadreno_line_queued() - 1u, &us);
+        result = v == VK_SUCCESS ? 1 : -1;
         if (result < 0)
-            snprintf(why, why_size, "GPU: pass %ux%u with %u draws failed (%d), first %s", pass->d.width, pass->d.height, pass->rec_count, j->result,
+            snprintf(why, why_size, "GPU: pass %ux%u with %u draws failed (%d), first %s", pass->d.width, pass->d.height, pass->rec_count, v,
                      pass->rec_count ? pass->rec[0].st.pipeline->name : "-");
         if (++spent.passes == 512) {
             mfcpu_log("GPU: 512 passes, %u draws; on average %llu us to record (%llu us of it cache, %llu KiB), %llu us on the GPU",

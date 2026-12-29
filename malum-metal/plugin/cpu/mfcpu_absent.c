@@ -118,6 +118,8 @@ void mfrp_debug_counts(uint64_t *translations, uint64_t *compiles, uint32_t *que
     if (threads) *threads = 0;
 }
 void mfrp_desktop_barrier(void) {}
+uint64_t mfrp_leave(struct mfrp_ticket *ticket, uint32_t handle) { (void)ticket, (void)handle; return 0; }
+bool mfrp_left(uint64_t number) { (void)number; return true; }
 int mfrp_draw(struct mfrp_pass *pass, const struct mfrp_draw_state *st, const struct mfrp_draw *dr, char *err,
               size_t err_size) {
     (void)pass, (void)st, (void)dr;

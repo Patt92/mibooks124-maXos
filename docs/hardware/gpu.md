@@ -41,11 +41,16 @@
   ([mfcpu_join.c](../../malum-metal/plugin/cpu/mfcpu_join.c)). Maps draws its frames like that.
 - **WindowServer draws straight into memory:** it adds a few small things to the whole desktop some ten times a frame. Through tile memory each such pass
   loaded and stored all of it. [CpuDevice.m](../../malum-metal/plugin/cpu/CpuDevice.m) tells Turnip so; applications keep its automatic choice.
+- **WindowServer does not wait for its picture:** its command buffer returns while the GPU still draws the last passes, and a kernel thread shows the picture when
+  they are done ([mfcpu_join.c](../../malum-metal/plugin/cpu/mfcpu_join.c), [present_sc8180x.cpp](../../malum-kext/mibooks/present_sc8180x.cpp)). One picture is on
+  its way at a time. WindowServer mostly changes between two surfaces; when it draws into the one on its way, it waits until that is shown.
+  `malum_late=0` (boot argument) or the letter L in `/private/tmp/malum_gpu_knobs` has it wait as before.
 - **Shutdown:** the GMU has to be told to slumber before its power goes; otherwise its next start times out.
 
 ## Settings
 
 - `malum_gpu=1` (boot argument) turns the driver on. The board's definition sets it; `malum_gpu=0` leaves drawing to the CPU.
+- `malum_late=0` (boot argument): WindowServer waits for every picture.
 - The image build puts `a680_gmu.bin` and `a680_sqe.fw` ([third_party](../../third_party/README.md)) into `/usr/local/malum/gpu-firmware`.
 - The file `/private/var/db/malum_gpu_off` makes programs started afterwards draw on the CPU.
 
@@ -53,6 +58,12 @@
 
 The memory stays at the throughput the firmware chose. Asking the power manager for the highest (MC0, SH0 and ACV, all accepted) changed neither copies by the
 CPU (13 GB/s with one thread, 16 with four) nor by the GPU, and once coincided with missing USB Ethernet.
+
+**Compare within one start.** The desktop's cost differs from start to start by up to a factor of two with the same code, so a change is switched on and off
+in turns (letters in `/private/tmp/malum_gpu_knobs`).
+
+**No help for WindowServer:** recording its passes on a thread of their own, and handing all passes that have gathered to the GPU in one submission. Together
+they gave 83 instead of 81 % of the frames in time on top of the picture left behind, and 51 instead of 60 % without it.
 
 ## Measurements
 
@@ -72,6 +83,16 @@ its passes and copied its vertex buffers for each, and 60 since it does neither 
 
 33 small boxes on 2560 × 1600 pixels of 64 bits that are loaded and kept: 1.28 ms through tile memory, 0.30 ms straight into memory. WindowServer's passes over
 the whole desktop took 0.85 ms instead of 1.3 while a full window was moved and resized, and all of its GPU time went down by a quarter.
+
+A full window at 2560 × 1600, frames on the panel within 20 ms of the one before, three rounds of 30 to 60 s each way within one start:
+
+| | WindowServer waits (`malum_late=0`) | It leaves the picture behind |
+|---|---|---|
+| Moved | 64 to 66 % (two rounds) | 81 to 82 % |
+| Resized | 17 to 19 % (two rounds) | 21 to 22 % |
+| Small windows, scrolling, the Dock | 99 % | 99 % |
+
+While it is resized, the program's own layout takes most of the time.
 
 ## Finding wrong pixels
 

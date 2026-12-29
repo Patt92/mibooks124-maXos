@@ -448,6 +448,10 @@ struct mfrp_ticket {
 };
 void mfrp_enqueue(struct mfrp_pass *pass, struct mfrp_ticket *ticket);
 int mfrp_finish(struct mfrp_ticket *ticket);
+/* WindowServer's finished picture: its command buffer does not wait for the GPU if the display shows the picture only after mfrp_left, which waits. 0:
+ * mfrp_finish has to be called as usual. handle: the picture's memory. */
+uint64_t mfrp_leave(struct mfrp_ticket *ticket, uint32_t handle);
+bool mfrp_left(uint64_t number);
 void mfrp_wait_resource(uint32_t handle);
 /* Cross from tracked desktop passes to an engine without resource bindings. */
 void mfrp_desktop_barrier(void);

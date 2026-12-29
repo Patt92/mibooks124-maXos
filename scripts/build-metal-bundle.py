@@ -343,7 +343,7 @@ def archive_members(data):
 # passes and options, Mesa, LLVM). Changing them keeps the users' pipeline caches. tests/test_metal_bundle.py checks with the real archives that the
 # members kept never call into these, apart from RUNTIME_ONLY_CALLS.
 RUNTIME_ONLY = {
-    'libmfadreno.a': {'mfadreno_pass.o', 'mfadreno_mem.o'},
+    'libmfadreno.a': {'mfadreno_pass.o', 'mfadreno_line.o', 'mfadreno_mem.o', 'mfadreno_picture.o'},
     'libmfcpu.a': {'mfcpu_pass.o', 'mfcpu_join.o', 'mfcpu_draw.o', 'mfcpu_raster.o', 'mfcpu_vertex.o', 'mfcpu_exec.o', 'mfcpu_texop.o',
                    'mfcpu_mem.o', 'mfcpu_cache.o', 'mfcpu_api.o', 'mfcpu_prog.o', 'mfcpu_pipeline.o', 'mfcpu_capture.o', 'mfcpu_gpu_kernel.o'},
 }

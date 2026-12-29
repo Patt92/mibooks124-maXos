@@ -6,6 +6,9 @@
  *   1 import  (address, bytes, writable)  -> handle, GPU address, bytes: whole 4 KiB pages of the caller's memory
  *   2 release (handle)
  *   4 create  (bytes, writable)           -> handle, GPU address, address for the caller, bytes: new memory the CPU writes past its caches
+ *   5 begun   ()                          -> number: WindowServer has finished the commands of a picture
+ *   6 ended   (number)                    the GPU has run them, and those of the pictures before
+ *   7         ()                          waits until the display has shown the last of these pictures
  *   3 run     (struct: Commands[1..256])  -> done, microseconds, status, hardware fault, protection, translation fault, its address
  * Every client object has its own translation tables, so its commands reach only memory it imported itself; that is why any process may open it. The
  * microcode refuses to change the tables from a program's commands. Memory is wired while imported. The GPU looks into
@@ -16,6 +19,7 @@
 #include "file_loader.hpp"
 #include "malum_platform.hpp"
 #include "qcom/adreno_core.hpp"
+#include "present_sc8180x.hpp"
 #include "service_class.hpp"
 
 namespace {
@@ -109,6 +113,35 @@ struct Driver {
     const char *refusal;
 };
 Driver *s_driver = nullptr;
+
+/* Pictures WindowServer hands to the display before the GPU has drawn them. */
+struct {
+    IOLock *lock; /* nullptr: malum_late=0 */
+    const void *owner;
+    uint32_t begun, ended;
+} s_pictures{};
+IOReturn picture(const void *client, bool begins, uint64_t &number) noexcept {
+    if (!s_pictures.lock || kpi_kauth_getuid() != 88) return kIOReturnUnsupported; /* _windowserver */
+    platform::ScopedIoLock held(s_pictures.lock);
+    if (begins) {
+        s_pictures.owner = client;
+        number = ++s_pictures.begun;
+    } else {
+        const uint32_t n = static_cast<uint32_t>(number);
+        if (s_pictures.owner != client || number > UINT32_MAX || static_cast<int32_t>(s_pictures.begun - n) < 0) return kIOReturnBadArgument;
+        if (static_cast<int32_t>(n - s_pictures.ended) > 0) s_pictures.ended = n;
+        kpi_IOLockWakeup(s_pictures.lock, &s_pictures.ended, false);
+    }
+    return kIOReturnSuccess;
+}
+void forget_pictures(const void *client) noexcept {
+    if (!s_pictures.lock) return;
+    platform::ScopedIoLock held(s_pictures.lock);
+    if (s_pictures.owner != client) return;
+    s_pictures.owner = nullptr;
+    s_pictures.ended = s_pictures.begun;
+    kpi_IOLockWakeup(s_pictures.lock, &s_pictures.ended, false);
+}
 
 /* The functions down to run_commands() want the driver's lock held. */
 Program *find(const void *owner) noexcept {
@@ -248,6 +281,7 @@ adreno::Outcome run_commands(Program &p, const adreno::Commands *list, uint32_t 
 
 /* A client is gone or closed: all it had. */
 void release_all(const void *owner) noexcept {
+    forget_pictures(owner);
     platform::ScopedIoLock guard(s_driver->lock);
     if (!find(owner)) return;
     for (Import &m : s_driver->import)
@@ -278,7 +312,7 @@ IOReturn close_client(void *self) noexcept {
 IOReturn external(void *self, uint32_t selector, IOExternalMethodArguments *args, IOExternalMethodDispatch *, OSObject *, void *) noexcept {
     static constexpr struct {
         uint32_t in, out;
-    } kShapes[] = {{0u, 6u}, {3u, 3u}, {1u, 0u}, {0u, 7u}, {2u, 4u}};
+    } kShapes[] = {{0u, 6u}, {3u, 3u}, {1u, 0u}, {0u, 7u}, {2u, 4u}, {0u, 1u}, {1u, 0u}, {0u, 0u}};
     if (!args) return kIOReturnBadArgument;
     if (selector >= sizeof(kShapes) / sizeof(kShapes[0])) return kIOReturnUnsupported;
     IOExternalMethodArguments &a = *args;
@@ -291,6 +325,17 @@ IOReturn external(void *self, uint32_t selector, IOExternalMethodArguments *args
     const uint64_t *in = a.scalarInput;
     uint64_t *out = a.scalarOutput;
     a.scalarOutputCount = shape.out;
+    if (selector == 7u) {
+        if (!s_pictures.lock || kpi_kauth_getuid() != 88) return kIOReturnUnsupported;
+        display::present::wait_late();
+        return kIOReturnSuccess;
+    }
+    if (selector >= 5u) { /* not behind a run, which has the lock below */
+        uint64_t number = selector == 6u ? in[0] : 0u;
+        const IOReturn rc = picture(self, selector == 5u, number);
+        if (selector == 5u) out[0] = number;
+        return rc;
+    }
     Driver &d = *s_driver;
     const uint64_t asked = now_usec();
     platform::ScopedIoLock guard(d.lock);
@@ -407,6 +452,22 @@ bool start() noexcept {
 constexpr char kDisplay = 0;
 
 bool ready() noexcept { return s_driver && __atomic_load_n(&s_driver->ready, __ATOMIC_ACQUIRE); }
+bool late_pictures() noexcept {
+    int wanted = 1;
+    (void)kpi_PE_parse_boot_argn("malum_late", &wanted, sizeof(wanted));
+    if (wanted == 1 && !s_pictures.lock) s_pictures.lock = kpi_IOLockAlloc();
+    return s_pictures.lock != nullptr;
+}
+uint32_t pictures_begun() noexcept { return __atomic_load_n(&s_pictures.begun, __ATOMIC_ACQUIRE); }
+bool wait_picture(uint32_t number, uint32_t ms) noexcept {
+    uint64_t ticks = 0u;
+    kpi_nanoseconds_to_absolutetime(uint64_t{ms} * 1000000u, &ticks);
+    const uint64_t until = kpi_mach_absolute_time() + ticks;
+    platform::ScopedIoLock held(s_pictures.lock);
+    while (static_cast<int32_t>(s_pictures.ended - number) < 0)
+        if (kpi_IOLockSleepDeadline(s_pictures.lock, &s_pictures.ended, until, 0u) == kThreadTimedOut) return false;
+    return true;
+}
 uint64_t import(const void *address, uint64_t bytes, bool writable) noexcept {
     if (!ready() || !address) return 0u;
     platform::ScopedIoLock guard(s_driver->lock);

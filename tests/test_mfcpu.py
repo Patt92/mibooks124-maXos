@@ -286,6 +286,19 @@ class TestCompareKnob(unittest.TestCase):
         self.assertIn('ALL PASS', r.stdout)
 
 
+@unittest.skipUnless(shutil.which('cc'), 'no host C compiler')
+class TestLeftPicture(unittest.TestCase):
+    def test_what_waits_for_a_picture_left_behind(self):
+        cpu = ROOT/'malum-metal/plugin/cpu'
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'join_test'
+            subprocess.run(['cc', '-std=gnu17', '-Wall', '-Wextra', '-Werror', '-Wno-sign-compare', '-O1', '-g', '-fsanitize=address,undefined', '-I', cpu,
+                            '-I', ROOT/'malum-metal/air', '-I', ROOT/'malum-metal/v3d', '-I', ROOT/'malum-metal/plugin', '-o', exe,
+                            ROOT/'tests/mfcpu/join_test.c', cpu/'mfcpu_join.c', '-lpthread'], check=True, capture_output=True, text=True)
+            r = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
 class TestProcessPolicy(unittest.TestCase):
     def test_iconservicesagent_leaves_cores_to_others(self):
         """Without a Metal device iconservicesagent's CoreImage had no renderer and drew the SF Symbol icons

@@ -41,12 +41,23 @@ struct mfadreno_program *mfadreno_program_cached(const struct mfrp_pipeline_desc
                                                  const struct mf_air_constants *fs_fc);
 void mfadreno_program_free(struct mfadreno_program *p);
 /* Diagnostics: whether the letter is in /private/tmp/malum_gpu_knobs, looked at once a second. C: every pass is drawn again on the CPU and compared,
- * the CPU's picture stays. X: the AIR of every pipeline is written to /private/tmp/mfair. */
+ * the CPU's picture stays. X: the AIR of every pipeline is written to /private/tmp/mfair. L: WindowServer
+ * waits for its picture, to compare within one start: the desktop's cost differs from start to start. */
 bool mfadreno_knob(char c);
 /* 1: drawn. 0: refused, nothing was changed. -1: failed on the GPU, the targets are undefined. */
 int mfadreno_pass_run(struct mfrp_pass *pass, char *why, size_t why_size);
 /* Passes with pass->later only are on their way then, and their draws have been taken over. Waits for all of them; false if one failed since the last call. */
 bool mfadreno_finish(void);
+/* Waits until the GPU has ended n passes in all, without taking their results; false once it is lost. */
+bool mfadreno_wait_to(uint64_t n);
+/* WindowServer's finished picture: the display driver may get it before the GPU has drawn it, and shows it after mfadreno_picture_ended,
+ * which includes the pictures before. The number; 0: the kernel does not do that (boot argument malum_late). */
+uint32_t mfadreno_picture_begun(void);
+void mfadreno_picture_ended(uint32_t number);
+/* All its passes are queued: mfadreno_picture_ended follows when the GPU has run them, whatever the program's threads are at.
+ * For mfadreno_wait_to. */
+uint64_t mfadreno_picture_queued(uint32_t number);
+void mfadreno_picture_shown(void); /* waits until the display has read the last one */
 /* The same for compute functions. The program is freed with mfadreno_program_free. grid: threads in all, for one compiled with clip. */
 struct mfadreno_program *mfadreno_kernel_build(const struct mfadreno_kernel_desc *d, char *err, size_t err_size);
 struct mfadreno_program *mfadreno_kernel_cached(const struct mfadreno_kernel_desc *d);

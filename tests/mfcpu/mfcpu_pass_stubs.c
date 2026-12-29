@@ -14,6 +14,11 @@
 void mfcpu_log(const char *fmt, ...) { (void)fmt; }
 uint64_t mfcpu_now_us(void) { return 0; }
 bool mfadreno_finish(void) { return true; } /* the test's GPU is done at once */
+bool mfadreno_wait_to(uint64_t n) { return n == 0; }
+uint32_t mfadreno_picture_begun(void) { return 1; }
+void mfadreno_picture_ended(uint32_t number) { (void)number; }
+uint64_t mfadreno_picture_queued(uint32_t number) { return number; }
+void mfadreno_picture_shown(void) {}
 unsigned mfcpu_workers(void) { return 1; }
 void mfcpu_parallel(unsigned jobs, void *ctx, void (*job)(unsigned, void *)) {
     for (unsigned i = 0; i < jobs; i++) job(i, ctx);

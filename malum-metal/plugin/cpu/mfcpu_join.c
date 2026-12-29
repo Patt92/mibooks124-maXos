@@ -6,7 +6,9 @@
  *  - its command buffer is finished, a kernel runs, or memory it uses is touched by the CPU or given back.
  *
  * Every other pass that may wait goes to the GPU at once, and the program goes on meanwhile: WindowServer makes some 70 passes a frame, and waiting for
- * each took more than half of its time. The same events wait for those. */
+ * each took more than half of its time. The same events wait for those.
+ *
+ * It does not wait for the last passes of a finished desktop picture either (mfcpu_join_leave): the display does. */
 #include "mfcpu.h"
 #include "mfcpu_render.h"
 
@@ -31,6 +33,12 @@ struct filter {
 };
 static struct filter used, running; /* by the held pass; by passes the GPU may still be at */
 static bool any_running, late_failure;
+static struct { /* passes of a finished desktop picture its command buffer has left behind (mfrp_leave) */
+    struct filter used;
+    uint64_t number, last; /* of the picture; how many passes the GPU has ended when it is done */
+    uint32_t handle; /* its memory */
+    bool any;
+} left;
 static struct {
     uint64_t alone, joined;
 } stat;
@@ -55,6 +63,12 @@ static void use_pass(struct filter *f, const struct mfrp_pass *p) {
         }
         add(f, d->dr.index.handle);
     }
+}
+
+static bool draws_into(const struct mfrp_pass *p, uint32_t handle) {
+    for (unsigned i = 0; i < MFRP_MAX_RTS; ++i)
+        if (p->d.color[i].handle == handle || p->d.color[i].resolve_handle == handle) return true;
+    return false;
 }
 
 /* What b finds in the attachment is what a left there. */
@@ -107,8 +121,15 @@ static bool append(struct mfrp_pass *b) {
     return true;
 }
 
+/* The lock is held. */
+static void wait_left(void) {
+    if (left.any && !mfcpu_gpu_wait_to(left.last)) late_failure = true;
+    left.any = false;
+}
+
 /* Waits for the GPU; the lock is held. */
 static void wait_running(void) {
+    wait_left();
     if (any_running && !mfcpu_gpu_wait()) {
         late_failure = true;
         mfcpu_log("GPU: a pass failed after its program had gone on");
@@ -169,6 +190,12 @@ int mfcpu_join_end(struct mfrp_pass *pass, uint64_t *gpu_us, char *err, size_t e
     char late[256] = "";
     int ok = 1;
     pthread_mutex_lock(&lock);
+    if (left.handle && draws_into(pass, left.handle)) { /* it mostly takes another one, but not always; the display must not read half of the next picture */
+        left.handle = 0;
+        pthread_mutex_unlock(&lock); /* who tells the display that the GPU is done needs it */
+        mfcpu_picture_shown();
+        pthread_mutex_lock(&lock);
+    }
     const bool join = held && joins(pass);
     if (join) use_pass(&used, pass);
     if (join && append(pass)) {
@@ -206,6 +233,7 @@ void mfcpu_join_flush_handle(uint32_t handle) {
     pthread_mutex_lock(&lock);
     if (held && has(&used, handle)) (void)run(err, sizeof(err));
     if (any_running && has(&running, handle)) wait_running();
+    else if (left.any && has(&left.used, handle)) wait_left();
     pthread_mutex_unlock(&lock);
 }
 bool mfcpu_join_finish(struct mfrp_ticket *ticket) {
@@ -218,6 +246,35 @@ bool mfcpu_join_finish(struct mfrp_ticket *ticket) {
     if (late_failure) ticket->failed = 1; /* whose pass it was is not known; nothing runs on the GPU after it */
     late_failure = false;
     const bool ok = !ticket->failed;
+    pthread_mutex_unlock(&lock);
+    return ok;
+}
+/* WindowServer goes on while the GPU draws the picture it has just finished; the picture before that has to be done. The number for mfcpu_join_left. */
+uint64_t mfcpu_join_leave(struct mfrp_ticket *ticket, uint32_t handle, uint32_t picture) {
+    char err[256] = "";
+    pthread_mutex_lock(&lock);
+    (void)run(err, sizeof(err));
+    wait_left();
+    left.last = mfcpu_picture_queued(picture);
+    left.any = any_running;
+    left.handle = handle;
+    left.used = running;
+    const uint64_t number = ++left.number;
+    any_running = false;
+    memset(&running, 0, sizeof(running));
+    ticket->outstanding = 0;
+    pthread_mutex_unlock(&lock);
+    return number;
+}
+bool mfcpu_join_left(uint64_t number) {
+    pthread_mutex_lock(&lock);
+    const uint64_t last = left.last;
+    const bool still = left.any && left.number == number;
+    pthread_mutex_unlock(&lock);
+    if (!still) return true; /* somebody has waited already */
+    const bool ok = mfcpu_gpu_wait_to(last);
+    pthread_mutex_lock(&lock);
+    if (left.number == number) left.any = false;
     pthread_mutex_unlock(&lock);
     return ok;
 }
