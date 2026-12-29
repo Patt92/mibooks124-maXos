@@ -181,6 +181,7 @@ int mfcpu_join_end(struct mfrp_pass *pass, uint64_t *gpu_us, char *err, size_t e
             use_pass(&used, pass);
         } else if (pass->ticket && !mfcpu_pass_compared()) {
             pass->later = any_running = true;
+            pass->ticket->outstanding = 1;
             use_pass(&running, pass);
             ok = mfcpu_pass_now(pass, NULL, err, err_size);
         } else {
@@ -212,7 +213,8 @@ bool mfcpu_join_finish(struct mfrp_ticket *ticket) {
     char err[256] = "";
     pthread_mutex_lock(&lock);
     if (held && held->ticket == ticket) (void)run(err, sizeof(err));
-    wait_running();
+    if (ticket->outstanding) wait_running(); /* another command buffer's passes may go on */
+    ticket->outstanding = 0;
     if (late_failure) ticket->failed = 1; /* whose pass it was is not known; nothing runs on the GPU after it */
     late_failure = false;
     const bool ok = !ticket->failed;

@@ -31,6 +31,7 @@ CPU_ORDER = (4, 5, 6, 7, 0, 1, 2, 3)
 XNU_CORES = 8
 CPU_MAX_HZ = 2_995_200_000
 WATCHDOG_PA = 0x17C1_0000  # live.dts watchdog@17c10000; started and fed in EL2 (fb_mirror.h)
+DPU_PA = 0x0AE0_1000  # live.dts display-controller@ae01000; after a panic EL2 has it show the first picture (fb_mirror.h)
 NVME_BAR_PA = 0x7030_0000  # the internal SSD (malum-kext/mibooks/pcie_sc8180x.hpp); EL2 shuts it down before a reset
 TIMEBASE_HZ = 19_200_000
 

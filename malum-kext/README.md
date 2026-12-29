@@ -31,6 +31,7 @@ Kernel drivers, freestanding C++20 (`-ffreestanding -nostdlib -Wall -Wextra -Wer
 | `malum_battery` | `1` | 0 leaves macOS without the battery (Mi Book S). |
 | `malum_bootdev` | `1` | 0 turns off startup disk selection. |
 | `malum_buttons` | `1` | 0 leaves the volume buttons on the edge alone (Mi Book S). |
+| `malum_flip` | `1` | 0 draws straight into the picture the panel shows, as before; 1 draws every desktop frame into a second one and changes to it between two frames (Mi Book S). |
 | `malum_clk` | `1` | 0 keeps the clocks the firmware set (Mi Book S). |
 | `malum_cores` | `1` | 0 lets XNU treat fast and slow cores as equal (Mi Book S). |
 | `malum_eth` | `1` | 0 leaves the USB network adapter unused. |

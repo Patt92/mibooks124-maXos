@@ -14189,6 +14189,10 @@ static BOOL rv_tex_desc_ok(id desc, BOOL iosurface, const char *what) {
            w >= 64 && h >= 64 && bytes <= RV_WS_TEX_MOST(40u)) ||
           (pf == 63u /* RG16Uint render targets */ && w >= 8 && h >= 8 && bytes <= RV_WS_TEX_MOST(16u)) ||
           ((pf == 1u || pf == 10u || pf == 11u) && w >= 8 && h >= 8 && bytes <= RV_WS_TEX_MOST(4u))));
+#ifdef MALUM_HOST_BUFFER_ADOPT
+    /* The CPU back end's memory is cached host memory: a small texture outside it would be mirrored for every draw (rv_cs_tex_mirror), after a wait. */
+    wantHwBo |= gIsWindowServer;
+#endif
     if (wantHwBo && gDev.conn) {
         uint64_t in1 = bytes, out3[3] = {0, 0, 0};
         uint32_t oc = 3;

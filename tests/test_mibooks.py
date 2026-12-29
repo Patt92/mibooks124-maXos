@@ -104,7 +104,7 @@ class TestLayout(unittest.TestCase):
         text = (ROOT / "malum-xlate/boards/mibooks.h").read_text()
         header = {name: int(value, 16) for name, value in re.findall(r"#define BOARD_(\w+) (0x[0-9a-f]+)", text)}
         self.assertEqual(header, {name: getattr(board_mibooks, name) for name in header})
-        self.assertEqual(len(header), 23)
+        self.assertEqual(len(header), 24)
 
     def test_areas_are_disjoint_and_in_free_ram(self) -> None:
         b = board_mibooks

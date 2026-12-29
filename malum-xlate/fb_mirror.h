@@ -222,6 +222,19 @@ static int board_mirror_show(int show) {
     return g_mirror_hidden != 0;
 }
 
+/* XNU's display driver may have the panel show another picture (malum-kext/mibooks/scanout_sc8180x.hpp): back to the one EL2 draws on. */
+static void board_first_picture(void) {
+#ifdef BOARD_DPU_PA
+    volatile uint32_t *const address = (volatile uint32_t *)(uintptr_t)(BOARD_DPU_PA + 0x4014);
+    const uint32_t fb = (uint32_t)board_info()->fb;
+    if (*address == fb) return;
+    *address = fb;
+    __asm__ volatile("dsb sy");
+    *(volatile uint32_t *)(uintptr_t)(BOARD_DPU_PA + 0x1018) = 1;
+    __asm__ volatile("dsb sy");
+#endif
+}
+
 /* EL2 messages own the panel from here on. */
 static void board_take_panel(void) {
     const uint64_t start = board_ticks();
@@ -231,6 +244,7 @@ static void board_take_panel(void) {
     }
     g_mirror_active = 0;
     g_con_ready = 0;
+    board_first_picture();
 }
 
 /* Show the first driver failures and the start of XNU's panic log for three minutes, and log the latter. Returns 0 at once when there is none. The log is in

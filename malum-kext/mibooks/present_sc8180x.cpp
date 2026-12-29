@@ -11,6 +11,7 @@
 #include "display/pointer_visibility.hpp"
 #include "pointer_sc8180x.hpp"
 #include "present_sc8180x.hpp"
+#include "scanout_sc8180x.hpp"
 #include "display/metal_device.hpp"
 #include "display/present_service.hpp"
 #include "display/surface.hpp"
@@ -24,11 +25,11 @@ constexpr uint32_t kWriteCombine = 0x400u; /* kIOMapWriteCombineCache */
 Composer *composer = nullptr;
 uint32_t *frame = nullptr; /* what the panel shows, once there is a frame */
 uint64_t *seen = nullptr;  /* WindowServer's last one */
-uint8_t *panel = nullptr;
+uint8_t *panel = nullptr; /* the picture that is shown, or will be from the next frame on */
 uint32_t panel_stride = 0u;
 IOSurfaceRoot *root = nullptr;
-uint64_t panel_phys = 0u;
 FramePace clock_pace{};
+namespace adreno = qcom::adreno;
 /* Time from one desktop frame to the next: below 20, 28, 38, 55 ms, longer. A pause of half a second is none. */
 constexpr uint32_t kSteps = 4u, kStepUs[kSteps] = {20000u, 28000u, 38000u, 55000u};
 struct {
@@ -49,10 +50,32 @@ void note_pace(uint64_t now) noexcept {
          pace.count[3], pace.count[4], pace.longest);
     pace = {now, 0u, 0u, {}};
 }
+/* Two pictures: a desktop frame is drawn into the one that is not shown. Without the second, or without the GPU, all is drawn into the first. */
+struct Screen {
+    uint8_t *pixels;
+    uint64_t phys, at; /* at: for the GPU */
+    adreno::Area place, spot; /* where the desktop and the pointer are on it */
+    bool drawn;
+} screens[2]{};
+uint32_t shown_screen = 0u;
+bool two_screens = false;
+MmioRegion dpu{};
+
+/* The address given last is in use, so the other picture is free. A frame every 16.7 ms does not wait here. */
+void wait_for_screen() noexcept {
+    const uint64_t start = now_usec();
+    while (sc8180x_scanout::pending(dpu) && now_usec() - start < 40000u) kpi_IOSleep(1u);
+}
+void show_screen(uint32_t which) noexcept {
+    platform::dsb_sy();
+    sc8180x_scanout::show(dpu, screens[which].phys);
+    platform::dsb_sy();
+    shown_screen = which;
+    panel = screens[which].pixels;
+}
 bool taken = false; /* the panel is WindowServer's, the console is off */
 
 /* ---- by the GPU ---- */
-namespace adreno = qcom::adreno;
 /* A surface of WindowServer's, known to the GPU. It swaps between a few, so they stay mapped. */
 struct Held {
     IOSurface *surface;
@@ -66,7 +89,7 @@ struct {
     Held held[4];
     Held *shown; /* its picture is on the panel */
     Area place;  /* there */
-    uint64_t panel, below_at, code_at, clock;
+    uint64_t below_at, code_at, clock;
     uint8_t *below; /* what lies under the pointer */
     platform::UncachedDmaRegion code;
 } gpu{};
@@ -75,7 +98,8 @@ bool prepare_gpu() noexcept {
     if (gpu.tried || !sc8180x_adreno::ready()) return gpu.usable;
     gpu.tried = true;
     const uint64_t size = (uint64_t{panel_stride} * kPanelHeight + adreno::kPage - 1u) & ~(adreno::kPage - 1u);
-    gpu.panel = sc8180x_adreno::import_physical(panel_phys, size);
+    for (Screen &s : screens)
+        if (s.pixels) s.at = sc8180x_adreno::import_physical(s.phys, size);
     gpu.below = static_cast<uint8_t *>(kpi_IOMallocData(kBelowBytes));
     if (gpu.below) {
         mem_zero(gpu.below, kBelowBytes);
@@ -83,8 +107,9 @@ bool prepare_gpu() noexcept {
         gpu.below_at = sc8180x_adreno::import(gpu.below, kBelowBytes, true);
     }
     if (gpu.code.alloc(kHostPageSize, kHostPageSize)) gpu.code_at = sc8180x_adreno::import_physical(gpu.code.phys, kHostPageSize);
-    gpu.usable = gpu.panel && gpu.below_at && gpu.code_at && uint64_t{panel_stride} * side <= kBelowBytes;
-    klog("[MALUM-GUI] frames by the GPU%s\n", gpu.usable ? "+" : "-");
+    two_screens = two_screens && screens[1].at;
+    gpu.usable = screens[0].at && gpu.below_at && gpu.code_at && uint64_t{panel_stride} * side <= kBelowBytes;
+    klog("[MALUM-GUI] frames by the GPU%s, %s\n", gpu.usable ? "+" : "-", two_screens ? "two pictures" : "one picture");
     return gpu.usable;
 }
 void let_go(Held &h) noexcept {
@@ -127,17 +152,22 @@ IOReturn show_by_gpu(task_t task, const Request &r, scanout::Image pointer) noex
         h->image.width = r.width;
         h->image.height = r.height;
     }
-    const Area whole{0u, 0u, kPanelWidth, kPanelHeight}, old = gpu.place;
+    const bool change = two_screens && r.desktop;
+    if (change) wait_for_screen();
+    const uint32_t which = change ? shown_screen ^ 1u : shown_screen;
+    Screen &screen = screens[which];
+    uint8_t *const target = screen.pixels;
+    const Area whole{0u, 0u, kPanelWidth, kPanelHeight}, old = screen.place;
     if (r.desktop) gpu.place = r.whole() ? whole : turned(r.to);
     const Area place = gpu.place;
     /* The borders, when the picture has moved or the CPU or the console has drawn. */
-    if (r.desktop && (!gpu.shown || old.left != place.left || old.top != place.top || old.right != place.right || old.bottom != place.bottom))
-        for (const Area &a : adreno::without(whole, place).part) blacken(a, panel, panel_stride);
-    const Area before = turned(composer->rect);
+    if (r.desktop && (!gpu.shown || !screen.drawn || old.left != place.left || old.top != place.top || old.right != place.right || old.bottom != place.bottom))
+        for (const Area &a : adreno::without(whole, place).part) blacken(a, target, panel_stride);
+    const Area before = change ? screen.spot : turned(composer->rect);
     if (r.cursor_changed && !composer->take_pointer(r.pointer, pointer)) return kIOReturnBadArgument;
     const Area spot = turned(composer->rect);
     const uint32_t left = spot.left & ~15u;
-    const adreno::Image to_panel{gpu.panel, panel_stride, kPanelWidth, kPanelHeight, false};
+    const adreno::Image to_panel{screen.at, panel_stride, kPanelWidth, kPanelHeight, false};
     /* The memory for the spot, as a part of a second panel. */
     const adreno::Image to_below{gpu.below_at - uint64_t{spot.top} * panel_stride - left * 4u, panel_stride, kPanelWidth, kPanelHeight, false};
     const auto run = [&](const auto &areas) noexcept {
@@ -164,18 +194,22 @@ IOReturn show_by_gpu(task_t task, const Request &r, scanout::Image pointer) noex
     });
     if (good && !spot.empty()) {
         for (uint32_t row = 0; row < rows; ++row) cpu_cache_clean_inv(gpu.below + row * panel_stride, side * 4u + 64u);
-        draw_pointer(composer->bitmap, side, composer->rect, spot, gpu.below + (spot.left - left) * 4u, panel, panel_stride);
+        draw_pointer(composer->bitmap, side, composer->rect, spot, gpu.below + (spot.left - left) * 4u, target, panel_stride);
     }
     /* Where the pointer was. */
     for (const Area &a : adreno::without(before, spot).part)
         for (const Area &border : adreno::without(a, place).part)
-            if (!a.empty()) blacken(border, panel, panel_stride);
+            if (!a.empty()) blacken(border, target, panel_stride);
     if (good && !r.desktop && !before.empty())
         good = run([&](adreno::Blitter &blit) noexcept {
             blit.images(h->image, to_panel, place, true);
             for (const Area &a : adreno::without(before, spot).part) blit.area(a);
         });
     if (!good) return kIOReturnNotReady;
+    screen.place = place;
+    screen.spot = spot;
+    screen.drawn = true;
+    if (change) show_screen(which);
     gpu.shown = h;
     composer->forget_frame();
     return kIOReturnSuccess;
@@ -211,8 +245,20 @@ bool map_panel() noexcept {
         return false;
     }
     panel = reinterpret_cast<uint8_t *>(address);
-    panel_phys = info.fb;
     panel_stride = static_cast<uint32_t>(info.stride);
+    screens[0] = {panel, info.fb, 0u, {}, {}, false};
+    int flip = 1; /* malum_flip=0: one picture */
+    (void)kpi_PE_parse_boot_argn("malum_flip", &flip, sizeof(flip));
+    if (flip == 1 && dpu.map(sc8180x_scanout::kBase, sc8180x_scanout::kBytes) &&
+        sc8180x_scanout::usable(dpu, info.fb, panel_stride, kPanelWidth, kPanelHeight)) {
+        const uint64_t phys = info.fb + sc8180x_scanout::kApart;
+        auto *second = kpi_IOMemoryDescriptor_withPhysicalAddress(phys, size, kIODirectionInOut);
+        auto *there = second ? kpi_IOMemoryDescriptor_map(second, kWriteCombine) : nullptr;
+        if (there && kpi_IOMemoryMap_getLength(there) >= size) {
+            screens[1] = {reinterpret_cast<uint8_t *>(kpi_IOMemoryMap_getVirtualAddress(there)), phys, 0u, {}, {}, false};
+            two_screens = screens[1].pixels != nullptr;
+        }
+    }
     return true;
 }
 
@@ -255,6 +301,11 @@ bool linked() noexcept {
 
 bool restore_console() noexcept {
     if (!composer) return false;
+    if (two_screens && shown_screen != 0u) { /* the console draws on the first */
+        wait_for_screen();
+        show_screen(0u);
+    }
+    for (Screen &s : screens) s.drawn = false;
     composer->forget();
     for (Held &h : gpu.held)
         if (h.surface) let_go(h);
@@ -277,6 +328,7 @@ IOReturn submit(task_t task, const Request &wanted) noexcept {
     const bool by_gpu = rc != kIOReturnNotReady;
     if (!by_gpu) {
         gpu.shown = nullptr; /* the CPU's frame may be newer */
+        for (Screen &s : screens) s.drawn = false;
         if (!r.desktop && !composer->has_frame) return kIOReturnNotReady;
         if (r.desktop && !r.whole()) return kIOReturnUnsupported;
         if (r.desktop)

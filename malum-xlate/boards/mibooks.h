@@ -6,6 +6,7 @@
 #define BOARD_NVME_BAR_PA 0x70300000 /* malum-kext/mibooks/pcie_sc8180x.hpp kMemPa */
 #define BOARD_MIRROR_CPU 7 /* draws the boot console until XNU starts this core */
 #define BOARD_WATCHDOG_PA 0x17c10000
+#define BOARD_DPU_PA 0x0ae01000 /* display processor */
 #define BOARD_CNTFRQ_HZ 19200000ULL
 
 #define BOARD_ZERO_PAGE_PA 0x100000000 /* zeroed stand-ins for the VM's device and config pages */

@@ -17,6 +17,9 @@
 - **To the panel:** the panel scans out 1600 × 2560 upright, from the framebuffer UEFI set up.
   [present_sc8180x.cpp](../../malum-kext/mibooks/present_sc8180x.cpp) has the GPU's 2D engine turn, convert and scale each frame, 1.6 ms for a full one.
   The CPU adds the pointer. Without the GPU the CPU does all of it, but only for frames of the panel's size.
+- **Two pictures:** a frame is drawn into the picture that is not shown, and the display processor changes to it between two frames
+  ([scanout_sc8180x.hpp](../../malum-kext/mibooks/scanout_sc8180x.hpp)); before, edges had steps while a window was resized. Both lie in the 36 MB UEFI reserves
+  for the panel. The pointer alone is drawn into the picture shown. After a panic EL2 goes back to the first one.
 - **Pace:** WindowServer starts its frames on its own 60 Hz clock. The driver slows it down only when it runs ahead of that
   ([frame_pace.hpp](../../malum-kext/display/frame_pace.hpp)). Every 600 frames the kernel log says how far apart they were ([MALUM-GUI]).
 - **Modes:** modes of another shape than the panel get black borders.
@@ -33,6 +36,7 @@
 ## Settings
 
 - `graphics.display` in the profile turns the display service on.
+- `malum_flip=0` draws into the picture shown.
 - `malum_backlight=0` leaves the backlight as the firmware set it.
 - A system that has saved an earlier mode needs Scale 2 in `/Library/Preferences/com.apple.windowserver.displays.plist`.
 

@@ -395,7 +395,12 @@ int main(int argc, char **argv) {
         queue = [dev newCommandQueue];
         lib = [dev newLibraryWithSource:kSource options:nil error:&e];
         if (!lib || !queue) return printf("no library: %s\n", e.description.UTF8String), 1;
-        if (argc > 2) return frame_time(2048, 1384, NO), frame_time(2048, 1384, YES), bad != 0;
+        if (argc > 2) {
+            frame_time(2048, 1384, NO), frame_time(2048, 1384, YES);
+            static const NSUInteger sizes[][2] = {{32, 32}, {128, 128}, {512, 512}, {1280, 800}, {2560, 1600}};
+            for (int i = 0; i < 5; ++i) chain(sizes[i][0], sizes[i][1], 60, 0, YES);
+            return bad != 0;
+        }
         four_samples(256, 200); four_samples(70, 45);
         kept_samples(256, 200, NO); kept_samples(90, 61, NO); kept_samples(256, 200, YES); kept_samples(1024, 700, YES);
         mask(NO, 64, 64, 1); mask(NO, 200, 120, 1); mask(YES, 64, 64, 1); mask(YES, 200, 120, 1); mask(NO, 128, 128, 4);
