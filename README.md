@@ -32,7 +32,7 @@ installed. macOS runs on the tablet from SSD and USB; a disk built from a clean 
 | [Keyboard, touchpad and buttons](docs/hardware/keyboard-touchpad.md) | ✅ | Keys, Fn keys, pointer, click, right click, attaching again, volume buttons | Trackpad gestures |
 | [Touchscreen](docs/hardware/touchscreen.md) | ✅ | Tap, scrolling with a run-out, zoom, drag, right click, adjustable speed | Pen |
 | [Battery and power](docs/hardware/battery.md) | 🚧 | Charge, charging, time left, capacity | Sleep and wake, cycle count |
-| [Video decoding](docs/hardware/video.md) | 🚧 | Playback, decoded on the CPU | Hardware decoder |
+| [Video decoding](docs/hardware/video.md) | ✅ | H.264, HEVC and VP9 on the chip's decoder, several at once | Encoder |
 | [Camera](docs/hardware/camera.md) | ❌ | | Front camera; the rear one stays off on purpose |
 
 ## Layout

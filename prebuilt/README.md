@@ -25,5 +25,6 @@ rm -r prebuilt/metal && cp -a build/metal prebuilt/metal
 
 ## Programs for the tablet
 
-`bin/` has `malum-bluetool` ([source](../malum-bluetooth/malum-bluetool.c)) and `malum-touch-aim` ([source](../malum-touch/aim.m)), built with
+`bin/` has `malum-bluetool` ([source](../malum-bluetooth/malum-bluetool.c)), `malum-touch-aim` ([source](../malum-touch/aim.m)) and
+`malum-videod` ([source](../malum-video/README.md)), built with
 `python3 scripts/build-tablet-tools.py`. `SOURCES.txt` holds the SHA-256 of the sources; a test fails when they have changed since.

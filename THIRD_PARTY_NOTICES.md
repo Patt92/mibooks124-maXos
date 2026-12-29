@@ -81,7 +81,8 @@ the working tree. They exist only in the Git history; these notices stay for tha
 ## Mi Book S boot chain
 
 `./system-image bootchain` and `stick` put files of other makers into the image: slbounce (BSD-3-Clause), qebspil (GPL-2.0), Microsoft's
-`tcblaunch.exe` and Qualcomm firmware, all from the GooglebookOS image by CerteKim. Images also hold Qualcomm's firmware for Wi-Fi, Bluetooth and the GPU.
+`tcblaunch.exe` and Qualcomm firmware, all from the GooglebookOS image by CerteKim. Images also hold Qualcomm's firmware for Wi-Fi, Bluetooth, the GPU and
+the video decoder.
 [third_party](third_party/README.md) has the files with origin and SHA-256.
 
 ## Mi Book S console font

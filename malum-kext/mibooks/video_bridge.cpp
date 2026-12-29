@@ -1,7 +1,7 @@
 /* Connects VideoToolbox with a video decoder of ours. In a virtual Mac, VideoToolbox passes the work to the host through the service
  * AppleVideoToolboxParavirtualizationDriver; that driver of Apple's needs a VirtIO device and does not load here. This one has its name and its five
  * methods, and gives the messages to the program that has /dev/malum-video open (root only). Without that program no client can open the
- * service, and VideoToolbox decodes as it did. Boot-arg: malum_video=1 (experimental, off by default).
+ * service, and VideoToolbox decodes as it did. Boot-arg: malum_video=0 leaves it out.
  *
  * Read from Apple's driver and VideoToolboxParavirtualizationSupport of 26C91: docs/VIDEO-DECODER-PLAN.md. A surface goes to the program only if the
  * client that names it may use it itself. Lock order: Bridge::lock is the only one; no call to a client's code under it. */
@@ -50,6 +50,7 @@ struct Client {
     void *queue; /* IOSharedDataQueue, host to guest */
     uint32_t sessions;
     uint8_t uuid[kMostSessions][kUuidBytes];
+    uint32_t program[kMostSessions]; /* which one had the device open when the session began */
 };
 
 struct Bridge {
@@ -60,6 +61,7 @@ struct Bridge {
     Message *first, **last;
     uint32_t waiting, waiting_bytes;
     bool open;
+    uint32_t program; /* counts the programs that opened the device */
     task_t reader; /* the program's; only compared */
     svc::ServiceClass<kServiceBytes> driver;
     CustomMetaClass client_type;
@@ -166,12 +168,16 @@ IOReturn session(Bridge &b, Client &c, const IOExternalMethodArguments &a, bool 
         if (c.closed) return kIOReturnNotOpen;
         if (owner) return kIOReturnExclusiveAccess;
         if (c.sessions == kMostSessions) return kIOReturnNoResources;
+        c.program[c.sessions] = b.program;
         mem_copy(c.uuid[c.sessions++], uuid, kUuidBytes);
         return kIOReturnSuccess;
     }
     if (owner != &c) return kIOReturnNotFound;
     forget(b, uuid);
-    if (--c.sessions != at) mem_copy(c.uuid[at], c.uuid[c.sessions], kUuidBytes);
+    if (--c.sessions != at) {
+        mem_copy(c.uuid[at], c.uuid[c.sessions], kUuidBytes);
+        c.program[at] = c.program[c.sessions];
+    }
     return kIOReturnSuccess;
 }
 
@@ -200,6 +206,7 @@ IOReturn send(Bridge &b, Client &c, IOExternalMethodArguments &a) noexcept {
         mem_copy(m->data, c.bytes, bytes);
         uint32_t at = 0u;
         if (!well_formed(m->data, bytes) || owner_of(b, m->data + kUuidAt, &at) != &c) status = kIOReturnBadArgument;
+        else if (c.program[at] != b.program) status = kIOReturnNotOpen; /* the program that knew the session is gone; the next would not answer */
     }
     const uint64_t until = in_ms(2000u);
     while (status == kIOReturnSuccess && b.open && (b.waiting >= kMostWaiting || b.waiting_bytes + bytes > kMostWaitingBytes))
@@ -348,6 +355,7 @@ int device_open(int, int, int, void *) {
     if (b.open) return kEbusy;
     drop_waiting(b);
     b.open = true;
+    ++b.program;
     b.reader = kpi_current_task();
     return 0;
 }
@@ -452,7 +460,7 @@ bool prepare(Bridge &b) noexcept {
 
 namespace ravyn::video_bridge {
 bool publish() noexcept {
-    int wanted = 0;
+    int wanted = 1;
     (void)kpi_PE_parse_boot_argn("malum_video", &wanted, sizeof(wanted));
     if (wanted != 1 || s_bridge) return false;
     auto *b = static_cast<Bridge *>(kpi_IOMallocData(sizeof(Bridge)));

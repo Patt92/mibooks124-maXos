@@ -1,20 +1,6 @@
 # Plan: hardware video decoding on the Mi Book S
 
-macOS decodes on the CPU. This is the plan for using the decoder of the chip.
-
-## Why, and why not yet
-
-Apple's software decoders are fast enough on the tablet. Measured with AVAssetReader on synthetic clips, decoding only,
-eight cores:
-
-| Clip | Frames per second | Needed |
-|---|---|---|
-| 1920 × 1080, 30 fps, H.264, 8 Mbit/s | 80 | 30 |
-| 1920 × 1080, 60 fps, H.264, 12 Mbit/s | 90 | 60 |
-| 3840 × 2160, 30 fps, HEVC, 20 Mbit/s | 106 | 30 |
-
-VP9 and AV1 were not measured. The gain is power and heat, and headroom for 1080p60. The work is large, so it follows the
-dual boot.
+macOS uses the decoder of the chip ([state and measurements](hardware/video.md)). This is how it got there, and what is left.
 
 ## What is known
 
@@ -26,7 +12,7 @@ dual boot.
   `0x2342`, then CPU start. The firmware is `qcom/XIAOMI/BOOK124/qcvss8180.mbn` (1159200 bytes).
 - The `venus-sq2@aa00000` node of the live device tree uses streams `0x2300`, `0x2320` and `0x2340`, three power domains
   (`venus`, `vcodec0`, `vcodec1`) and clock steps from 240 to 533 MHz.
-- References: Linux v6.18 `drivers/media/platform/qcom/venus` (host interface, HFI version 6 for this generation) and
+- References: Linux v6.18 `drivers/media/platform/qcom/venus` (the chip speaks HFI 4xx) and
   `drivers/clk/qcom/videocc-sm8150.c`; the build script `scripts/linux/Build-A51VenusAndEl2.sh` of GooglebookOS.
 
 ## How macOS takes a decoder
@@ -59,9 +45,9 @@ So the pieces are:
 
 | Piece | Work |
 |---|---|
-| [video_bridge.cpp](../malum-kext/mibooks/video_bridge.cpp) | the service with the five methods, and `/dev/malum-video`, where one root process reads the messages of all clients and answers them; only with `malum_video=1` |
+| [video_bridge.cpp](../malum-kext/mibooks/video_bridge.cpp) | the service with the five methods, and `/dev/malum-video`, where one root process reads the messages of all clients and answers them |
 | [malum-videod](../malum-video/malum-videod.m) | passes the messages to VideoToolbox' host functions |
-| [decoder.m](../malum-video/decoder.m) | the decoder registered there; for now it has Apple's software decoder do the work |
+| [decoder.m](../malum-video/decoder.m) | the decoder registered there |
 
 A surface a client sends along is looked up as that client and given to the daemon as a send right. Without the daemon the service cannot be
 opened and VideoToolbox decodes as before.
@@ -73,34 +59,30 @@ through it. QuickTime Player has not been tried.
 Two things a decoder has to know there: the session has no pool, so pictures come from `VTDecoderSessionCreatePixelBuffer` one by one; and the format
 descriptions of the samples do not equal the one the session starts with.
 
-## Open questions, cheapest first
+## The chip
 
-1. **Who starts the daemon,** and what happens to programs that were already playing when it ends? They fail so far, as after a lost decoder.
-2. **Which output format?** Venus writes NV12, linear or compressed (UBWC). Linear NV12 in an `IOSurface` is enough at first; the Adreno
-   driver can sample it if the row alignment fits.
-3. **Is the decoder coherent with the CPU's caches?** The GPU is. If Venus is not, its buffers need cache maintenance.
-4. **Who may use it?** A frame is an untrusted input to firmware with DMA access. Streams need their own SMMU context with only the
-   session's buffers mapped, unlike the bypass mappings of the USB controllers.
+- **Start.** Supplies and bus stay as the boot firmware leaves them. Three power domains, the clocks and the PLL suffice, then the program at device address 0
+  behind an SMMU bank of its own ([venus_sc8180x.cpp](../malum-kext/mibooks/venus_sc8180x.cpp)). It needs about 0.3 s.
+- **Two streams.** H.264, HEVC and VP9 pictures the chip refers to are only possible compressed (UBWC). It keeps them itself and writes a second, linear
+  copy for us. One free picture is enough for it to go on.
+- **Order.** With the output order "decode", every picture comes without waiting for the next input, at the same speed.
+- **Two stages above 720p.** In one stage VP9 pictures were damaged now and then as soon as several inputs waited; in two stages 24 of 24 runs were right,
+  and everything is nearly twice as fast.
+- **Hidden frames of VP9** come out, too, with the flag for a dropped frame.
+- **Not coherent.** The CPU's caches are cleaned before the chip gets a picture and again before it is shown.
+- **Clock.** 200 and 533 MHz gave the same speed, so something else limits it. The driver asks for no bus bandwidth, which Linux does.
 
-## Steps
+What programs are told about HEVC and VP9 comes from the entry `VTDecoderCapabilities` of the registration. Safari offers VP9 and HEVC level 5.1 to websites
+since it is there.
 
-Each step ends with something that can be shown. Stop after step 1 if macOS cannot be made to use a decoder.
+## Open
 
-1. ~~**Host without hardware.**~~ Done, see above.
-2. **Power, clocks, firmware.** Supplies through `qcom/rpmh.hpp`, the video clock controller, power domains, the SMMU context for the
-   firmware. Done when the firmware reports its version and capabilities over HFI, and still does after a stop and a start.
-3. **One H.264 stream.** Session, buffer negotiation, queues and the interrupt, driven by a test program as `adreno-test` does for the
-   GPU. Done when every frame of a clip matches the software decoder byte for byte; H.264 decoding is exact.
-4. **User client.** Per client sessions and buffers, limits on count and size, bounded waits, recovery after a firmware error, teardown
-   with work in flight. Done when malformed streams, killed clients and a forced firmware fault leave the system and other sessions working.
-5. **Connect both.** `IOSurface` output, frame reordering, seeking, changes of resolution, fallback to software when a stream is refused.
-   Done when the three clips above play in QuickTime Player and Safari.
-6. **More codecs.** HEVC including 10 bit (P010), then VP9. Each with the comparison of step 3.
-7. **Measure.** CPU load, temperature and battery drain against the software decoder with the same clips and screen brightness. The
-   driver stays off by default (`malum_video=0`) until this shows a gain.
+1. What Safari does when `malum-videod` ends in the middle of a video. AVAssetReader begins anew and gives every picture.
+2. Damaged streams: the software decoder conceals differently, so the pictures around an error differ.
+3. Battery drain with the same clips and brightness.
+4. More speed from bus bandwidth and clock, if it is ever needed.
 
 ## Rules
 
-- The firmware is Qualcomm's and stays outside the repository, like the GPU's and the Wi-Fi firmware.
 - Boot tests use the one-shot entry, so a hang ends in GooglebookOS.
 - Encoding is out of scope.

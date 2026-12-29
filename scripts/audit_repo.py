@@ -33,6 +33,7 @@ PROJECT_MACHO = frozenset({
     "prebuilt/metal/MalumMetal.bundle/Contents/MacOS/MalumMetal",
     "prebuilt/bin/malum-bluetool",
     "prebuilt/bin/malum-touch-aim",
+    "prebuilt/bin/malum-videod",
 })
 
 ACTIVE_ROOT_FILES = (

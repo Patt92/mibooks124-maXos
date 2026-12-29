@@ -1,4 +1,4 @@
-"""What the Mi Book S needs on macOS' Data volume besides the kernel: programs, firmware and launchd jobs for Wi-Fi, Bluetooth, GPU and touch.
+"""What the Mi Book S needs on macOS' Data volume besides the kernel: programs, firmware and launchd jobs for Wi-Fi, Bluetooth, GPU, video and touch.
 
 build_nvme_image.py puts them into every image, so a new image is set up like the tablet the drivers were made on.
 """
@@ -12,12 +12,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HOME = "usr/local/malum"
 # Built from this repository (scripts/build-tablet-tools.py).
-BUILT = ("prebuilt/bin/malum-bluetool", "prebuilt/bin/malum-touch-aim")
+BUILT = ("prebuilt/bin/malum-bluetool", "prebuilt/bin/malum-touch-aim", "prebuilt/bin/malum-videod")
 PROGRAMS = ("malum-wlan/malum-modemd.pl", "malum-wlan/malum-wland.pl", "malum-bluetooth/malum-bluetooth.pl", *BUILT)
 MODULES = ("malum-wlan/MalumStation.pm", "malum-wlan/MalumWpa.pm")
-FIRMWARE = ("wlan", "bluetooth", "gpu")
+FIRMWARE = ("wlan", "bluetooth", "gpu", "video")
 DAEMONS = ("malum-wlan/local.malum.modemd.plist", "malum-wlan/local.malum.wland.plist",
-           "malum-bluetooth/local.malum.bluetool.plist", "malum-bluetooth/local.malum.bluetooth.plist")
+           "malum-bluetooth/local.malum.bluetool.plist", "malum-bluetooth/local.malum.bluetooth.plist", "malum-video/local.malum.videod.plist")
 AGENTS = ("malum-touch/local.malum.touch.plist",)
 DISABLED = ("com.apple.BlueTool",)  # malum-bluetool takes its place
 

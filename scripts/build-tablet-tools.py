@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build prebuilt/bin: the two programs for the tablet that need a compiler, malum-bluetool and malum-touch-aim.
+"""Build prebuilt/bin: the programs for the tablet that need a compiler: malum-bluetool, malum-touch-aim and malum-videod.
 
 Needs clang and LLD with a macOS SDK (build/MacOSX.sdk by default). lld signs them ad hoc, which is enough for macOS.
 """
@@ -13,13 +13,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "prebuilt/bin"
 COMMON = ["clang", "--target=arm64-apple-macos15.0", "-fuse-ld=lld", "-Wall", "-Wextra"]
-TOOLS = {"malum-bluetool": ("malum-bluetooth/malum-bluetool.c", ["-std=gnu11", "-Os", "-fblocks"], []),
-         "malum-touch-aim": ("malum-touch/aim.m", ["-O2", "-fobjc-arc"], ["-framework", "ApplicationServices", "-framework", "Foundation", "-lobjc"])}
+VIDEO = ["malum-video/malum-videod.m", "malum-video/decoder.m", "malum-video/venus.c"]
+VIDEO_HEADERS = ["malum-video/bitstream.h", "malum-video/decoder.h", "malum-video/venus.h", "malum-video/venus_queue.h", "malum-video/vt_private.h",
+                 "malum-kext/venus_device.h"]
+# name: sources, headers of ours, compiler flags, libraries
+TOOLS = {"malum-bluetool": (["malum-bluetooth/malum-bluetool.c"], [], ["-std=gnu11", "-Os", "-fblocks"], []),
+         "malum-touch-aim": (["malum-touch/aim.m"], [], ["-O2", "-fobjc-arc"], ["-framework", "ApplicationServices", "-framework", "Foundation", "-lobjc"]),
+         "malum-videod": (VIDEO, VIDEO_HEADERS, ["-O2"],
+                          [x for name in ("VideoToolbox", "CoreMedia", "CoreVideo", "CoreFoundation", "IOSurface") for x in ("-framework", name)] + ["-lobjc"])}
 
 
 def record() -> str:
     """SHA-256 of each source, to notice programs that are older than theirs."""
-    return "".join(f"{hashlib.sha256((ROOT / source).read_bytes()).hexdigest()}  {source}\n" for source, _, _ in TOOLS.values())
+    return "".join(f"{hashlib.sha256((ROOT / source).read_bytes()).hexdigest()}  {source}\n"
+                   for sources, headers, _, _ in TOOLS.values() for source in sources + headers)
 
 
 def main() -> None:
@@ -28,8 +35,8 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=OUT)
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    for name, (source, flags, libraries) in TOOLS.items():
-        subprocess.run([*COMMON, "-isysroot", str(args.sdk), *flags, str(ROOT / source), *libraries, "-o", str(args.out / name)], check=True)
+    for name, (sources, _, flags, libraries) in TOOLS.items():
+        subprocess.run([*COMMON, "-isysroot", str(args.sdk), *flags, *(str(ROOT / s) for s in sources), *libraries, "-o", str(args.out / name)], check=True)
         print(args.out / name)
     (args.out / "SOURCES.txt").write_text(record())
 

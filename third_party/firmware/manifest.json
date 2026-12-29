@@ -64,6 +64,14 @@
       "maker": "Qualcomm",
       "origin": "GooglebookOS, /lib/firmware",
       "role": "Microcode of the GPU's command processor"
+    },
+    {
+      "path": "video/qcvss8180.mbn",
+      "bytes": 1159200,
+      "sha256": "4e93d34504da96320775476bbd509aa06f985b48fb781d4436c8eb812b929928",
+      "maker": "Qualcomm",
+      "origin": "GooglebookOS, /lib/firmware/qcom/XIAOMI/BOOK124",
+      "role": "Video decoder firmware (VIDEO.IR.1.2-00042)"
     }
   ]
 }

@@ -42,7 +42,8 @@ class TestDeviceFiles(unittest.TestCase):
                 for path in re.findall(r"/usr/local/malum/[\w.-]+", " ".join(plistlib.loads(content)["ProgramArguments"])):
                     with self.subTest(job=name, path=path):
                         self.assertTrue(any(f == path[1:] or f.startswith(path[1:] + "/") for f in files))
-        for path in ("bluetooth-firmware/crbtfw21.tlv", "gpu-firmware/a680_gmu.bin", "gpu-firmware/a680_sqe.fw", "wlan-firmware/wlanmdsp.mbn"):
+        for path in ("bluetooth-firmware/crbtfw21.tlv", "gpu-firmware/a680_gmu.bin", "gpu-firmware/a680_sqe.fw", "wlan-firmware/wlanmdsp.mbn",
+                     "video-firmware/qcvss8180.mbn"):
             self.assertIn("usr/local/malum/" + path, files)
 
     def test_addresses(self):
