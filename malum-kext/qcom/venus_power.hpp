@@ -5,6 +5,8 @@
  *
  * An access to the decoder's registers without its power domain and clocks hangs the bus, so nobody touches them before power_up() is Ready. */
 
+#include "trion_pll.hpp"
+
 #include <stdint.h>
 
 namespace ravyn::qcom::venus {
@@ -50,24 +52,11 @@ template <class Reg, class Delay> void pulse_resets(const Reg &main, const Reg &
 }
 
 template <class Reg, class Delay> Power start_pll(const Reg &v, uint32_t mhz, const Delay &delay) noexcept {
-    constexpr uint32_t kRunning = 1u, kOutputs = 1u, kReleased = 1u << 2, kUpdateBypass = 1u << 23, kLocked = 1u << 31;
     const Rate r = rate(mhz);
     v.wr32(kSource + 4u, 0u); /* the core's clock from the crystal meanwhile */
     v.wr32(kSource, v.rd32(kSource) | 1u);
     if (!wait(v, kSource, 1u, 0u, delay)) return Power::Source;
-    v.wr32(kPll, v.rd32(kPll) & ~kOutputs);
-    v.wr32(kPll + 0x38u, 0u); /* standby */
-    const uint32_t settings[][2] = {{0x04u, r.whole},     {0x08u, 0x44u},       {0x40u, r.part},      {0x18u, 0x20485699u}, {0x1cu, 0x00002267u}, {0x20u, 0x24u},
-                                    {0x0cu, 0u},          {0x10u, 0x00000805u}, {0x14u, 0x000000d0u}, {0x24u, 0u},          {0x28u, 0u},          {0x2cu, 0x20u}};
-    for (const auto &s : settings)
-        v.wr32(kPll + s[0], s[1]);
-    v.wr32(kPll, v.rd32(kPll) | kUpdateBypass);
-    v.wr32(kPll, v.rd32(kPll) | kReleased);
-    delay(5u);
-    v.wr32(kPll + 0x38u, kRunning);
-    if (!wait(v, kPll, kLocked, kLocked, delay)) return Power::PllLock;
-    v.wr32(kPll + 0x0cu, v.rd32(kPll + 0x0cu) | 7u);
-    v.wr32(kPll, v.rd32(kPll) | kOutputs);
+    if (!trion::start(v, kPll, r.whole, r.part, 0u, delay)) return Power::PllLock;
     v.wr32(kSource + 4u, 1u << 8 | 3u); /* the PLL, divided by 2 */
     v.wr32(kSource, v.rd32(kSource) | 1u);
     return wait(v, kSource, 1u, 0u, delay) ? Power::Ready : Power::Source;
@@ -111,8 +100,7 @@ template <class Reg, class Delay> void power_down(const Reg &main, const Reg &vi
     video.wr32(kCoreClock, video.rd32(kCoreClock) & ~kOn);
     for (const uint32_t c : kMainAxi)
         main.wr32(c, main.rd32(c) & ~kOn);
-    video.wr32(kPll, video.rd32(kPll) & ~1u);
-    video.wr32(kPll + 0x38u, 0u);
+    trion::stop(video, kPll);
     for (uint32_t i = 3u; i-- > 0u;)
         video.wr32(kDomains[i], video.rd32(kDomains[i]) | kCollapse);
 }

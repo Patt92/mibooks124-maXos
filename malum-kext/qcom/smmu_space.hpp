@@ -64,9 +64,8 @@ template <class Pages> class Space {
 enum class Attach : uint32_t { Done, Off, Layout, NoBank, NoEntry, Refused, Shared };
 
 /* One context bank and the streams behind it. */
-template <class Reg> class Bank {
+template <class Reg, uint32_t kStreams = 4u> class Bank {
   public:
-    static constexpr uint32_t kStreams = 4u;
     struct Fault {
         uint32_t status, syndrome;
         uint64_t address;

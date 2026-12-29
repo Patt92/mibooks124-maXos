@@ -1,5 +1,5 @@
 #pragma once
-/* Power domain and clocks of the SC8180X's camera block as far as the sensor's control bus needs them. Registers: Linux v6.18
+/* Power domain and clocks of the SC8180X's camera block for the sensor's control bus and for the first decoder and image writer. Registers: Linux v6.18
  * drivers/clk/qcom/camcc-sc8180x.c and gcc-sc8180x.c. All sources run from the 19.2 MHz crystal, so none of the block's PLLs is needed.
  * No kernel calls; host-tested by tests/qcom_camera_driver.cpp.
  *
@@ -18,7 +18,11 @@ inline constexpr uint32_t kSources[] = {0x7058u, 0xc170u, 0xc108u, 0x5044u}; /* 
 inline constexpr uint32_t kBranches[] = {0xc168u, 0xc18cu, 0xc120u};         /* cpas_ahb, camnoc_axi, cci_0 */
 inline constexpr uint32_t kSensorClock = 0x505cu;                            /* mclk2, on pin 15 */
 
-enum class Power : uint32_t { Ready, Domain, Source, Clock };
+/* For the decoder and the image writer: their way to memory, their own domain, clock sources (writer, decoder, link) and clocks. */
+inline constexpr uint32_t kMainAxi[] = {0x030u, 0x034u}, kImageDomain = 0xa004u, kImageSources[] = {0xa010u, 0xa03cu, 0xa064u};
+inline constexpr uint32_t kImageBranches[] = {0xc194u, 0xa080u, 0xa028u, 0xa038u, 0xa07cu, 0xa054u};
+
+enum class Power : uint32_t { Ready, Domain, Source, Clock, Pll };
 
 template <class Reg, class Delay> bool wait(const Reg &r, uint32_t at, uint32_t mask, uint32_t value, const Delay &delay) noexcept {
     for (uint32_t i = 0; i < 2000u; ++i) {
@@ -53,6 +57,34 @@ template <class Reg, class Delay> Power power_up(const Reg &main, const Reg &cam
     for (uint32_t i = 0; result == Power::Ready && i < 3u; ++i)
         if (!clock(cam, kBranches[i], true, delay)) result = Power::Clock;
     if (result != Power::Ready) power_down(cam, delay);
+    return result;
+}
+
+template <class Reg, class Delay> void image_down(const Reg &main, const Reg &cam, const Delay &delay) noexcept {
+    for (const uint32_t c : kImageBranches)
+        (void)clock(cam, c, false, delay);
+    cam.wr32(kImageDomain, cam.rd32(kImageDomain) | 1u);
+    for (const uint32_t c : kMainAxi)
+        (void)clock(main, c, false, delay);
+}
+/* After power_up(). */
+template <class Reg, class Delay> Power image_up(const Reg &main, const Reg &cam, const Delay &delay) noexcept {
+    Power result = Power::Ready;
+    for (const uint32_t c : kMainAxi)
+        if (!clock(main, c, true, delay)) result = Power::Clock;
+    if (result == Power::Ready) {
+        cam.wr32(kImageDomain, cam.rd32(kImageDomain) & ~1u);
+        if (!wait(cam, kImageDomain, 1u << 31, 1u << 31, delay)) result = Power::Domain;
+    }
+    for (const uint32_t s : kImageSources) {
+        if (result != Power::Ready) break;
+        cam.wr32(s + 4u, 0u);
+        cam.wr32(s, cam.rd32(s) | 1u);
+        if (!wait(cam, s, 1u, 0u, delay)) result = Power::Source;
+    }
+    for (const uint32_t c : kImageBranches)
+        if (result == Power::Ready && !clock(cam, c, true, delay)) result = Power::Clock;
+    if (result != Power::Ready) image_down(main, cam, delay);
     return result;
 }
 

@@ -12,6 +12,7 @@
 #include "qcom/smmu_space.hpp"
 #include "qcom/venus_core.hpp"
 #include "qcom/venus_power.hpp"
+#include "smmu_turn.hpp"
 #include "venus_device.h"
 #include "venus_sc8180x.hpp"
 #include "vma2_kpi.hpp"
@@ -217,7 +218,10 @@ Stage begin(Driver &d, const malum_venus_start &a, const LoadedFile &file, uint3
     reason = static_cast<uint32_t>(p);
     if (p != venus::Power::Ready) return Stage::Power;
     klog("[VENUS] powered, version 0x%x, processor reset 0x%x\n", d.core.rd32(venus::kVersion), d.core.rd32(venus::kCpuReset));
-    const smmu::Attach s = d.bank.attach(d.smmu, d.space.root(), kStreams, s_delay);
+    const smmu::Attach s = [&] {
+        SmmuTurn turn;
+        return d.bank.attach(d.smmu, d.space.root(), kStreams, s_delay);
+    }();
     reason = static_cast<uint32_t>(s);
     if (s != smmu::Attach::Done) {
         /* Streams may have moved already; their entries go with the bank's, so nothing reaches memory through it. */
