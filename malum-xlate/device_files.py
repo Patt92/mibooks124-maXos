@@ -32,6 +32,11 @@ OWN_JOBS = {
     # The kernel's messages of the start, before later ones push them out.
     "local.malum.bootlog": "/usr/sbin/sysctl kern.msgbuf=1048576; /sbin/dmesg > /private/var/log/malum-boot.log; "
                            "/bin/sleep 30; /sbin/dmesg > /private/var/log/malum-boot-30.log",
+    # The kernel gives /dev/malum-touch to user 501. malum-touch-aim needs it for whoever is logged in, so it goes to the owner of the console;
+    # twice, because loginwindow may hand the console over after the notification.
+    "local.malum.touch-owner": 'own() { /usr/sbin/chown "$(/usr/bin/stat -f %u /dev/console)" /dev/malum-touch; }; '
+                               "{ echo start; exec /usr/bin/notifyutil -w com.apple.coregraphics.GUIConsoleSessionChanged "
+                               "-w com.apple.system.loginwindow.desktopUp; } | while read -r event; do own; /bin/sleep 2; own; done",
 }
 
 

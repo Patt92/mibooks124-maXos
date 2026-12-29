@@ -31,6 +31,6 @@
 
 ## Good to know
 
-The helper runs for the first user account.
+The helper runs for whoever is logged in.
 
 Tests: `tests/test_touch.py`.
