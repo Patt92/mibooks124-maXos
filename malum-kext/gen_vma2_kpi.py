@@ -178,6 +178,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOSurface_getElementHeight", "__ZNK9IOSurface16getElementHeightEv"),
     ("kpi_IOMemoryMap_getLength", "__ZN11IOMemoryMap9getLengthEv"),
     ("kpi_IOSurfaceRoot_lookupSurface", "__ZN13IOSurfaceRoot13lookupSurfaceEjP4task"),
+    ("kpi_IOSurfaceRoot_copyPortNameForSurfaceInTask", "__ZN13IOSurfaceRoot28copyPortNameForSurfaceInTaskEP4taskP9IOSurfacePj"),
     ("kpi_IOSurface_getMemoryDescriptor", "__ZNK9IOSurface19getMemoryDescriptorEv"),
     ("kpi_IOSurface_getWidth", "__ZNK9IOSurface8getWidthEv"),
     ("kpi_IOSurface_getHeight", "__ZNK9IOSurface9getHeightEv"),
@@ -190,6 +191,11 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_OSString_getCStringNoCopy", "__ZNK8OSString16getCStringNoCopyEv"),
     ("kpi_OSData_getBytesNoCopy", "__ZNK6OSData14getBytesNoCopyEv"),
     ("kpi_OSData_getLength", "__ZNK6OSData9getLengthEv"),
+    # IOSharedDataQueue: messages for a user client's process
+    ("kpi_IOSharedDataQueue_withCapacity", "__ZN17IOSharedDataQueue12withCapacityEj"),
+    ("kpi_IOSharedDataQueue_getMemoryDescriptor", "__ZN17IOSharedDataQueue19getMemoryDescriptorEv"),
+    ("kpi_IOSharedDataQueue_enqueue", "__ZN17IOSharedDataQueue7enqueueEPvj"),
+    ("kpi_IODataQueue_setNotificationPort", "__ZN11IODataQueue19setNotificationPortEP8ipc_port"),
     # IOMemoryDescriptor / IOBufferMemoryDescriptor / IOMemoryMap
     ("kpi_IOMemoryDescriptor_withPhysicalAddress", "__ZN18IOMemoryDescriptor19withPhysicalAddressEyyj"),
     ("kpi_IOMemoryDescriptor_withAddressRange", "__ZN18IOMemoryDescriptor16withAddressRangeEyyjP4task"),

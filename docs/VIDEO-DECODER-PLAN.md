@@ -29,11 +29,53 @@ dual boot.
 - References: Linux v6.18 `drivers/media/platform/qcom/venus` (host interface, HFI version 6 for this generation) and
   `drivers/clk/qcom/videocc-sm8150.c`; the build script `scripts/linux/Build-A51VenusAndEl2.sh` of GooglebookOS.
 
+## How macOS takes a decoder
+
+Read from VideoToolbox, CoreMedia and the sandbox profiles of 26C91:
+
+- **Plug-in bundles are not a way in.** VideoToolbox searches `/System/Library/Video/Plug-Ins` and `/Library/Video/Plug-Ins`. CoreMedia
+  (`FigRegistry`) takes a bundle from the second one only if it meets Apple's code requirement. A test bundle there was left out of
+  `VTCopyVideoDecoderList` and never loaded. The first one is on the System volume, which Malum leaves as Apple ships it.
+- **The decoder for virtual Macs is.** VideoToolbox has the guest side built in (`ParavirtualizedVideoDecoder`). It asks the host for its
+  list of decoders, and hands sessions and frames over in messages made of boxes. VideoToolboxParavirtualizationSupport carries them to the
+  IOKit service `AppleVideoToolboxParavirtualizationDriver`. Apple's driver is in the kernelcache; without its VirtIO device it does not start.
+
+The user client has five methods, and a notification port for an `IODataQueue`:
+
+| Method | Input | Output |
+|---|---|---|
+| 0 | buffer size (16 KiB at first) | buffer size, buffer for guest to host, data queue for host to guest |
+| 1, 2 | 16 byte UUID | registers a guest session, removes it |
+| 3 | message length, up to five `IOSurface` IDs | status; the message is in the buffer |
+| 4 | none | the data queue has been read |
+
+Safari's GPU process may open this service and call methods 0 to 4 where the system counts as a virtual device
+(`com.apple.WebKit.GPUProcess.sb`). That the tablet counts as one there is expected, since it reports itself as a virtual Mac, and not yet shown.
+
+VideoToolbox also has the host side (`VTParavirtualizationHostSession...`, exported but in no header). A process that uses it offers the guests the
+decoders registered in it that are marked as hardware accelerated, and it can register its own (`VTRegisterVideoDecoderWithInfo`).
+
+So the pieces are:
+
+| Piece | Work |
+|---|---|
+| [video_bridge.cpp](../malum-kext/mibooks/video_bridge.cpp) | the service with the five methods, and `/dev/malum-video`, where one root process reads the messages of all clients and answers them; only with `malum_video=1` |
+| [malum-videod](../malum-video/malum-videod.m) | passes the messages to VideoToolbox' host functions |
+| [decoder.m](../malum-video/decoder.m) | the decoder registered there; for now it has Apple's software decoder do the work |
+
+A surface a client sends along is looked up as that client and given to the daemon as a send right. Without the daemon the service cannot be
+opened and VideoToolbox decodes as before.
+
+Shown on the tablet with the software decoder behind it: the pixels and times of all 600 frames of the 1080p H.264 clip and of the 2160p HEVC clip
+are the same as without it (SHA-256 over the planes), at 64 and 60 frames a second against 78 and 94; Safari's GPU process plays the H.264 clip
+through it. QuickTime Player has not been tried.
+
+Two things a decoder has to know there: the session has no pool, so pictures come from `VTDecoderSessionCreatePixelBuffer` one by one; and the format
+descriptions of the samples do not equal the one the session starts with.
+
 ## Open questions, cheapest first
 
-1. **How does macOS accept a decoder?** `VTRegisterVideoDecoder` is not in the public headers of the SDK. Candidates are a bundle in
-   `/Library/Video/Plug-Ins` (the directory exists and is empty) or the interface behind `AppleVideoDecoder.bundle`. Which processes
-   load it, under which sandbox, and whether Safari's GPU process asks it for VP9, decides if the project is worth it.
+1. **Who starts the daemon,** and what happens to programs that were already playing when it ends? They fail so far, as after a lost decoder.
 2. **Which output format?** Venus writes NV12, linear or compressed (UBWC). Linear NV12 in an `IOSurface` is enough at first; the Adreno
    driver can sample it if the row alignment fits.
 3. **Is the decoder coherent with the CPU's caches?** The GPU is. If Venus is not, its buffers need cache maintenance.
@@ -44,8 +86,7 @@ dual boot.
 
 Each step ends with something that can be shown. Stop after step 1 if macOS cannot be made to use a decoder.
 
-1. **Plug-in without hardware.** A minimal bundle that registers for one codec and passes frames to a software decoder or returns a test
-   picture. Done when AVFoundation, QuickTime Player and Safari each demonstrably load it, or the reason why not is known.
+1. ~~**Host without hardware.**~~ Done, see above.
 2. **Power, clocks, firmware.** Supplies through `qcom/rpmh.hpp`, the video clock controller, power domains, the SMMU context for the
    firmware. Done when the firmware reports its version and capabilities over HFI, and still does after a stop and a start.
 3. **One H.264 stream.** Session, buffer negotiation, queues and the interrupt, driven by a test program as `adreno-test` does for the

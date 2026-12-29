@@ -16,6 +16,7 @@
 #include "nvme_host_sc8180x.hpp"
 #include "present_sc8180x.hpp"
 #include "touch_sc8180x.hpp"
+#include "video_bridge.hpp"
 #include "usb_sc8180x.hpp"
 #include "usb_storage.hpp"
 #include "vma2_kpi.hpp"
@@ -266,6 +267,7 @@ extern "C" int malum_before_find_bsd_root(char *rootName, unsigned int rootNameS
         klog("[MIBOOKS] battery thread%s\n", sc8180x_battery::start() ? "+" : "-");
         klog("[MIBOOKS] buttons thread%s\n", sc8180x_buttons::start() ? "+" : "-");
         klog("[MIBOOKS] /dev/malum-wlan%s\n", sc8180x_wlan::publish() ? "+" : "-");
+        if (video_bridge::publish()) klog("[MIBOOKS] /dev/malum-video+ (experimental)\n");
         if (sc8180x_adreno::start()) klog("[MIBOOKS] GPU thread+\n");
         else if (sc8180x_gpu::publish()) klog("[MIBOOKS] /dev/malum-gpu+ (experimental)\n");
     }

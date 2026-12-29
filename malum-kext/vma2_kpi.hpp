@@ -461,6 +461,8 @@ uint8_t kpi_IOSurface_getElementHeight(const ravyn::IOSurface *);
 uint64_t kpi_IOMemoryMap_getLength(ravyn::IOMemoryMap *);
 ravyn::IOSurface *kpi_IOSurfaceRoot_lookupSurface(ravyn::IOSurfaceRoot *root, uint32_t surfaceID,
                                                   ravyn::task_t task);
+/* A send right for the surface in task, for IOSurfaceLookupFromMachPort there. */
+ravyn::IOReturn kpi_IOSurfaceRoot_copyPortNameForSurfaceInTask(ravyn::IOSurfaceRoot *root, ravyn::task_t task, ravyn::IOSurface *surface, uint32_t *name);
 ravyn::IOMemoryDescriptor *kpi_IOSurface_getMemoryDescriptor(const ravyn::IOSurface *surf);
 uint64_t kpi_IOSurface_getWidth(const ravyn::IOSurface *surf);
 uint64_t kpi_IOSurface_getHeight(const ravyn::IOSurface *surf);
@@ -475,6 +477,12 @@ const char *kpi_OSMetaClass_getClassName(const ravyn::OSMetaClass *meta);
 const char *kpi_OSString_getCStringNoCopy(const ravyn::OSObject *str);
 const void *kpi_OSData_getBytesNoCopy(const ravyn::OSObject *data);
 unsigned int kpi_OSData_getLength(const ravyn::OSObject *data);
+
+/* IOSharedDataQueue. enqueue: false if there is no room; it tells the notification port when the queue was empty. */
+void *kpi_IOSharedDataQueue_withCapacity(uint32_t bytes);
+ravyn::IOMemoryDescriptor *kpi_IOSharedDataQueue_getMemoryDescriptor(void *self); /* retained */
+bool kpi_IOSharedDataQueue_enqueue(void *self, void *data, uint32_t bytes);
+void kpi_IODataQueue_setNotificationPort(void *self, void *port);
 
 /* IOMemoryDescriptor / IOBufferMemoryDescriptor / IOMemoryMap */
 ravyn::IOMemoryDescriptor *kpi_IOMemoryDescriptor_withPhysicalAddress(ravyn::addr64_t address,

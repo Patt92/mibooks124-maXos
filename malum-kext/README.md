@@ -49,4 +49,5 @@ Kernel drivers, freestanding C++20 (`-ffreestanding -nostdlib -Wall -Wextra -Wer
 | `malum_touch_momentum` | `100` | Percent of the time a swipe runs on, 0 to 300 (Mi Book S; `touch.momentum_percent` in the profile). |
 | `malum_nvme` | `1` | NVMe drive: 0 off, 1 read-only, 2 read and write. |
 | `malum_nvme_hmb_mb` | `128` | Cap in MiB for the NVMe host memory buffer, 0 turns it off. |
+| `malum_video` | `0` | 1 publishes the service VideoToolbox passes video to in a virtual Mac, and /dev/malum-video for the program that decodes (root, experimental, Mi Book S). |
 | `mibooks_gui` | `0` | 1 starts the display service instead of the text console (Mi Book S). |
