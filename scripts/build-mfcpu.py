@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 AIR = ROOT / 'malum-metal/air'
 CPU = ROOT / 'malum-metal/plugin/cpu'
 C_SOURCES = [AIR / 'air2nir.c', AIR / 'air_stitch.c',
-             *(CPU / f'mfcpu_{n}.c' for n in ('options', 'prog', 'alu', 'exec', 'tex', 'texop', 'fast', 'mem', 'vertex',
+             *(CPU / f'mfcpu_{n}.c' for n in ('options', 'prog', 'alu', 'exec', 'tex', 'texop', 'fast', 'mem', 'join', 'vertex',
                                                          'raster', 'draw', 'pipeline', 'pass', 'capture', 'cache', 'gpu_kernel', 'api'))]
 CXX_SOURCES = [AIR / 'air2nir_passes.cpp']
 TOOLS = {name: ROOT / f'tests/mfcpu/{name}.c' for name in ('air_survey', 'air_dump', 'mfcpu_survey',

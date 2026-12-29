@@ -19,7 +19,8 @@
 
 1. A program calls Metal. macOS loads [MalumMetal.bundle](../../malum-metal/README.md) as the driver.
 2. The bundle translates Apple's shader code (AIR) to Mesa's NIR and hands it to Turnip, Mesa's Vulkan driver for Adreno, which compiles it for the GPU.
-   One render pass becomes one submission ([mfadreno.h](../../malum-metal/plugin/adreno/mfadreno.h)).
+   One render pass becomes one submission ([mfadreno.h](../../malum-metal/plugin/adreno/mfadreno.h)). Passes nobody outside the command buffer
+   sees yet run while the program goes on ([mfcpu_join.c](../../malum-metal/plugin/cpu/mfcpu_join.c)).
 3. Turnip talks to the kernel driver through [tu_knl_malum.cc](../../malum-metal/mesa/turnip/tu_knl_malum.cc).
 4. The kernel driver ([gpu_driver_sc8180x.cpp](../../malum-kext/mibooks/gpu_driver_sc8180x.cpp), service MalumAccelerator) maps the program's memory and runs
    the commands. [adreno_core.hpp](../../malum-kext/qcom/adreno_core.hpp) looks after power, the management unit (GMU) and the command ring.
@@ -36,6 +37,8 @@
   copy. For BGRA that draw has to undo the byte order ([turnip.patch](../../malum-metal/mesa/patches/turnip.patch)); otherwise red and blue change places.
 - **Copied textures:** mip levels, layers, cubes and narrow rows are copied into an image of the driver. The copy is used again until the texture's contents change.
 - **4 samples:** the samples live in an image of the driver, and the average goes to the resolve texture. Samples and depth that a pass keeps stay in that image for the next pass, until the texture's memory is given back; they are never written to the memory itself. If the CPU has to draw a pass in between, the samples in the image are dropped.
+- **Joined passes:** a pass of 4 samples that goes on with the samples and depth of the one before is drawn together with it, so they stay in tile memory
+  ([mfcpu_join.c](../../malum-metal/plugin/cpu/mfcpu_join.c)). Maps draws its frames like that.
 - **Shutdown:** the GMU has to be told to slumber before its power goes; otherwise its next start times out.
 
 ## Settings
@@ -57,6 +60,12 @@ The memory stays at the throughput the firmware chose. A higher one brought no m
 | 512 × 512 | 0.05 ms |
 | 2560 × 1600 | 0.41 ms |
 | 4096 × 4096 | 2.70 ms |
+
+`pass-test BUNDLE time`, three passes over the same 2048 × 1384 pixels of 4 samples with depth, mean of 60 frames: 9.5 ms in three command
+buffers, 5.2 ms in one, where they are joined.
+
+An application that clears a CAMetalLayer of 1240 × 800 pixels at every tick of its display link got 25 frames a second while WindowServer waited for each of
+its passes and copied its vertex buffers for each, and 60 since it does neither (804 of 807 frames within 20 ms).
 
 ## Finding wrong pixels
 

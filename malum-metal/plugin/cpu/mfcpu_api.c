@@ -444,6 +444,7 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
         snprintf(err, err_size, "CPU: dispatch without a pipeline");
         return 0;
     }
+    mfcpu_join_flush();
     const uint64_t t0 = mfcpu_now_us();
     struct dispatch *d = calloc(1, sizeof(*d));
     if (!d) {

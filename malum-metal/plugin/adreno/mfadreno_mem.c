@@ -35,6 +35,7 @@ static struct entry imports[MAX_IMPORTS];
 static uint64_t imported;
 
 static void drop_import(struct entry *e) {
+    mfadreno_idle();
     vk.DestroyBuffer(vk.device, e->im.buffer, NULL);
     vk.FreeMemory(vk.device, e->im.memory, NULL);
     imported -= e->im.bytes;
@@ -125,7 +126,7 @@ struct chunk {
     uint64_t address;
     uint32_t bytes, used;
 };
-static struct chunk chunks[MAX_CHUNKS];
+static struct chunk all_chunks[MFADRENO_JOBS][MAX_CHUNKS], *chunks = all_chunks[0];
 
 static bool make_chunk(struct chunk *c, uint32_t bytes) {
     VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -163,7 +164,8 @@ bool mfadreno_upload(uint32_t bytes, struct mfadreno_upload *u) {
     }
     return false;
 }
-void mfadreno_upload_reset(void) {
+void mfadreno_upload_reset(unsigned job) {
+    chunks = all_chunks[job];
     for (unsigned i = 0; i < MAX_CHUNKS; ++i) chunks[i].used = 0;
 }
 
@@ -193,6 +195,7 @@ static struct scratch images[MAX_IMAGES];
 static uint64_t image_bytes;
 
 static void drop_image(struct scratch *s) {
+    mfadreno_idle();
     vk.DestroyImageView(vk.device, s->im.view, NULL);
     vk.DestroyImage(vk.device, s->im.image, NULL);
     vk.FreeMemory(vk.device, s->memory, NULL);

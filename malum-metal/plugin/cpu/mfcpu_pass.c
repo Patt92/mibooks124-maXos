@@ -188,15 +188,17 @@ uint32_t mfrp_debug_pass_barriers(const struct mfrp_pass *pass) {
 }
 
 void mfrp_enqueue(struct mfrp_pass *pass, struct mfrp_ticket *ticket) {
-    (void)pass, (void)ticket; /* the pass is done when mfrp_pass_end returns */
+    if (pass) pass->ticket = ticket;
 }
 int mfrp_finish(struct mfrp_ticket *ticket) {
-    return !ticket || !ticket->failed;
+    return mfcpu_join_finish(ticket);
 }
 void mfrp_wait_resource(uint32_t handle) {
-    (void)handle;
+    mfcpu_join_flush_handle(handle);
 }
-void mfrp_desktop_barrier(void) {}
+void mfrp_desktop_barrier(void) {
+    mfcpu_join_flush();
+}
 
 void mfrp_pass_abort(struct mfrp_pass *pass) {
     if (!pass) return;
@@ -612,11 +614,32 @@ static void write_screenshot(const struct mfrp_pass *pass, const char *path) {
     if (fclose(f) == 0 && ok && rename(part, path) == 0) mfcpu_log("CPU: framebuffer written to %s", path);
 }
 
-int mfrp_pass_end_mip(struct mfrp_pass *pass, const struct mfcs_texture *root, uint64_t next_gen,
-                      uint64_t *gpu_us, char *err, size_t err_size) {
-    (void)root, (void)next_gen;
-    if (!pass) return 0;
+bool mfcpu_pass_compared(void) {
+#ifdef MFCPU_WITH_GPU
+    return mfgpu_knob('C');
+#else
+    return false;
+#endif
+}
+bool mfcpu_gpu_wait(void) {
+#ifdef MFCPU_WITH_GPU
+    return mfgpu_finish();
+#else
+    return true;
+#endif
+}
+bool mfcpu_pass_gpu(struct mfrp_pass *pass) {
+#ifdef MFCPU_WITH_GPU
+    return run_on_gpu(pass);
+#else
+    (void)pass;
+    return false;
+#endif
+}
+
+int mfcpu_pass_now(struct mfrp_pass *pass, uint64_t *gpu_us, char *err, size_t err_size) {
     const bool shot = screenshot_due(pass);
+    pass->later &= !shot;
     int on_gpu = 0;
     struct compare cmp;
     compare_begin(pass, &cmp);
@@ -633,6 +656,7 @@ int mfrp_pass_end_mip(struct mfrp_pass *pass, const struct mfcs_texture *root, u
     if (on_gpu) {
         mfcpu_pass_drop_draws(pass);
     } else {
+        (void)mfcpu_gpu_wait(); /* nothing runs on the GPU after a failure, so the ticket still gets to know */
         clear_targets(pass);
         if (!mfcpu_pass_run_draws(pass, err, err_size)) {
             compare_free(&cmp);
@@ -645,6 +669,7 @@ int mfrp_pass_end_mip(struct mfrp_pass *pass, const struct mfcs_texture *root, u
     }
     if (shot) write_screenshot(pass, "/private/tmp/malum-shot.raw");
     if (pass->shot_after) {
+        (void)mfcpu_gpu_wait();
         static unsigned autos;
         char path[64];
         snprintf(path, sizeof(path), "/private/tmp/malum-shot-wall%u.raw", autos++);
@@ -660,6 +685,12 @@ int mfrp_pass_end_mip(struct mfrp_pass *pass, const struct mfcs_texture *root, u
                   pass->draws, (unsigned long long)pass->fragments, (unsigned long long)us);
     free(pass);
     return 1;
+}
+
+int mfrp_pass_end_mip(struct mfrp_pass *pass, const struct mfcs_texture *root, uint64_t next_gen,
+                      uint64_t *gpu_us, char *err, size_t err_size) {
+    (void)root, (void)next_gen;
+    return pass ? mfcpu_join_end(pass, gpu_us, err, err_size) : 0;
 }
 
 int mfrp_pass_end(struct mfrp_pass *pass, uint64_t *gpu_us, char *err, size_t err_size) {

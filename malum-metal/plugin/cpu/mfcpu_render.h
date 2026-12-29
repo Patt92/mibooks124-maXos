@@ -7,7 +7,7 @@
  * 4x4 pixel blocks (the fragment program's 16 lanes), and the fragments are depth/stencil tested,
  * blended and written straight into the attachments' memory. A pass therefore needs no store or
  * resolve job beyond the MSAA resolve at its end, and the tickets of mfrp_enqueue are complete
- * when mfrp_pass_end returns. */
+ * when mfrp_pass_end returns, but for passes of 4 samples (mfcpu_join.c). */
 #ifndef MFCPU_RENDER_H
 #define MFCPU_RENDER_H
 
@@ -91,7 +91,21 @@ struct mfrp_pass {
     bool has_output;
     struct mfcpu_recorded_draw *rec; /* the pass's draws, run by mfrp_pass_end */
     uint32_t rec_count, rec_cap;
+    bool later;                 /* the GPU may still be at it when mfcpu_pass_now returns (mfcpu_join.c waits) */
+    struct mfrp_ticket *ticket; /* the pass may wait for the next one until this is finished (mfrp_enqueue) */
 };
+
+/* mfcpu_pass.c: draws the pass and frees it; mfcpu_pass_gpu only tries the GPU and leaves the pass as it is. */
+int mfcpu_pass_now(struct mfrp_pass *pass, uint64_t *gpu_us, char *err, size_t err_size);
+bool mfcpu_pass_gpu(struct mfrp_pass *pass);
+bool mfcpu_gpu_wait(void); /* for all passes that ran later; false if one failed */
+bool mfcpu_pass_compared(void); /* diagnostics want every pass by itself */
+
+/* mfcpu_join.c: passes that go on with the samples of the one before are drawn as one. */
+int mfcpu_join_end(struct mfrp_pass *pass, uint64_t *gpu_us, char *err, size_t err_size);
+void mfcpu_join_flush(void);                 /* before any other work */
+void mfcpu_join_flush_handle(uint32_t handle); /* before the memory changes or goes */
+bool mfcpu_join_finish(struct mfrp_ticket *ticket);
 
 /* mfcpu_draw.c: run the pass's recorded draws in order (false + err when one fails), or drop
  * them (an aborted or failed pass); both release what the draws hold */

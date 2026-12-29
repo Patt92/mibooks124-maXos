@@ -17,6 +17,8 @@
 - **To the panel:** the panel scans out 1600 × 2560 upright, from the framebuffer UEFI set up.
   [present_sc8180x.cpp](../../malum-kext/mibooks/present_sc8180x.cpp) has the GPU's 2D engine turn, convert and scale each frame, 1.6 ms for a full one.
   The CPU adds the pointer. Without the GPU the CPU does all of it, but only for frames of the panel's size.
+- **Pace:** WindowServer starts its frames on its own 60 Hz clock. The driver slows it down only when it runs ahead of that
+  ([frame_pace.hpp](../../malum-kext/display/frame_pace.hpp)). Every 600 frames the kernel log says how far apart they were ([MALUM-GUI]).
 - **Modes:** modes of another shape than the panel get black borders.
 - **Backlight:** [backlight_sc8180x.cpp](../../malum-kext/mibooks/backlight_sc8180x.cpp) drives the PWM of the power chip PMC8180C. The firmware leaves it at
   full light without following a value; the first change puts the PWM in charge. The lowest level is 20 % light. The level is

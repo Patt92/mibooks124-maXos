@@ -278,7 +278,7 @@ class TestCompareKnob(unittest.TestCase):
                             '-I', ROOT/'malum-metal/v3d', '-I', ROOT/'malum-metal/plugin', '-I', ROOT/'malum-metal/plugin/adreno',
                             '-DMFCPU_WITH_GPU', '-DMFGPU_ADRENO',
                             *shlex.split(flags.read_text()), '-o', exe, ROOT/'tests/mfcpu/compare_knob_test.c',
-                            cpu/'mfcpu_pass.c', cpu/'mfcpu_capture.c', cpu/'mfcpu_draw.c', cpu/'mfcpu_mem.c',
+                            cpu/'mfcpu_pass.c', cpu/'mfcpu_join.c', cpu/'mfcpu_capture.c', cpu/'mfcpu_draw.c', cpu/'mfcpu_mem.c',
                             ROOT/'tests/mfcpu/mfcpu_pass_stubs.c', '-lpthread', '-lm'],
                            check=True, capture_output=True, text=True)
             r = subprocess.run([exe], capture_output=True, text=True, timeout=120)

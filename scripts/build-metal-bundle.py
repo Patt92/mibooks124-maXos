@@ -344,7 +344,7 @@ def archive_members(data):
 # members kept never call into these, apart from RUNTIME_ONLY_CALLS.
 RUNTIME_ONLY = {
     'libmfadreno.a': {'mfadreno_pass.o', 'mfadreno_mem.o'},
-    'libmfcpu.a': {'mfcpu_pass.o', 'mfcpu_draw.o', 'mfcpu_raster.o', 'mfcpu_vertex.o', 'mfcpu_exec.o', 'mfcpu_texop.o',
+    'libmfcpu.a': {'mfcpu_pass.o', 'mfcpu_join.o', 'mfcpu_draw.o', 'mfcpu_raster.o', 'mfcpu_vertex.o', 'mfcpu_exec.o', 'mfcpu_texop.o',
                    'mfcpu_mem.o', 'mfcpu_cache.o', 'mfcpu_api.o', 'mfcpu_prog.o', 'mfcpu_pipeline.o', 'mfcpu_capture.o', 'mfcpu_gpu_kernel.o'},
 }
 RUNTIME_ONLY_CALLS = {'_mfcpu_log', '_mfcpu_now_us', '_mfadreno_lock', '_mfadreno_unlock', '_mfcpu_cache_open', '_mfcpu_cache_file', '_mfcpu_cache_hash'}

@@ -94,6 +94,8 @@ void mfadreno_cache_store(const uint8_t key[MFADRENO_KEY_BYTES], const struct mf
 /* Memory (mfadreno_mem.c); the caller holds mfadreno_lock. */
 void mfadreno_lock(void);
 void mfadreno_unlock(void);
+enum { MFADRENO_JOBS = 12 }; /* recorded or running at a time */
+void mfadreno_idle(void); /* mfadreno_pass.c: returns when the GPU has nothing left to do; before anything it may use is destroyed */
 /* Before the GPU reads and after it has written; costs nothing where the GPU looks into the CPU's caches. */
 void mfadreno_cache_flush(const void *p, size_t bytes);
 struct mfadreno_import {
@@ -113,7 +115,7 @@ struct mfadreno_upload {
     uint64_t offset, address;
 };
 bool mfadreno_upload(uint32_t bytes, struct mfadreno_upload *u);
-void mfadreno_upload_reset(void);
+void mfadreno_upload_reset(unsigned job); /* the job recorded from now on; its last run has ended */
 /* A tiled image of the driver's own (textures and colour attachments the GPU cannot use in place, depth and stencil), kept for later passes. */
 struct mfadreno_image {
     VkImage image;
@@ -127,7 +129,7 @@ bool mfadreno_scratch_image(VkFormat format, uint32_t w, uint32_t h, uint32_t ki
 bool mfadreno_copy_image(VkFormat format, const struct mfcs_texture *t, uint32_t count, uint32_t levels, uint32_t serial, bool *known,
                          struct mfadreno_image *out);
 void mfadreno_copies_stale(uint32_t handle); /* the GPU writes to the memory */
-/* After every pass and kernel: whether the images it filled hold what was meant for them. */
+/* After every pass and kernel, when it is on its way: whether the images it filled hold what was meant for them. */
 void mfadreno_images_done(uint32_t serial, bool drawn);
 /* The same for the 4x samples a pass keeps for a later one: they stay in the image, not in the program's memory, until the memory at handle is given
  * back (mfadreno_dev_forget). known: an earlier pass left something there. */

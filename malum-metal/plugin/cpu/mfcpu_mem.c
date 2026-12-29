@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef MFCPU_WITH_GPU
-#include "mfgpu.h"
+#include "mfcpu_render.h"
 #endif
 
 #define GRANULE_SHIFT 16u
@@ -94,6 +94,7 @@ uint32_t mfcpu_mem_register(void *host, uint64_t length, uint32_t *va) {
 
 void mfcpu_mem_unregister(uint32_t handle) {
 #ifdef MFCPU_WITH_GPU
+    mfcpu_join_flush_handle(handle);
     mfgpu_dev_forget(handle); /* the GPU's import wires the pages: released before the memory goes */
 #endif
     pthread_mutex_lock(&lock);

@@ -18,6 +18,7 @@ static NSString *const kSource = @"#include <metal_stdlib>\nusing namespace meta
     "vertex V slope(uint i [[vertex_id]]) { float2 p[3] = {{-1, -1}, {1, -1}, {-1, 1}}; return {float4(p[i], 0.5, 1)}; }\n"
     "vertex V deep(uint i [[vertex_id]], constant float4 &box [[buffer(0)]], constant float &z [[buffer(1)]]) {\n"
     "  return {float4(i & 1 ? box.z : box.x, i & 2 ? box.w : box.y, z, 1)}; }\n"
+    "fragment float4 more(V v [[stage_in]], texture2d<float> t [[texture(0)]]) { return t.read(uint2(v.at.xy)) + float4(1, 2, 3, 0) / 255; }\n"
     "fragment float4 green() { return float4(0, 1, 0, 1); }\n"
     "fragment float4 red() { return float4(1, 0, 0, 1); }\n"
     "kernel void square(device uint *out [[buffer(0)]], uint i [[thread_position_in_grid]]) { out[i] = i * i + 1; }\n"
@@ -33,6 +34,7 @@ static NSString *const kSource = @"#include <metal_stdlib>\nusing namespace meta
     "  out[i] = i < 3 ? c.sample(near, kAt[i], level(0)).x : a.sample(near, kAt[i - 3], 1, level(0)).x; }\n";
 static id<MTLDevice> dev;
 static id<MTLCommandQueue> queue;
+static id<MTLCommandBuffer> frame; /* the passes of run() go here, if set */
 static id<MTLLibrary> lib;
 
 static id<MTLTexture> texture(MTLPixelFormat f, NSUInteger w, NSUInteger h, NSUInteger samples) {
@@ -64,10 +66,11 @@ static MTLRenderPassDescriptor *pass(id<MTLTexture> colour, MTLLoadAction load) 
     return d;
 }
 static void run(MTLRenderPassDescriptor *d, void (^draw)(id<MTLRenderCommandEncoder>)) {
-    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLCommandBuffer> cb = frame ? frame : [queue commandBuffer];
     id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:d];
     draw(e);
     [e endEncoding];
+    if (frame) return;
     [cb commit];
     [cb waitUntilCompleted];
     CHECK(cb.status == MTLCommandBufferStatusCompleted, "%s", cb.error.description.UTF8String);
@@ -101,7 +104,7 @@ static void four_samples(NSUInteger w, NSUInteger h) {
     printf("4 samples %lux%lu: %u pixels on the edge\n", (unsigned long)w, (unsigned long)h, mixed);
 }
 /* Samples and their depth kept by one pass for the next, as Maps does: a red slope, then a box behind it and one in front. */
-static void kept_samples(NSUInteger w, NSUInteger h) {
+static void kept_samples(NSUInteger w, NSUInteger h, BOOL together) {
     id<MTLTexture> ms = texture(MTLPixelFormatBGRA8Unorm, w, h, 4), out = texture(MTLPixelFormatBGRA8Unorm, w, h, 1), z = texture(MTLPixelFormatDepth32Float, w, h, 4);
     id<MTLRenderPipelineState> slope = pipeline(@"slope", @"red", MTLPixelFormatBGRA8Unorm, MTLPixelFormatDepth32Float, 0, 4),
                                green = pipeline(@"deep", @"green", MTLPixelFormatBGRA8Unorm, MTLPixelFormatDepth32Float, 0, 4);
@@ -109,6 +112,7 @@ static void kept_samples(NSUInteger w, NSUInteger h) {
     MTLDepthStencilDescriptor *s = [MTLDepthStencilDescriptor new];
     s.depthCompareFunction = MTLCompareFunctionLess, s.depthWriteEnabled = YES;
     id<MTLDepthStencilState> test = [dev newDepthStencilStateWithDescriptor:s];
+    frame = together ? [queue commandBuffer] : nil; /* one command buffer: the driver may draw the three as one */
     for (int i = 0; i < 3; ++i) {
         MTLRenderPassDescriptor *d = pass(ms, i ? MTLLoadActionLoad : MTLLoadActionClear);
         d.depthAttachment.texture = z;
@@ -122,13 +126,44 @@ static void kept_samples(NSUInteger w, NSUInteger h) {
             if (i == 1) { [e setRenderPipelineState:green]; const float deep = 0.75f; [e setVertexBytes:&deep length:4 atIndex:1]; box(e, -1, -1, 1, 1); }
         });
     }
+    [frame commit];
+    [frame waitUntilCompleted];
+    frame = nil;
     CHECK(at(out, 2, h - 3) == RED, "%08x", at(out, 2, h - 3));
     CHECK(at(out, w - 3, 2) == 0xff00ff00u, "%08x", at(out, w - 3, 2));
     unsigned mixed = 0, blue = 0;
     for (NSUInteger y = 0; y < h; ++y)
         for (NSUInteger x = 0; x < w; ++x) { const uint32_t c = at(out, x, y); mixed += c != RED && c != 0xff00ff00u; blue += (c & 0xffu) != 0; }
     CHECK(mixed >= h / 4 && mixed <= 4 * (w + h) && !blue, "%u mixed, %u with the clear colour", mixed, blue);
-    printf("4 samples and depth kept, %lux%lu: %u pixels on the edge, %u with the clear colour\n", (unsigned long)w, (unsigned long)h, mixed, blue);
+    printf("4 samples and depth kept%s, %lux%lu: %u pixels on the edge, %u with the clear colour\n", together ? ", one command buffer" : "", (unsigned long)w, (unsigned long)h, mixed, blue);
+}
+/* pass-test BUNDLE time: a frame as Maps draws it, three passes over the same samples and depth, in one command buffer or in three. */
+static void frame_time(NSUInteger w, NSUInteger h, BOOL together) {
+    id<MTLTexture> ms = texture(MTLPixelFormatBGRA8Unorm, w, h, 4), out = texture(MTLPixelFormatBGRA8Unorm, w, h, 1), z = texture(MTLPixelFormatDepth32Float, w, h, 4);
+    id<MTLRenderPipelineState> green = pipeline(@"deep", @"green", MTLPixelFormatBGRA8Unorm, MTLPixelFormatDepth32Float, 0, 4);
+    enum { WARM = 5, FRAMES = 60 };
+    double start = 0;
+    for (int n = 0; n < WARM + FRAMES; ++n) {
+        if (n == WARM) start = CFAbsoluteTimeGetCurrent();
+        frame = together ? [queue commandBuffer] : nil;
+        for (int i = 0; i < 3; ++i) {
+            MTLRenderPassDescriptor *d = pass(ms, i ? MTLLoadActionLoad : MTLLoadActionClear);
+            d.depthAttachment.texture = z;
+            d.depthAttachment.loadAction = i ? MTLLoadActionLoad : MTLLoadActionClear;
+            d.depthAttachment.storeAction = i == 2 ? MTLStoreActionDontCare : MTLStoreActionStore;
+            if (i == 2) d.colorAttachments[0].resolveTexture = out, d.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+            run(d, ^(id<MTLRenderCommandEncoder> e) {
+                [e setRenderPipelineState:green];
+                const float deep = 0.75f;
+                [e setVertexBytes:&deep length:4 atIndex:1];
+                for (int k = 0; k < (i ? 4 : 300); ++k) box(e, -1, -1 + k * 0.006f, 1, -1 + k * 0.006f + 0.02f);
+            });
+        }
+        [frame commit];
+        [frame waitUntilCompleted];
+    }
+    frame = nil;
+    printf("%lux%lu, %s: %.2f ms a frame\n", (unsigned long)w, (unsigned long)h, together ? "one command buffer" : "three", (CFAbsoluteTimeGetCurrent() - start) * 1000 / FRAMES);
 }
 /* A mask made by a pipeline without a fragment function, in the same pass or kept in memory for the next one. */
 static void mask(BOOL kept, NSUInteger w, NSUInteger h, NSUInteger samples) {
@@ -241,6 +276,59 @@ static void read_and_write(NSUInteger w, NSUInteger h) {
     free(v);
     printf("read and written texture %lux%lu: %u wrong\n", (unsigned long)w, (unsigned long)h, wrong);
 }
+/* Passes in one command buffer that each read what the one before drew, into a new private texture that is let go at once or (reuse) two in turn; the driver may run them
+ * while more are encoded. every: a kernel in between, which has to wait for them. */
+static void chain(NSUInteger w, NSUInteger h, int steps, int every, BOOL reuse) {
+    id<MTLRenderPipelineState> more = pipeline(@"corner", @"more", MTLPixelFormatBGRA8Unorm, 0, 0, 1);
+    id<MTLComputePipelineState> square = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"square"] error:NULL];
+    id<MTLBuffer> squares = [dev newBufferWithLength:256 options:MTLResourceStorageModeShared];
+    id<MTLTexture> out = texture(MTLPixelFormatBGRA8Unorm, w, h, 1);
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:NO];
+    d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    d.storageMode = MTLStorageModePrivate;
+    unsigned wrong = 0;
+    double start = 0;
+    enum { ROUNDS = 12 };
+    for (int round = 0; round < ROUNDS; ++round) {
+        if (round == 2) start = CFAbsoluteTimeGetCurrent();
+        @autoreleasepool {
+            frame = [queue commandBuffer];
+            id<MTLTexture> last = [dev newTextureWithDescriptor:d], spare = [dev newTextureWithDescriptor:d];
+            MTLRenderPassDescriptor *first = pass(last, MTLLoadActionClear);
+            first.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+            run(first, ^(id<MTLRenderCommandEncoder> e) { (void)e; });
+            for (int i = 0; i < steps; ++i) {
+                @autoreleasepool {
+                    id<MTLTexture> next = i == steps - 1 ? out : reuse ? spare : [dev newTextureWithDescriptor:d], from = last;
+                    run(pass(next, MTLLoadActionDontCare), ^(id<MTLRenderCommandEncoder> e) {
+                        [e setRenderPipelineState:more];
+                        [e setFragmentTexture:from atIndex:0];
+                        box(e, -1, -1, 1, 1);
+                    });
+                    spare = last;
+                    last = next;
+                    if (every && i % every == every - 1) {
+                        id<MTLComputeCommandEncoder> c = [frame computeCommandEncoder];
+                        [c setComputePipelineState:square];
+                        [c setBuffer:squares offset:0 atIndex:0];
+                        [c dispatchThreads:MTLSizeMake(64, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+                        [c endEncoding];
+                    }
+                }
+            }
+            [frame commit];
+            [frame waitUntilCompleted];
+            CHECK(frame.status == MTLCommandBufferStatusCompleted, "%s", frame.error.description.UTF8String);
+            frame = nil;
+            const uint32_t want = 0xff000000u | (uint32_t)steps << 16 | (uint32_t)steps * 2 << 8 | (uint32_t)steps * 3;
+            for (NSUInteger y = 0; y < h; y += 7)
+                for (NSUInteger x = 0; x < w; x += 5) wrong += at(out, x, y) != want;
+        }
+    }
+    CHECK(!wrong, "%u wrong", wrong);
+    printf("%d passes on each other, %lux%lu%s%s: %u wrong, %.2f ms\n", steps, (unsigned long)w, (unsigned long)h, every ? ", kernels between" : "", reuse ? ", two textures" : "", wrong,
+           (CFAbsoluteTimeGetCurrent() - start) * 1000 / (ROUNDS - 2));
+}
 static void fill(id<MTLTexture> t, NSUInteger slice, NSUInteger level, float base) {
     const NSUInteger w = t.width >> level, h = t.height >> level;
     float v[64];
@@ -307,13 +395,15 @@ int main(int argc, char **argv) {
         queue = [dev newCommandQueue];
         lib = [dev newLibraryWithSource:kSource options:nil error:&e];
         if (!lib || !queue) return printf("no library: %s\n", e.description.UTF8String), 1;
+        if (argc > 2) return frame_time(2048, 1384, NO), frame_time(2048, 1384, YES), bad != 0;
         four_samples(256, 200); four_samples(70, 45);
-        kept_samples(256, 200); kept_samples(90, 61);
+        kept_samples(256, 200, NO); kept_samples(90, 61, NO); kept_samples(256, 200, YES); kept_samples(1024, 700, YES);
         mask(NO, 64, 64, 1); mask(NO, 200, 120, 1); mask(YES, 64, 64, 1); mask(YES, 200, 120, 1); mask(NO, 128, 128, 4);
         depth();
         small_kernel();
         read_and_write(256, 64); read_and_write(37, 21);
         array(); cube();
+        chain(200, 120, 70, 0, NO); chain(200, 120, 70, 0, YES); chain(64, 64, 70, 9, YES); chain(1280, 800, 30, 0, YES);
         puts(bad ? "FAILED" : "ALL PASS");
     }
     return bad != 0;

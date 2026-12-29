@@ -13,6 +13,7 @@
 #define mfgpu_program_free mfadreno_program_free
 #define mfgpu_pass_run mfadreno_pass_run
 #define mfgpu_knob mfadreno_knob
+#define mfgpu_finish mfadreno_finish
 #else
 #include "mfmali.h"
 #define mfgpu_program mfmali_program
@@ -23,6 +24,7 @@
 #define mfgpu_program_free mfmali_program_free
 #define mfgpu_pass_run mfmali_pass_run
 #define mfgpu_knob mfmali_knob
+#define mfgpu_finish() true /* every pass has ended when mfmali_pass_run returns */
 #endif
 
 #endif

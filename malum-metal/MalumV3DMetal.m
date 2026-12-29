@@ -421,6 +421,7 @@ _Static_assert(sizeof(MalumVertex) == offsetof(MalumMeshVertex, u), "Compact ver
     MalumV3DHeap *_rvHeap;
     NSUInteger _rvHeapOff;
     BOOL _rvNoMap, _rvAliasable;
+    BOOL _rvInPlace; /* WindowServer's: the CPU writes where the GPU reads */
 }
 - (instancetype)initWithDevice:(RavynV3DMTLDevice *)dev conn:(mach_port_t)conn length:(NSUInteger)len;
 - (instancetype)initWithDevice:(RavynV3DMTLDevice *)dev
@@ -4449,7 +4450,12 @@ static void *rv_buf_null_getter(id self, SEL cmd) {
     self = [super init];
     if (!self) return nil;
     _device = dev; _conn = conn; _length = len ? len : 4096;
-    if (gDev.useHwBo && _conn) {
+#ifdef MALUM_HOST_BUFFER_ADOPT
+    /* The CPU back end's buffers are cached host memory, so WindowServer needs no mirrors: QuartzCore draws from buffers of 256 KB, which were copied for
+     * each of some 70 passes a frame, and each copy waited for the pass before. */
+    _rvInPlace = gDev.isWindowServer && _conn;
+#endif
+    if ((gDev.useHwBo || _rvInPlace) && _conn) {
         uint64_t in1 = _length, out3[3] = {0, 0, 0};
         uint32_t oc = 3;
         if (IOConnectCallScalarMethod(_conn, MALUM_CREATE_BUFFER, &in1, 1, out3, &oc) == KERN_SUCCESS) {
@@ -4552,6 +4558,8 @@ static void *rv_buf_null_getter(id self, SEL cmd) {
     [super dealloc];
 }
 - (void *)contents {
+    /* as in Metal, the caller knows when the GPU is done with what it writes over */
+    if (_rvInPlace && _contents) return _contents;
     return rv_buf_cpu(self);
 }
 - (NSUInteger)length { return _length; }
@@ -7740,6 +7748,10 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
 static int rv_ws_air_allows(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipelineState *pso,
                             BOOL dynamicShader);
 static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e);
+/* Has the CPU's view of a buffer mapped. No wait for passes that read it too. */
+static void rv_buf_readable(MalumV3DBuffer *b) {
+    if (b && !(b->_rvInPlace && b->_contents)) rv_buf_cpu(b);
+}
 /* WindowServer: the colour attachment's MTLLoadActionClear when the encoder was made, if no AIR pass
  * has taken it as its load action yet (rv_ws_air_draw): done on the CPU, as -renderCommandEncoder...
  * did before deferring it. Every writer other than an AIR pass calls this first. */
@@ -9347,7 +9359,7 @@ RV_TILE_SETTERS
 - (void)setVertexBuffer:(MalumV3DBuffer *)buf offset:(NSUInteger)off atIndex:(NSUInteger)idx {
     if (idx < 16) {
         malum_assign_retained((id *)&_vbufs[idx], buf, "MalumV3DBuffer");
-        if (_vbufs[idx]) rv_buf_cpu(_vbufs[idx]); /* this encoder reads vertices on the CPU */
+        rv_buf_readable(_vbufs[idx]); /* this encoder reads vertices on the CPU */
         _voffs[idx] = off;
         if (idx < 8) _vertexData[idx].length = 0;
     }
@@ -9364,7 +9376,7 @@ RV_TILE_SETTERS
 - (void)setFragmentBuffer:(MalumV3DBuffer *)buf offset:(NSUInteger)off atIndex:(NSUInteger)idx {
     if (idx < 16) {
         malum_assign_retained((id *)&_fbufs[idx], buf, "MalumV3DBuffer");
-        if (_fbufs[idx]) rv_buf_cpu(_fbufs[idx]);
+        rv_buf_readable(_fbufs[idx]);
         _foffs[idx] = off;
         if (idx < 12) _fragmentData[idx].length = 0;
     }
@@ -12110,12 +12122,17 @@ static int gMalumCommitLog = 0;
                     }
                 }
                 if (!e->_hwPassActive && loadAct == 2 /* MTLLoadActionClear */) {
-                    mfrp_desktop_barrier();
+#ifdef MALUM_HOST_BUFFER_ADOPT
+                    const BOOL hand = NO; /* the pass clears as it loads; rv_ws_clear_now waits by itself */
+#else
+                    const BOOL hand = gIsWindowServer;
+#endif
+                    if (hand || !gIsWindowServer) mfrp_desktop_barrier();
                     MALUM_TRACE("renderEnc clear bpp=%lu bgra=0x%x", (unsigned long)bpp, bgra);
                     MALUM_SHELL_LOG("renderEnc clear %lux%lu(p%lu,io=%p) bgra=0x%08x",
                                     (unsigned long)tex->_width, (unsigned long)tex->_height,
                                     (unsigned long)tex->_pixelFormat, tex->_iosurface, bgra);
-                    if (gIsWindowServer &&
+                    if (hand &&
                         rv_gpu_clear(tex, (float)cc.red, (float)cc.green, (float)cc.blue, (float)cc.alpha)) {
                         rv_cs_mark(tex->_contents, 0);
                     } else if (gIsWindowServer) {

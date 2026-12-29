@@ -1,7 +1,7 @@
 /* mfadreno.h - the CPU back end's (mfcpu) view of the Adreno render path, without Vulkan's or Mesa's headers.
  *
  * A pass Metal has recorded is drawn by Turnip (Mesa's Vulkan driver, scripts/build-turnip.py) in one submission that has ended when
- * mfadreno_pass_run returns. Attachments and textures are the plug-in's own memory, imported into the GPU's address space; the GPU does not see the
+ * mfadreno_pass_run returns, unless the pass may run later; submissions run in the order they were made. Attachments and textures are the plug-in's own memory, imported into the GPU's address space; the GPU does not see the
  * CPU's caches, so this side cleans and invalidates them. Whatever is not supported is refused with a reason before anything is drawn, and the
  * CPU draws the pass. */
 #ifndef MFADRENO_H
@@ -45,6 +45,8 @@ void mfadreno_program_free(struct mfadreno_program *p);
 bool mfadreno_knob(char c);
 /* 1: drawn. 0: refused, nothing was changed. -1: failed on the GPU, the targets are undefined. */
 int mfadreno_pass_run(struct mfrp_pass *pass, char *why, size_t why_size);
+/* Passes with pass->later only are on their way then, and their draws have been taken over. Waits for all of them; false if one failed since the last call. */
+bool mfadreno_finish(void);
 /* The same for compute functions. The program is freed with mfadreno_program_free. grid: threads in all, for one compiled with clip. */
 struct mfadreno_program *mfadreno_kernel_build(const struct mfadreno_kernel_desc *d, char *err, size_t err_size);
 struct mfadreno_program *mfadreno_kernel_cached(const struct mfadreno_kernel_desc *d);

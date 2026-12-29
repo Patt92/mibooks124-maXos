@@ -7,6 +7,7 @@
 
 #include "malum_platform.hpp"
 #include "gpu_driver_sc8180x.hpp"
+#include "display/frame_pace.hpp"
 #include "display/pointer_visibility.hpp"
 #include "pointer_sc8180x.hpp"
 #include "present_sc8180x.hpp"
@@ -18,7 +19,6 @@
 namespace ravyn::display::present {
 namespace {
 
-constexpr uint32_t kFrameUs = 16667u;
 constexpr uint32_t kWriteCombine = 0x400u; /* kIOMapWriteCombineCache */
 
 Composer *composer = nullptr;
@@ -27,7 +27,8 @@ uint64_t *seen = nullptr;  /* WindowServer's last one */
 uint8_t *panel = nullptr;
 uint32_t panel_stride = 0u;
 IOSurfaceRoot *root = nullptr;
-uint64_t last_frame_us = 0u, panel_phys = 0u;
+uint64_t panel_phys = 0u;
+FramePace clock_pace{};
 /* Time from one desktop frame to the next: below 20, 28, 38, 55 ms, longer. A pause of half a second is none. */
 constexpr uint32_t kSteps = 4u, kStepUs[kSteps] = {20000u, 28000u, 38000u, 55000u};
 struct {
@@ -290,12 +291,10 @@ IOReturn submit(task_t task, const Request &wanted) noexcept {
     const uint64_t end = now_usec();
     if (++s_frames <= 4u || !(s_frames & 1023u))
         klog("[MALUM-GUI] frame %u: %llu us by the %s, %s\n", s_frames, end - start, by_gpu ? "GPU" : "CPU", r.desktop ? "desktop" : "pointer");
-    /* WindowServer relies on the display for its pace; without a vertical blank interrupt the clock has to do. The pointer's swaps come from a thread
-     * with a pace of its own; sleeping here for them would hold up the next frame. */
+    /* The pointer's swaps come from a thread with a pace of its own. */
     if (r.desktop) {
         note_pace(end);
-        if (end - last_frame_us < kFrameUs) kpi_IOSleep(static_cast<uint32_t>((kFrameUs - (end - last_frame_us)) / 1000u));
-        last_frame_us = now_usec();
+        if (const uint32_t early = clock_pace.wait_us(end); early >= 1000u) kpi_IOSleep(early / 1000u);
     }
     return rc;
 }
