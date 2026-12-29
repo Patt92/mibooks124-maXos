@@ -108,6 +108,7 @@ static bool will_write(struct recorder *r, uint32_t handle, const struct mfadren
     if (r->nwritten == MAX_RANGES) return refuse(r, "too many written ranges");
     flush(r, handle, im, offset, bytes);
     r->written[r->nwritten++] = (struct range){handle, offset, bytes};
+    mfadreno_copies_stale(handle);
     return true;
 }
 
@@ -143,32 +144,42 @@ static bool linear_image(struct recorder *r, const struct mfadreno_import *im, u
     return true;
 }
 
-/* A texture the GPU cannot read where it lies (mip levels, depth slices, narrow rows) is copied into an image of the driver first. */
+/* A texture the GPU cannot read where it lies (mip levels, layers, depth slices, narrow rows) is copied into an image of the driver first. */
 static bool copied_image(struct recorder *r, const struct mfadreno_import *im, const struct mfcs_texture *t, VkFormat format, uint32_t bpp, VkImageView *view) {
-    const uint32_t levels = MAX(t->levels, 1u), depth = t->kind == MFCS_TEX_3D ? MAX(t->layers, 1u) : 1u;
+    const uint32_t levels = MAX(t->levels, 1u), count = MAX(t->layers, 1u), depth = t->kind == MFCS_TEX_3D ? count : 1u, layers = t->kind == MFCS_TEX_3D ? 1u : count;
+    bool known;
     struct mfadreno_image image;
     VkBufferImageCopy copy[MFCS_MAX_LEVELS];
-    if (!mfadreno_scratch_image(format, t->width, t->height, depth, levels, t->swizzle, USE_READ, r->serial, &image)) return refuse(r, "no memory for a texture");
+    if (!mfadreno_copy_image(format, t, count, levels, r->serial, &known, &image)) return refuse(r, "no memory for a texture");
+    *view = image.view;
+    if (known) return true;
     for (uint32_t l = 0; l < levels; ++l) {
         const uint64_t offset = l ? t->level_offset[l] : t->offset;
         const uint32_t pitch = l ? t->level_pitch[l] : t->pitch, w = MAX(t->width >> l, 1u), h = MAX(t->height >> l, 1u), d = MAX(depth >> l, 1u);
-        const uint64_t bytes = (uint64_t)pitch * h * d;
+        const uint64_t bytes = (uint64_t)pitch * h * d * layers;
         if (pitch % bpp || (im->skew + offset) % bpp || offset > im->bytes || bytes > im->bytes - offset)
             return refuse(r, "texture level %u: pitch %u at %llu", l, pitch, (unsigned long long)offset);
         flush(r, t->handle, im, offset, bytes);
         copy[l] = (VkBufferImageCopy){.bufferOffset = im->skew + offset, .bufferRowLength = pitch / bpp, .bufferImageHeight = h,
-                                      .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1}, .imageExtent = {w, h, d}};
+                                      .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, layers}, .imageExtent = {w, h, d}};
     }
     VkImageMemoryBarrier to = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-        .newLayout = VK_IMAGE_LAYOUT_GENERAL, .image = image.image, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1}};
+        .newLayout = VK_IMAGE_LAYOUT_GENERAL, .image = image.image, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, layers}};
     vk.CmdPipelineBarrier(r->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &to);
     vk.CmdCopyBufferToImage(r->cb, im->buffer, image.image, VK_IMAGE_LAYOUT_GENERAL, levels, copy);
     to.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     to.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     to.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
     vk.CmdPipelineBarrier(r->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &to);
-    *view = image.view;
     return true;
+}
+
+static bool kind_fits(const struct mfcs_texture *t) {
+    const bool square = t->width == t->height;
+    return t->kind == MFCS_TEX_2D           ? t->layers <= 1
+           : t->kind == MFCS_TEX_CUBE       ? square && t->layers == 6
+           : t->kind == MFCS_TEX_CUBE_ARRAY ? square && t->layers && t->layers % 6 == 0
+                                            : t->kind == MFCS_TEX_3D || t->kind == MFCS_TEX_2D_ARRAY;
 }
 
 static bool texture_view(struct recorder *r, const struct mfcs_texture *t, VkImageView *view) {
@@ -179,7 +190,7 @@ static bool texture_view(struct recorder *r, const struct mfcs_texture *t, VkIma
         }
     const VkFormat format = mfadreno_pixel_format(t->pixel_format);
     const uint32_t bpp = mfcpu_format_bytes(t->pixel_format);
-    if (!format || !bpp || (t->kind != MFCS_TEX_2D && t->kind != MFCS_TEX_3D) || (t->kind == MFCS_TEX_2D && t->layers > 1) || t->levels > MFCS_MAX_LEVELS)
+    if (!format || !bpp || !kind_fits(t) || t->levels > MFCS_MAX_LEVELS)
         return refuse(r, "texture of format %u, kind %u, %ux%u, %u layers, %u levels", t->pixel_format, t->kind, t->width, t->height, t->layers, t->levels);
     if (r->nviews == MAX_VIEWS) return refuse(r, "more than %u textures in a pass", MAX_VIEWS);
     const struct mfadreno_import *im = object(r, t->handle, t->offset, (uint64_t)t->pitch * (t->height - 1u) + t->width * bpp);
@@ -211,7 +222,7 @@ static bool stored_view(struct recorder *r, const struct mfcs_texture *t, VkImag
         struct mfadreno_image image;
         if (t->pitch % bpp || (im->skew + t->offset) % MAX(bpp, 4u) || r->nstored == 16)
             return refuse(r, "writes a texture with pitch %u at offset %u", t->pitch, t->offset);
-        if (!mfadreno_scratch_image(format, t->width, t->height, 1, 1, 0, USE_STORED, r->serial, &image)) return refuse(r, "no memory for a texture");
+        if (!mfadreno_scratch_image(format, t->width, t->height, MFCS_TEX_2D, 1, 1, 0, USE_STORED, r->serial, &image)) return refuse(r, "no memory for a texture");
         if (!will_write(r, t->handle, im, t->offset, bytes)) return false;
         const VkBufferImageCopy copy = {.bufferOffset = im->skew + t->offset, .bufferRowLength = t->pitch / bpp, .bufferImageHeight = t->height,
                                         .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {t->width, t->height, 1}};
@@ -291,7 +302,7 @@ static bool bind_stage(struct recorder *r, const struct mfadreno_stage *st, cons
             if (!stored_view(r, &b->textures[i], &images[k].imageView)) return false;
             WRITE(BIND_STORE + i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &images[k]);
             ++k;
-            continue;
+            if (!(st->reread >> i & 1)) continue;
         }
         if (!(st->air.texture_mask >> i & 1)) continue;
         VkImageView view = VK_NULL_HANDLE; /* an unbound slot reads zero */
@@ -496,7 +507,7 @@ static bool stand_in(struct recorder *r, unsigned i, const struct mfrp_attachmen
     struct mfadreno_image image;
     if (c->pitch % bpp || (im->skew + c->offset) % MAX(bpp, 4u))
         return refuse(r, "colour attachment of format %u with pitch %u at offset %u", c->pixel_format, c->pitch, c->offset);
-    if (!mfadreno_scratch_image(format, r->pass->d.width, r->pass->d.height, 1, 1, 0, USE_ATTACHMENT, r->serial, &image)) return refuse(r, "no memory for a colour attachment");
+    if (!mfadreno_scratch_image(format, r->pass->d.width, r->pass->d.height, MFCS_TEX_2D, 1, 1, 0, USE_ATTACHMENT, r->serial, &image)) return refuse(r, "no memory for a colour attachment");
     *s = (struct stand_in){image.image, im->buffer,
         {.bufferOffset = im->skew + c->offset + (uint64_t)at.offset.y * c->pitch + (uint64_t)at.offset.x * bpp, .bufferRowLength = c->pitch / bpp,
          .bufferImageHeight = at.extent.height, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageOffset = {at.offset.x, at.offset.y, 0},
@@ -539,11 +550,17 @@ static bool target_4x(struct recorder *r, unsigned i, VkFormat format, uint32_t 
     const struct mfrp_pass *pass = r->pass;
     const struct mfrp_attachment *c = &pass->d.color[i];
     struct mfadreno_image image;
-    if (c->load == 1 || c->store) return refuse(r, "4 samples per pixel in memory (load %u, store %u)", c->load, c->store);
-    if (!mfadreno_scratch_image(format, pass->d.width, pass->d.height, 1, 1, 0, USE_ATTACHMENT_4X, r->serial, &image))
+    bool known = false;
+    if (c->load == 1 || c->store ? !mfadreno_kept_image(format, pass->d.width, pass->d.height, c->handle, c->offset, r->serial, &known, &image)
+                                 : !mfadreno_scratch_image(format, pass->d.width, pass->d.height, MFCS_TEX_2D, 1, 1, 0, USE_ATTACHMENT_4X, r->serial, &image))
         return refuse(r, "no memory for a target of 4 samples");
+    if (c->load == 1 && !known) return refuse(r, "loads 4 samples per pixel that no pass on the GPU left");
+    if (known)
+        image_barrier(r, image.image, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
     r->target_views[i] = image.view;
-    a->storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    if (c->load != 1 && c->load != 2) a->loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    a->storeOp = c->store ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
     if (!pass->color[i].do_resolve) return true;
     struct mfrp_attachment to = *c;
     to.handle = c->resolve_handle, to.offset = c->resolve_offset, to.pitch = c->resolve_pitch, to.load = 2;
@@ -583,7 +600,6 @@ static bool colour_targets(struct recorder *r, VkRect2D at, VkRenderingAttachmen
         *count = i + 1;
         if (pass->d.samples == 4) {
             if (!target_4x(r, i, format, bpp, at, &a[i])) return false;
-            if (c->load != 2) a[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
             a[i].imageView = r->target_views[i];
             continue;
         }
@@ -605,8 +621,8 @@ static bool colour_targets(struct recorder *r, VkRect2D at, VkRenderingAttachmen
 static bool zs_memory(struct recorder *r, unsigned stencil, VkImage image, VkRect2D at) {
     const struct mfrp_attachment *a = stencil ? &r->pass->d.stencil : &r->pass->d.depth;
     const uint32_t bpp = stencil ? 1u : 4u;
-    if (a->load != 1 && !kept(a)) return true;
-    if (!a->handle || r->pass->d.samples == 4 || a->pixel_format != (stencil ? 253u : 252u) || a->pitch % bpp || a->offset % 4u)
+    if ((a->load != 1 && !kept(a)) || r->pass->d.samples == 4) return true; /* 4 samples: they stay in the image */
+    if (!a->handle || a->pixel_format != (stencil ? 253u : 252u) || a->pitch % bpp || a->offset % 4u)
         return refuse(r, "%s of format %u, %u samples, in memory (load %u, store %u)", stencil ? "stencil" : "depth", a->pixel_format, r->pass->d.samples,
                       a->load, a->store);
     const uint64_t first = (uint64_t)at.offset.y * a->pitch + (uint64_t)at.offset.x * bpp;
@@ -639,10 +655,20 @@ static bool depth_targets(struct recorder *r, VkRect2D at, VkRenderingAttachment
     *has_s |= kept(t) && t->load == 2;
     if (!*has_z && !*has_s) return true;
     struct mfadreno_image image;
-    if (!mfadreno_scratch_image(zs_format(r->pass), r->pass->d.width, r->pass->d.height, 1, 1, 0, r->pass->d.samples == 4 ? USE_ATTACHMENT_4X : USE_ATTACHMENT,
-                                r->serial, &image))
+    const struct mfrp_attachment *const memory = d->pixel_format ? d : t;
+    const bool ms = r->pass->d.samples == 4, loaded = (*has_z && d->load == 1) || (*has_s && t->load == 1);
+    const bool stays = ms && memory->handle && (loaded || kept(d) || kept(t));
+    bool known = false;
+    if (stays ? !mfadreno_kept_image(zs_format(r->pass), r->pass->d.width, r->pass->d.height, memory->handle, memory->offset, r->serial, &known, &image)
+              : !mfadreno_scratch_image(zs_format(r->pass), r->pass->d.width, r->pass->d.height, MFCS_TEX_2D, 1, 1, 0, ms ? USE_ATTACHMENT_4X : USE_ATTACHMENT, r->serial,
+                                        &image))
         return refuse(r, "no memory for depth");
-    zs_barrier(r, image.image, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    if (ms && loaded && !known) return refuse(r, "loads depth of 4 samples that no pass on the GPU left");
+    if (known)
+        zs_barrier(r, image.image, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                   VK_ACCESS_TRANSFER_WRITE_BIT);
+    else
+        zs_barrier(r, image.image, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
     if ((*has_z && !zs_memory(r, 0, image.image, at)) || (*has_s && !zs_memory(r, 1, image.image, at))) return false;
     zs_barrier(r, image.image, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
@@ -654,8 +680,8 @@ static bool depth_targets(struct recorder *r, VkRect2D at, VkRenderingAttachment
     *s = *z;
     if (d->load == 1) z->loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
     if (t->load == 1) s->loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    if (r->zs[0].image) z->storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    if (r->zs[1].image) s->storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    if (r->zs[0].image || (stays && kept(d))) z->storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    if (r->zs[1].image || (stays && kept(t))) s->storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     z->clearValue.depthStencil.depth = d->load == 2 ? (float)d->clear[0] : 1.0f;
     s->clearValue.depthStencil.stencil = t->load == 2 ? (uint32_t)t->clear[1] : 0;
     return true;
@@ -790,12 +816,19 @@ int mfadreno_kernel_run(const struct mfadreno_program *p, const struct mfcs_bind
         }
     }
     clean(r);
+    mfadreno_images_done(r->serial, result == 1);
     mfadreno_unlock();
     return result;
 }
 void mfadreno_kernel_writes(const struct mfadreno_program *p, uint32_t *textures, uint32_t *buffers) {
     *textures = p->vs.stored;
     *buffers = p->vs.written;
+}
+
+/* The CPU draws the pass: the samples in the images are not what its memory holds after that. */
+static void kept_lost(const struct mfrp_pass_desc *d) {
+    for (unsigned i = 0; d->samples == 4 && i < MFRP_MAX_RTS; ++i) mfadreno_kept_lost(d->color[i].handle);
+    if (d->samples == 4) mfadreno_kept_lost(d->depth.handle), mfadreno_kept_lost(d->stencil.handle);
 }
 
 int mfadreno_pass_run(struct mfrp_pass *pass, char *why, size_t why_size) {
@@ -834,6 +867,8 @@ int mfadreno_pass_run(struct mfrp_pass *pass, char *why, size_t why_size) {
         }
     }
     clean(r);
+    mfadreno_images_done(r->serial, result == 1);
+    if (!result) kept_lost(&pass->d);
     mfadreno_unlock();
     return result;
 }

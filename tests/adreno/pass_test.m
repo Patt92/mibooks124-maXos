@@ -16,8 +16,21 @@ static NSString *const kSource = @"#include <metal_stdlib>\nusing namespace meta
     "vertex V corner(uint i [[vertex_id]], constant float4 &box [[buffer(0)]]) {\n"
     "  float2 p = float2(i & 1 ? box.z : box.x, i & 2 ? box.w : box.y); return {float4(p, 0.5, 1)}; }\n"
     "vertex V slope(uint i [[vertex_id]]) { float2 p[3] = {{-1, -1}, {1, -1}, {-1, 1}}; return {float4(p[i], 0.5, 1)}; }\n"
+    "vertex V deep(uint i [[vertex_id]], constant float4 &box [[buffer(0)]], constant float &z [[buffer(1)]]) {\n"
+    "  return {float4(i & 1 ? box.z : box.x, i & 2 ? box.w : box.y, z, 1)}; }\n"
+    "fragment float4 green() { return float4(0, 1, 0, 1); }\n"
     "fragment float4 red() { return float4(1, 0, 0, 1); }\n"
-    "kernel void square(device uint *out [[buffer(0)]], uint i [[thread_position_in_grid]]) { out[i] = i * i + 1; }\n";
+    "kernel void square(device uint *out [[buffer(0)]], uint i [[thread_position_in_grid]]) { out[i] = i * i + 1; }\n"
+    "kernel void twice(texture2d<float, access::read_write> t [[texture(0)]], uint2 p [[thread_position_in_grid]]) {\n"
+    "  t.write(t.read(p) * 2 + 1, p); }\n"
+    "constexpr sampler near(filter::nearest, mip_filter::nearest);\n"
+    "kernel void layers(texture2d_array<float> t [[texture(0)]], device float *out [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {\n"
+    "  const uint2 q(p.x, p.y % 8);\n"
+    "  out[p.y * 8 + p.x] = t.sample(near, (float2(q) + 0.5) / 8, p.y / 8, level(0)).x + 1000 * t.read(q / 2, p.y / 8, 1).x; }\n"
+    "constant float3 kAt[3] = {{1, 0.5, 0.5}, {-1, 0.5, 0.5}, {0.5, 1, 0.5}};\n"
+    "kernel void cubes(texturecube<float> c [[texture(0)]], texturecube_array<float> a [[texture(1)]], device float *out [[buffer(0)]],\n"
+    "                  uint i [[thread_position_in_grid]]) {\n"
+    "  out[i] = i < 3 ? c.sample(near, kAt[i], level(0)).x : a.sample(near, kAt[i - 3], 1, level(0)).x; }\n";
 static id<MTLDevice> dev;
 static id<MTLCommandQueue> queue;
 static id<MTLLibrary> lib;
@@ -86,6 +99,36 @@ static void four_samples(NSUInteger w, NSUInteger h) {
         for (NSUInteger x = 0; x < w; ++x) { const uint32_t c = at(out, x, i); mixed += c != RED && c != BLUE; }
     CHECK(mixed >= h / 4 && mixed <= 4 * (w + h), "%u pixels between the colours", mixed);
     printf("4 samples %lux%lu: %u pixels on the edge\n", (unsigned long)w, (unsigned long)h, mixed);
+}
+/* Samples and their depth kept by one pass for the next, as Maps does: a red slope, then a box behind it and one in front. */
+static void kept_samples(NSUInteger w, NSUInteger h) {
+    id<MTLTexture> ms = texture(MTLPixelFormatBGRA8Unorm, w, h, 4), out = texture(MTLPixelFormatBGRA8Unorm, w, h, 1), z = texture(MTLPixelFormatDepth32Float, w, h, 4);
+    id<MTLRenderPipelineState> slope = pipeline(@"slope", @"red", MTLPixelFormatBGRA8Unorm, MTLPixelFormatDepth32Float, 0, 4),
+                               green = pipeline(@"deep", @"green", MTLPixelFormatBGRA8Unorm, MTLPixelFormatDepth32Float, 0, 4);
+    if (!slope || !green) return;
+    MTLDepthStencilDescriptor *s = [MTLDepthStencilDescriptor new];
+    s.depthCompareFunction = MTLCompareFunctionLess, s.depthWriteEnabled = YES;
+    id<MTLDepthStencilState> test = [dev newDepthStencilStateWithDescriptor:s];
+    for (int i = 0; i < 3; ++i) {
+        MTLRenderPassDescriptor *d = pass(ms, i ? MTLLoadActionLoad : MTLLoadActionClear);
+        d.depthAttachment.texture = z;
+        d.depthAttachment.clearDepth = 1;
+        d.depthAttachment.loadAction = i ? MTLLoadActionLoad : MTLLoadActionClear;
+        d.depthAttachment.storeAction = i == 2 ? MTLStoreActionDontCare : MTLStoreActionStore;
+        if (i == 2) d.colorAttachments[0].resolveTexture = out, d.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+        run(d, ^(id<MTLRenderCommandEncoder> e) {
+            [e setDepthStencilState:test];
+            if (i == 0) { [e setRenderPipelineState:slope]; [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; }
+            if (i == 1) { [e setRenderPipelineState:green]; const float deep = 0.75f; [e setVertexBytes:&deep length:4 atIndex:1]; box(e, -1, -1, 1, 1); }
+        });
+    }
+    CHECK(at(out, 2, h - 3) == RED, "%08x", at(out, 2, h - 3));
+    CHECK(at(out, w - 3, 2) == 0xff00ff00u, "%08x", at(out, w - 3, 2));
+    unsigned mixed = 0, blue = 0;
+    for (NSUInteger y = 0; y < h; ++y)
+        for (NSUInteger x = 0; x < w; ++x) { const uint32_t c = at(out, x, y); mixed += c != RED && c != 0xff00ff00u; blue += (c & 0xffu) != 0; }
+    CHECK(mixed >= h / 4 && mixed <= 4 * (w + h) && !blue, "%u mixed, %u with the clear colour", mixed, blue);
+    printf("4 samples and depth kept, %lux%lu: %u pixels on the edge, %u with the clear colour\n", (unsigned long)w, (unsigned long)h, mixed, blue);
 }
 /* A mask made by a pipeline without a fragment function, in the same pass or kept in memory for the next one. */
 static void mask(BOOL kept, NSUInteger w, NSUInteger h, NSUInteger samples) {
@@ -169,6 +212,88 @@ static void small_kernel(void) {
     CHECK(!wrong, "%u wrong", wrong);
     printf("kernel of 64 threads: %u wrong\n", wrong);
 }
+/* A kernel that reads a texture and writes it, twice. */
+static void read_and_write(NSUInteger w, NSUInteger h) {
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float width:w height:h mipmapped:NO];
+    d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    d.storageMode = MTLStorageModeShared;
+    id<MTLTexture> t = [dev newTextureWithDescriptor:d];
+    NSError *e = nil;
+    id<MTLComputePipelineState> p = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"twice"] error:&e];
+    CHECK(t && p, "%s", e.description.UTF8String);
+    float *v = malloc(w * h * 4);
+    for (NSUInteger i = 0; i < w * h; ++i) v[i] = i;
+    [t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:v bytesPerRow:w * 4];
+    for (int i = 0; i < 2; ++i) {
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLComputeCommandEncoder> c = [cb computeCommandEncoder];
+        [c setComputePipelineState:p];
+        [c setTexture:t atIndex:0];
+        [c dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        [c endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+    }
+    [t getBytes:v bytesPerRow:w * 4 fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
+    unsigned wrong = 0;
+    for (NSUInteger i = 0; i < w * h; ++i) wrong += v[i] != 4.0f * i + 3.0f;
+    CHECK(!wrong, "%u wrong; the first four %g %g %g %g instead of 3 7 11 15", wrong, v[0], v[1], v[2], v[3]);
+    free(v);
+    printf("read and written texture %lux%lu: %u wrong\n", (unsigned long)w, (unsigned long)h, wrong);
+}
+static void fill(id<MTLTexture> t, NSUInteger slice, NSUInteger level, float base) {
+    const NSUInteger w = t.width >> level, h = t.height >> level;
+    float v[64];
+    for (NSUInteger i = 0; i < w * h; ++i) v[i] = base + i;
+    [t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:level slice:slice withBytes:v bytesPerRow:w * 4 bytesPerImage:0];
+}
+static id<MTLBuffer> compute(NSString *name, NSArray<id<MTLTexture>> *textures, MTLSize grid) {
+    NSError *e = nil;
+    id<MTLComputePipelineState> p = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:name] error:&e];
+    CHECK(p, "%s", e.description.UTF8String);
+    id<MTLBuffer> out = [dev newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLComputeCommandEncoder> c = [cb computeCommandEncoder];
+    [c setComputePipelineState:p];
+    for (NSUInteger i = 0; i < textures.count; ++i) [c setTexture:textures[i] atIndex:i];
+    [c setBuffer:out offset:0 atIndex:0];
+    [c dispatchThreads:grid threadsPerThreadgroup:MTLSizeMake(8, 1, 1)];
+    [c endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    return out;
+}
+static id<MTLTexture> stack(MTLTextureType type, NSUInteger size, NSUInteger levels, NSUInteger length) {
+    MTLTextureDescriptor *d = [MTLTextureDescriptor new];
+    d.textureType = type, d.pixelFormat = MTLPixelFormatR32Float, d.width = d.height = size, d.mipmapLevelCount = levels, d.arrayLength = length;
+    d.usage = MTLTextureUsageShaderRead, d.storageMode = MTLStorageModeShared;
+    return [dev newTextureWithDescriptor:d];
+}
+/* Layers with a second mip level; read again unchanged, and after one layer has changed. */
+static void array(void) {
+    id<MTLTexture> t = stack(MTLTextureType2DArray, 8, 2, 3);
+    float base[3] = {0, 100, 200};
+    for (NSUInteger i = 0; i < 3; ++i) fill(t, i, 0, base[i]), fill(t, i, 1, base[i]);
+    for (int round = 0; round < 3; ++round) {
+        if (round == 2) base[1] = 500, fill(t, 1, 0, 500), fill(t, 1, 1, 500);
+        const float *v = compute(@"layers", @[t], MTLSizeMake(8, 24, 1)).contents;
+        unsigned wrong = 0;
+        for (unsigned y = 0; y < 24; ++y)
+            for (unsigned x = 0; x < 8; ++x)
+                wrong += v[y * 8 + x] != base[y / 8] + y % 8 * 8 + x + 1000 * (base[y / 8] + y % 8 / 2 * 4 + x / 2);
+        CHECK(!wrong, "%u wrong", wrong);
+        printf("array of 3 layers, round %d: %u wrong\n", round, wrong);
+    }
+}
+static void cube(void) {
+    id<MTLTexture> c = stack(MTLTextureTypeCube, 2, 1, 1), a = stack(MTLTextureTypeCubeArray, 2, 1, 2);
+    for (NSUInteger i = 0; i < 6; ++i) fill(c, i, 0, 10 * i);
+    for (NSUInteger i = 0; i < 12; ++i) fill(a, i, 0, 100 + 10 * i);
+    const float *v = compute(@"cubes", @[c, a], MTLSizeMake(6, 1, 1)).contents;
+    static const float want[6] = {0, 11, 23, 160, 171, 183}; /* texels (0, 0), (1, 0) and (1, 1) of the faces +x, -x and +y */
+    for (unsigned i = 0; i < 6; ++i) CHECK(v[i] == want[i], "cube %u: %g instead of %g", i, v[i], want[i]);
+    printf("cube and array of cubes: %g %g %g %g %g %g\n", v[0], v[1], v[2], v[3], v[4], v[5]);
+}
 int main(int argc, char **argv) {
     @autoreleasepool {
         setbuf(stdout, NULL);
@@ -183,9 +308,12 @@ int main(int argc, char **argv) {
         lib = [dev newLibraryWithSource:kSource options:nil error:&e];
         if (!lib || !queue) return printf("no library: %s\n", e.description.UTF8String), 1;
         four_samples(256, 200); four_samples(70, 45);
+        kept_samples(256, 200); kept_samples(90, 61);
         mask(NO, 64, 64, 1); mask(NO, 200, 120, 1); mask(YES, 64, 64, 1); mask(YES, 200, 120, 1); mask(NO, 128, 128, 4);
         depth();
         small_kernel();
+        read_and_write(256, 64); read_and_write(37, 21);
+        array(); cube();
         puts(bad ? "FAILED" : "ALL PASS");
     }
     return bad != 0;

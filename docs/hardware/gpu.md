@@ -9,9 +9,11 @@
 | Cache for finished programs | ✅ |
 | Isolation between programs | ✅ |
 | Restart after a hang | ✅ |
-| 4x MSAA, masks without a fragment function, depth and stencil kept in memory | ✅ |
-| Layered targets, cube and array textures, kept 4x samples, combined depth and stencil in memory (drawn by the CPU) | ❌ |
-| Kernels that read a texture they write, argument buffers (computed by the CPU) | ❌ |
+| 4x MSAA, also kept from pass to pass, masks without a fragment function, depth and stencil kept in memory | ✅ |
+| Cube and array textures to read | ✅ |
+| Layered targets, combined depth and stencil in memory (drawn by the CPU) | ❌ |
+| Kernels that read a texture they write | ✅ |
+| Kernels with argument buffers (computed by the CPU) | ❌ |
 
 ## How it works
 
@@ -32,7 +34,8 @@
 - **Row pitch:** a colour target whose pitch the GPU cannot use is drawn into an image of the driver and copied back.
 - **Byte order:** the end of a window's memory is exact, so images whose height is no multiple of the GPU's blocks are loaded by a draw instead of the usual
   copy. For BGRA that draw has to undo the byte order ([turnip.patch](../../malum-metal/mesa/patches/turnip.patch)); otherwise red and blue change places.
-- **4 samples:** the samples live in an image of the driver, and the average goes to the resolve texture. A pass that loads or keeps the samples is the CPU's.
+- **Copied textures:** mip levels, layers, cubes and narrow rows are copied into an image of the driver. The copy is used again until the texture's contents change.
+- **4 samples:** the samples live in an image of the driver, and the average goes to the resolve texture. Samples and depth that a pass keeps stay in that image for the next pass, until the texture's memory is given back; they are never written to the memory itself. If the CPU has to draw a pass in between, the samples in the image are dropped.
 - **Shutdown:** the GMU has to be told to slumber before its power goes; otherwise its next start times out.
 
 ## Settings

@@ -21,6 +21,7 @@ struct lowering {
     struct mfadreno_stage *st;
     uint32_t block[2], tg_offset[MF_AIR_MAX_TG_BUFFERS];
     uint32_t sampled;
+    bool texture_fence;
     const char *why;
 };
 
@@ -106,6 +107,7 @@ static bool lower_intrinsic(nir_builder *b, nir_intrinsic_instr *in, void *data)
     case nir_intrinsic_barrier: {
         if (nir_intrinsic_execution_scope(in) != SCOPE_NONE) l->st->barriers = true;
         const nir_variable_mode modes = nir_intrinsic_memory_modes(in);
+        l->texture_fence |= (modes & nir_var_image) != 0;
         if (!(modes & nir_var_mem_ssbo)) return false;
         nir_intrinsic_set_memory_modes(in, modes | nir_var_mem_global); /* buffers are reached by address */
         return true;
@@ -142,7 +144,9 @@ const char *mfadreno_lower_kernel(struct nir_shader *s, const struct mfadreno_ke
     }
     nir_shader_intrinsics_pass(s, lower_intrinsic, nir_metadata_control_flow, &l);
     if (!l.why) nir_shader_tex_pass(s, see_texture, nir_metadata_all, &l);
-    if (!l.why && (l.sampled & st->stored)) l.why = "reads a texture it writes";
+    /* Reads go through a view of their own and see what was there before the dispatch. Metal promises more only after a fence for textures. */
+    if (!l.why && (l.sampled & st->stored) && l.texture_fence) l.why = "reads back what it has written to a texture";
+    st->reread = l.sampled & st->stored;
     if (!l.why && d->clip && st->barriers) l.why = "has barriers in incomplete threadgroups";
     return l.why;
 }

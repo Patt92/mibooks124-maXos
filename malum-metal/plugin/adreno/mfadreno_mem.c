@@ -108,11 +108,13 @@ const struct mfadreno_import *mfadreno_object(uint32_t handle, uint32_t serial, 
     return NULL;
 }
 
+static void drop_kept(uint32_t handle);
 void mfadreno_dev_forget(uint32_t handle) {
     if (!handle || !vk.device) return;
     mfadreno_lock();
     for (unsigned i = 0; i < MAX_IMPORTS; ++i)
         if (imports[i].handle == handle) drop_import(&imports[i]);
+    drop_kept(handle);
     mfadreno_unlock();
 }
 
@@ -177,11 +179,15 @@ VkComponentMapping mfadreno_swizzle(uint32_t swizzle) {
 
 struct scratch {
     VkFormat format;
-    uint32_t w, h, depth, levels, swizzle, serial;
+    uint32_t w, h, kind, count, levels, swizzle, serial;
     enum mfadreno_use use;
     VkDeviceMemory memory;
     uint64_t bytes;
     struct mfadreno_image im;
+    uint32_t owner; /* 0: for any pass; else the memory whose 4x samples, or a copy of which, it holds */
+    uint64_t owner_offset;
+    uint64_t gen;   /* a copy: the texture's contents (mfcs.h) it was made from */
+    bool filled;    /* the pass that puts them here has run */
 };
 static struct scratch images[MAX_IMAGES];
 static uint64_t image_bytes;
@@ -201,13 +207,28 @@ static VkImageAspectFlags aspect(VkFormat f) {
                                                 : VK_IMAGE_ASPECT_COLOR_BIT;
 }
 
-bool mfadreno_scratch_image(VkFormat format, uint32_t w, uint32_t h, uint32_t depth, uint32_t levels, uint32_t swizzle, enum mfadreno_use use, uint32_t serial,
-                            struct mfadreno_image *out) {
+static bool same_shape(const struct scratch *s, VkFormat format, uint32_t w, uint32_t h, uint32_t kind, uint32_t count, uint32_t levels, uint32_t swizzle,
+                       enum mfadreno_use use) {
+    return s->format == format && s->w == w && s->h == h && s->kind == kind && s->count == count && s->levels == levels && s->swizzle == swizzle &&
+           s->use == use;
+}
+
+static VkImageViewType view_type(uint32_t kind) {
+    switch (kind) {
+    case MFCS_TEX_2D_ARRAY: return VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+    case MFCS_TEX_3D: return VK_IMAGE_VIEW_TYPE_3D;
+    case MFCS_TEX_CUBE: return VK_IMAGE_VIEW_TYPE_CUBE;
+    case MFCS_TEX_CUBE_ARRAY: return VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
+    default: return VK_IMAGE_VIEW_TYPE_2D;
+    }
+}
+
+bool mfadreno_scratch_image(VkFormat format, uint32_t w, uint32_t h, uint32_t kind, uint32_t count, uint32_t levels, uint32_t swizzle, enum mfadreno_use use,
+                            uint32_t serial, struct mfadreno_image *out) {
     struct scratch *slot = NULL;
     for (unsigned i = 0; i < MAX_IMAGES; ++i) {
         struct scratch *s = &images[i];
-        if (s->format == format && s->w == w && s->h == h && s->depth == depth && s->levels == levels && s->swizzle == swizzle &&
-            s->use == use && s->serial != serial) {
+        if (same_shape(s, format, w, h, kind, count, levels, swizzle, use) && s->serial != serial && !s->owner) {
             s->serial = serial;
             *out = s->im;
             return true;
@@ -217,14 +238,16 @@ bool mfadreno_scratch_image(VkFormat format, uint32_t w, uint32_t h, uint32_t de
     while (!slot || image_bytes > kMostImages) {
         struct scratch *old = NULL;
         for (unsigned i = 0; i < MAX_IMAGES; ++i)
-            if (images[i].format && images[i].serial != serial && (!old || images[i].serial < old->serial)) old = &images[i];
+            if (images[i].format && images[i].serial != serial && (!images[i].owner || images[i].gen) && (!old || images[i].serial < old->serial)) old = &images[i];
         if (!old) break;
         drop_image(old);
         if (!slot) slot = old;
     }
     if (!slot) return false;
-    const VkImageCreateInfo info = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = depth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D,
-        .format = format, .extent = {w, h, depth}, .mipLevels = levels, .arrayLayers = 1,
+    const bool volume = kind == MFCS_TEX_3D, cube = kind == MFCS_TEX_CUBE || kind == MFCS_TEX_CUBE_ARRAY;
+    const VkImageCreateInfo info = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .flags = cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0,
+        .imageType = volume ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D, .format = format, .extent = {w, h, volume ? count : 1}, .mipLevels = levels,
+        .arrayLayers = volume ? 1 : count,
         .samples = use == USE_ATTACHMENT_4X ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT,
         .usage = use == USE_STORED                             ? VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
                  : use == USE_READ                             ? VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
@@ -234,14 +257,14 @@ bool mfadreno_scratch_image(VkFormat format, uint32_t w, uint32_t h, uint32_t de
                                                                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
                                                                : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                                                      VK_IMAGE_USAGE_TRANSFER_DST_BIT};
-    struct scratch s = {format, w, h, depth, levels, swizzle, serial, use, VK_NULL_HANDLE, 0, {VK_NULL_HANDLE, VK_NULL_HANDLE}};
+    struct scratch s = {.format = format, .w = w, .h = h, .kind = kind, .count = count, .levels = levels, .swizzle = swizzle, .serial = serial, .use = use};
     if (vk.CreateImage(vk.device, &info, NULL, &s.im.image) != VK_SUCCESS) return false;
     VkMemoryRequirements need;
     vk.GetImageMemoryRequirements(vk.device, s.im.image, &need);
     const VkMemoryAllocateInfo memory = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = need.size, .memoryTypeIndex = vk.local_type};
     const VkImageViewCreateInfo view = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = s.im.image,
-        .viewType = depth > 1 ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D, .format = format, .components = mfadreno_swizzle(use == USE_READ ? swizzle : 0),
-        .subresourceRange = {aspect(format), 0, levels, 0, 1}};
+        .viewType = view_type(kind), .format = format, .components = mfadreno_swizzle(use == USE_READ ? swizzle : 0),
+        .subresourceRange = {aspect(format), 0, levels, 0, volume ? 1 : count}};
     if (vk.AllocateMemory(vk.device, &memory, NULL, &s.memory) != VK_SUCCESS || vk.BindImageMemory(vk.device, s.im.image, s.memory, 0) != VK_SUCCESS ||
         vk.CreateImageView(vk.device, &view, NULL, &s.im.view) != VK_SUCCESS) {
         vk.DestroyImage(vk.device, s.im.image, NULL);
@@ -252,6 +275,68 @@ bool mfadreno_scratch_image(VkFormat format, uint32_t w, uint32_t h, uint32_t de
     image_bytes += s.bytes;
     *slot = s;
     *out = s.im;
+    return true;
+}
+
+/* The images that hold something for the memory at handle. */
+static void drop_kept(uint32_t handle) {
+    for (unsigned i = 0; i < MAX_IMAGES; ++i)
+        if (images[i].format && images[i].owner == handle) drop_image(&images[i]);
+}
+
+void mfadreno_images_done(uint32_t serial, bool drawn) {
+    for (unsigned i = 0; i < MAX_IMAGES; ++i)
+        if (images[i].format && images[i].serial == serial) images[i].filled = drawn;
+}
+void mfadreno_copies_stale(uint32_t handle) {
+    for (unsigned i = 0; i < MAX_IMAGES; ++i)
+        if (images[i].format && images[i].owner == handle && images[i].gen) images[i].gen = UINT64_MAX;
+}
+
+bool mfadreno_copy_image(VkFormat format, const struct mfcs_texture *t, uint32_t count, uint32_t levels, uint32_t serial, bool *known,
+                         struct mfadreno_image *out) {
+    const bool lasts = t->gen && t->owned_bo && !t->surface_id;
+    *known = false;
+    for (unsigned i = 0; lasts && i < MAX_IMAGES; ++i) {
+        struct scratch *s = &images[i];
+        if (!s->gen || s->owner != t->handle || s->owner_offset != t->offset ||
+            !same_shape(s, format, t->width, t->height, t->kind, count, levels, t->swizzle, USE_READ))
+            continue;
+        *known = s->filled && s->gen == t->gen;
+        if (!*known && s->serial == serial) continue; /* the pass reads what it holds */
+        s->filled = *known;
+        s->gen = t->gen;
+        s->serial = serial;
+        *out = s->im;
+        return true;
+    }
+    if (!mfadreno_scratch_image(format, t->width, t->height, t->kind, count, levels, t->swizzle, USE_READ, serial, out)) return false;
+    for (unsigned i = 0; lasts && i < MAX_IMAGES; ++i)
+        if (images[i].format && images[i].im.image == out->image)
+            images[i].owner = t->handle, images[i].owner_offset = t->offset, images[i].gen = t->gen, images[i].filled = false;
+    return true;
+}
+
+void mfadreno_kept_lost(uint32_t handle) {
+    if (handle) drop_kept(handle);
+}
+
+bool mfadreno_kept_image(VkFormat format, uint32_t w, uint32_t h, uint32_t handle, uint64_t offset, uint32_t serial, bool *known, struct mfadreno_image *out) {
+    *known = false;
+    for (unsigned i = 0; i < MAX_IMAGES; ++i) {
+        struct scratch *s = &images[i];
+        if (!s->format || s->gen || s->owner != handle || s->owner_offset != offset) continue;
+        if (s->format == format && s->w == w && s->h == h) {
+            s->serial = serial;
+            *known = s->filled;
+            *out = s->im;
+            return true;
+        }
+        drop_image(s); /* the memory is another texture's now */
+    }
+    if (!mfadreno_scratch_image(format, w, h, MFCS_TEX_2D, 1, 1, 0, USE_ATTACHMENT_4X, serial, out)) return false;
+    for (unsigned i = 0; i < MAX_IMAGES; ++i)
+        if (images[i].format && images[i].im.image == out->image) images[i].owner = handle, images[i].owner_offset = offset, images[i].filled = false;
     return true;
 }
 

@@ -187,6 +187,10 @@ static bool remove_special(nir_variable *v, void *data) {
     return special_location(v->data.location);
 }
 
+static bool readable(uint8_t dim) {
+    return dim == MF_AIR_TEX_2D || dim == MF_AIR_TEX_2D_ARRAY || dim == MF_AIR_TEX_3D || dim == MF_AIR_TEX_CUBE || dim == MF_AIR_TEX_CUBE_ARRAY;
+}
+
 nir_shader *mfadreno_from_air(const void *bitcode, size_t size, const char *name, const struct mf_air_constants *fc,
                               const struct mfrp_linked_function *linked, unsigned linked_count, struct mf_air_varyings *varyings,
                               const struct mfadreno_kernel_desc *kernel, struct mfadreno_stage *st, char *err, size_t err_size) {
@@ -212,8 +216,7 @@ nir_shader *mfadreno_from_air(const void *bitcode, size_t size, const char *name
         NIR_PASS(_, s, nir_remove_dead_variables, nir_var_shader_in, &special);
     }
     for (unsigned i = 0; i < 16; ++i)
-        if ((air->texture_mask >> i & 1) && air->texture_dim[i] != MF_AIR_TEX_2D && air->texture_dim[i] != MF_AIR_TEX_3D)
-            buffers.why = "has a texture that is neither 2D nor 3D";
+        if ((air->texture_mask >> i & 1) && !readable(air->texture_dim[i])) buffers.why = "has a texture of a kind not known here";
     if (air->writes_layer || air->reads_layer) buffers.why = "uses layers";
     if (air->texture_mask >> 16 || air->inline_sampler_count > MAX_SAMPLERS - 16) buffers.why = "has too many textures or samplers";
     nir_shader_intrinsics_pass(s, survey_buffer, nir_metadata_all, &buffers);
