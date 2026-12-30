@@ -47,9 +47,20 @@ template <class Reg> class Writer {
                                              {0x225cu, 0xfu}, {0x221cu, 0xff01u}, {0x2220u, 0u}, {0x2224u, 0u}, {0x2228u, 0xff01u}, {0x2208u, 3u}};
         for (const auto &s : kSettings)
             r_->wr32(s[0], s[1]);
-        r_->wr32(0x2214u, at);
         r_->wr32(0x2258u, frame_bytes);
+        push(at);
+    }
+    /* Where the frame after those already named goes. The writer holds two: the one it writes and the next. */
+    void push(uint32_t at) const noexcept {
+        r_->wr32(0x2214u, at);
         r_->wr32(kUpdate, kPath0);
+    }
+    /* True once for each frame. */
+    bool take_frame() const noexcept {
+        if (!frame_written()) return false;
+        r_->wr32(0x2054u, 1u);
+        r_->wr32(0x2068u, 1u);
+        return true;
     }
     bool frame_written() const noexcept { return (r_->rd32(0x2060u) & 1u) != 0u; }
     void stop() const noexcept {

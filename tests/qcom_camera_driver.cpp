@@ -181,15 +181,15 @@ struct PhyRegisters {
     void wr32(uint32_t o, uint32_t v) const { r[o] = v; }
 };
 void link() {
-    CHECK(camera::settle_ticks(438000000u, 300000000u) == 21u && camera::settle_ticks(ravyn::gc5035::kLinkHz, camera::kTimerHz) == 22u);
+    CHECK(camera::settle_ticks(438000000u, 300000000u) == 21u && camera::settle_ticks(350400000u, camera::kTimerHz) == 22u);
     PhyRegisters r;
     camera::Phy<PhyRegisters> phy;
     phy.start(r, ravyn::gc5035::kLinkHz, [] {});
-    CHECK(r.r[0x814] == 0x85u && r.r[0x818] == 1u && r.r[0x800] == 2u && r.r[0x008] == 22u && r.r[0x208] == 22u);
+    CHECK(r.r[0x814] == 0x85u && r.r[0x818] == 1u && r.r[0x800] == 2u && r.r[0x008] == 21u && r.r[0x208] == 21u);
     phy.stop();
     CHECK(r.r[0x814] == 0u && r.r[0x818] == 0u);
-    CHECK(ravyn::gc5035::lines_for(4u) == 1536u && ravyn::gc5035::lines_for(1532u) == 1536u && ravyn::gc5035::lines_for(1533u) == 1537u);
-    CHECK(ravyn::gc5035::lines_for(ravyn::gc5035::kMostExposure) == 4915u);
+    CHECK(ravyn::gc5035::lines_for(4u) == 2000u && ravyn::gc5035::lines_for(1996u) == 2000u && ravyn::gc5035::lines_for(1997u) == 2001u);
+    CHECK(ravyn::gc5035::kLinesPerSecond == 59835u && ravyn::gc5035::kMostExposure == 3985u);
     CHECK(ravyn::gc5035::kGainSteps == 17u && sizeof(ravyn::gc5035::kStart) == 322u && sizeof(ravyn::gc5035::kMode720) == 188u);
 }
 
@@ -209,7 +209,11 @@ void receiver() {
     CHECK((b.decoder[0x300] >> 16 & 0x3f) == camera::kRaw10 && b.decoder[0x100] == 3u && b.decoder[0x310] == 1u && b.decoder[0x30c] == 0u);
     decoder.generate(1280, 720, camera::Pattern::Alternating);
     CHECK(b.decoder[0x610] == (1280u << 16 | 720u) && (b.decoder[0x618] & 0xf) == 1u && writer.frame_written());
+    CHECK(writer.take_frame() && b.writer[0x2054] == 1u && b.writer[0x2068] == 1u);
+    writer.push(0x90200000u);
+    CHECK(b.writer[0x2214] == 0x90200000u && b.writer[0x4ac] == 2u);
     decoder.stop(), writer.stop();
+    CHECK(!writer.take_frame());
     CHECK(!writer.frame_written() && b.decoder[0x600] == 0u && !(b.writer[0x2208] & 1u));
     decoder.receive(2, 0x10, 2);
     CHECK(b.decoder[0x100] == (1u | 0x10u << 4 | 2u << 20));

@@ -1,20 +1,22 @@
 #pragma once
 /* Register settings of the GalaxyCore GC5035 for two lanes, as the module a51_gc5035.ko (GPL) of GooglebookOS writes them: register, value. 0xfe
- * chooses the page. Made for a clock of 24 MHz; the driver gives 19.2 MHz, so everything runs at four fifths of the speed. */
+ * chooses the page. One change: they are made for a clock of 24 MHz and multiply it by 73 (register 0xf8); the driver gives 19.2 MHz from the crystal and
+ * multiplies by 91, so everything runs within 0.3 % of the intended speed. */
 
 #include <stdint.h>
 
 namespace ravyn::gc5035 {
 
 inline constexpr uint8_t kAddress = 0x37u;
-inline constexpr uint32_t kId = 0x5035u, kLinkHz = 350400000u; /* 438 MHz times four fifths */
-inline constexpr uint32_t kWidth = 1280u, kHeight = 720u, kLines = 1536u; /* lines per picture, with those not seen */
-/* 73728 lines pass in a second, so 48 pictures. A longer exposure makes the picture longer; the most is 15 pictures a second. */
-inline constexpr uint32_t kSpareLines = 4u, kMostExposure = 73728u / 15u - kSpareLines;
+inline constexpr uint32_t kId = 0x5035u, kLinkHz = 436800000u; /* 19.2 MHz times 91, by 4 */
+/* Measured: 48000 lines a second with a multiplier of 73, and never fewer than about 1996 lines per picture, whatever is asked for. */
+inline constexpr uint32_t kLinesPerSecond = 48000u * 91u / 73u, kLines = 2000u, kWidth = 1280u, kHeight = 720u;
+/* So 30 pictures a second. A longer exposure makes the picture longer; the most is 15 a second. */
+inline constexpr uint32_t kSpareLines = 4u, kMostExposure = kLinesPerSecond / 15u - kSpareLines;
 inline constexpr uint32_t lines_for(uint32_t exposure) noexcept { return exposure + kSpareLines > kLines ? exposure + kSpareLines : kLines; }
 
 inline constexpr uint8_t kStart[][2] = {
-    {0xfc, 0x01}, {0xf4, 0x40}, {0xf5, 0xe9}, {0xf6, 0x14}, {0xf8, 0x49}, {0xf9, 0x82},
+    {0xfc, 0x01}, {0xf4, 0x40}, {0xf5, 0xe9}, {0xf6, 0x14}, {0xf8, 0x5b}, {0xf9, 0x82},
     {0xfa, 0x00}, {0xfc, 0x81}, {0xfe, 0x00}, {0x36, 0x01}, {0xd3, 0x87}, {0x36, 0x00},
     {0x33, 0x00}, {0xfe, 0x03}, {0x01, 0xe7}, {0xf7, 0x01}, {0xfc, 0x8f}, {0xfc, 0x8f},
     {0xfc, 0x8e}, {0xfe, 0x00}, {0xee, 0x30}, {0x87, 0x18}, {0xfe, 0x01}, {0x8c, 0x90},
@@ -43,7 +45,7 @@ inline constexpr uint8_t kStart[][2] = {
     {0x2b, 0x08}, {0xfe, 0x01}, {0x8c, 0x10}, {0xfe, 0x00}, {0x3e, 0x01}};
 inline constexpr uint8_t kMode720[][2] = {
     {0xfe, 0x00}, {0x3e, 0x01}, {0xfc, 0x01}, {0xf4, 0x40}, {0xf5, 0xe4}, {0xf6, 0x14},
-    {0xf8, 0x49}, {0xf9, 0x12}, {0xfa, 0x01}, {0xfc, 0x81}, {0xfe, 0x00}, {0x36, 0x01},
+    {0xf8, 0x5b}, {0xf9, 0x12}, {0xfa, 0x01}, {0xfc, 0x81}, {0xfe, 0x00}, {0x36, 0x01},
     {0xd3, 0x87}, {0x36, 0x00}, {0x33, 0x20}, {0xfe, 0x03}, {0x01, 0x87}, {0xf7, 0x11},
     {0xfc, 0x8f}, {0xfc, 0x8f}, {0xfc, 0x8e}, {0xfe, 0x00}, {0xee, 0x30}, {0x87, 0x18},
     {0xfe, 0x01}, {0x8c, 0x90}, {0xfe, 0x00}, {0xfe, 0x00}, {0x05, 0x02}, {0x06, 0xda},

@@ -1,4 +1,4 @@
-/* The Mi Book S's front camera, a GalaxyCore GC5035 (docs/WEBCAM-PLAN.md). With the boot-arg malum_camera=1 it takes single raw frames for
+/* The Mi Book S's front camera, a GalaxyCore GC5035 (docs/WEBCAM-PLAN.md). With the boot-arg malum_camera=1 it takes raw frames for
  * /dev/malum-camera (camera_device.h); nothing for macOS's programs yet. Sensor, clocks and domains have power only during a capture. Pins, supplies and
  * their order: the device tree and sensor module of GooglebookOS. The power manager does not know these supplies, so they are switched at the power chip
  * itself, and only if it already holds the voltage the device tree asks for; no voltage is ever changed. The rear camera's reset and power pins (22, 125)
@@ -150,12 +150,19 @@ struct Sensor {
         (void)camera::clock(clocks, camera::kSensorClock, false, s_delay);
         supplies_off();
     }
-    const char *stream(uint32_t exposure, uint32_t gain, bool pattern) noexcept {
+    bool light(uint32_t exposure, uint32_t gain) noexcept {
         const uint32_t lines = gc5035::lines_for(exposure);
-        const uint8_t light[][2] = {{0xfe, 0x00}, {0x41, static_cast<uint8_t>(lines >> 8)}, {0x42, static_cast<uint8_t>(lines & 0xffu)}, {0x03, static_cast<uint8_t>(exposure >> 8)},
-                                    {0x04, static_cast<uint8_t>(exposure & 0xfcu)}, {0xb6, gc5035::kGains[gain].value}, {0xb1, 0x01}, {0xb2, 0x00}};
-        if (!set(gc5035::kStart) || !set(gc5035::kMode720) || !set(light) || (pattern && !set(gc5035::kPattern)) || !set(gc5035::kStreamOn)) return "sensor settings";
-        return nullptr;
+        return set({{0xfe, 0x00},
+                    {0x41, static_cast<uint8_t>(lines >> 8)},
+                    {0x42, static_cast<uint8_t>(lines & 0xffu)},
+                    {0x03, static_cast<uint8_t>(exposure >> 8)},
+                    {0x04, static_cast<uint8_t>(exposure & 0xfcu)},
+                    {0xb6, gc5035::kGains[gain].value},
+                    {0xb1, 0x01},
+                    {0xb2, 0x00}});
+    }
+    bool stream(uint32_t exposure, uint32_t gain, bool pattern) noexcept {
+        return set(gc5035::kStart) && set(gc5035::kMode720) && light(exposure, gain) && (!pattern || set(gc5035::kPattern)) && set(gc5035::kStreamOn);
     }
 };
 
@@ -177,10 +184,17 @@ struct Pages {
 };
 enum class Stage : uint32_t { Written, Registers, Clocks = 3u, ImageClocks, Smmu, WriterReset, DecoderReset, NoFrame, FastClocks, Sensor };
 
-/* The frame's memory stays for good, and the camera sees it at its physical address: if a stream passed by the SMMU, it would still end up here. */
+/* The frames' memory stays for good, and the camera sees it at its physical address: if a stream passed by the SMMU, it would still end up here.
+ *
+ * The lock guards everything. While frames come, a thread takes them and tells the writer where the next ones go. Of the buffers two are the writer's,
+ * one is held for the program and one is the newest, so there is always one to give. */
 struct Receiver {
-    static constexpr uint32_t kWidth = gc5035::kWidth, kHeight = gc5035::kHeight, kBytes = 4u << 20;
+    static constexpr uint32_t kWidth = gc5035::kWidth, kHeight = gc5035::kHeight, kFrame = camera::raw10_bytes(kWidth, kHeight);
+    static constexpr uint32_t kSlot = (kFrame + kHostPageSize - 1u) & ~static_cast<uint32_t>(kHostPageSize - 1u), kSlots = 5u, kBytes = kSlot * kSlots;
+    static constexpr uint32_t kMark = 16u, kNone = ~0u;
+    static constexpr uint32_t kMarks[] = {0u, kFrame - kMark};
     static constexpr uint8_t kUntouched = 0xa5u;
+    enum class State : uint32_t { Idle, Changing, Running };
     IOLock *lock;
     CharSwitch device;
     MmioRegion main, clocks, decoder_registers, writer_registers, phy_registers, smmu_registers;
@@ -192,11 +206,19 @@ struct Receiver {
     camera::Writer<MmioRegion> writer;
     camera::Phy<MmioRegion> phy;
     Sensor sensor;
-    uint32_t position;
+    State state;
     bool open, lost; /* lost: the SMMU did not confirm; no more captures */
+    bool basic, image, link, sensing, attached, linked; /* what end() has to undo */
+    bool thread;
+    uint32_t position, end_position;               /* of read() */
+    uint32_t writing, next, newest, held;          /* slots */
+    uint32_t held_sequence;
+    uint32_t sequence, incomplete, late, period_us; /* since the start */
+    uint64_t newest_time;
 
-    uint8_t *pixels() const noexcept { return static_cast<uint8_t *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(memory.desc)); }
-    /* When macOS starts: later there may be no 4 MiB in one piece below 4 GiB any more. */
+    uint8_t *pixels(uint32_t slot) const noexcept { return static_cast<uint8_t *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(memory.desc)) + slot * kSlot; }
+    uint32_t address(uint32_t slot) const noexcept { return static_cast<uint32_t>(memory.phys) + slot * kSlot; }
+    /* When macOS starts: later there may be no such piece below 4 GiB any more. */
     bool reserve() noexcept {
         if (!memory.alloc_low(kBytes) || !space.init(pages)) return false;
         for (uint32_t o = 0; o < kBytes; o += static_cast<uint32_t>(smmu::kPage))
@@ -204,116 +226,250 @@ struct Receiver {
         platform::dsb_sy();
         return true;
     }
-    Stage prepare() noexcept {
-        if ((!main.valid() && !main.map(camera::kMainClocksPa, camera::kMainClocksSize)) || (!clocks.valid() && !clocks.map(camera::kClocksPa, camera::kClocksSize)) ||
-            (!decoder_registers.valid() && !decoder_registers.map(camera::kDecoderPa, camera::kDecoderSize)) ||
-            (!writer_registers.valid() && !writer_registers.map(camera::kWriterPa, camera::kWriterSize)) ||
-            (!phy_registers.valid() && !phy_registers.map(camera::kPhyPa, camera::kPhySize)) ||
-            (!smmu_registers.valid() && !smmu_registers.map(0x15000000ULL, 0x100000u)))
-            return Stage::Registers;
-        uint8_t *p = pixels();
-        for (uint32_t i = 0; i < kBytes; ++i)
-            p[i] = kUntouched;
-        cpu_cache_clean_inv(p, kBytes);
-        return Stage::Written;
+    bool registers() noexcept {
+        return (main.valid() || main.map(camera::kMainClocksPa, camera::kMainClocksSize)) && (clocks.valid() || clocks.map(camera::kClocksPa, camera::kClocksSize)) &&
+               (decoder_registers.valid() || decoder_registers.map(camera::kDecoderPa, camera::kDecoderSize)) &&
+               (writer_registers.valid() || writer_registers.map(camera::kWriterPa, camera::kWriterSize)) &&
+               (phy_registers.valid() || phy_registers.map(camera::kPhyPa, camera::kPhySize)) && (smmu_registers.valid() || smmu_registers.map(0x15000000ULL, 0x100000u));
     }
-    Stage shoot(malum_camera_capture &c) noexcept {
-        c.version = writer_registers.rd32(0u);
-        if (!writer.reset(writer_registers, s_wait)) return Stage::WriterReset;
-        if (!decoder.reset(decoder_registers, s_wait)) return Stage::DecoderReset;
-        writer.start(static_cast<uint32_t>(memory.phys), camera::raw10_bytes(kWidth, kHeight));
-        const bool link = c.source >= MALUM_CAMERA_SENSOR_PATTERN;
-        if (link) {
-            phy.start(phy_registers, gc5035::kLinkHz, s_wait);
-            if (const char *why = sensor.stream(c.exposure, c.gain, c.source == MALUM_CAMERA_SENSOR_PATTERN)) {
+    /* So that a missing first or last part shows. */
+    void mark(uint32_t slot) const noexcept {
+        for (const uint32_t at : kMarks) {
+            uint8_t *p = pixels(slot) + at;
+            for (uint32_t i = 0; i < kMark; ++i)
+                p[i] = kUntouched;
+            cpu_cache_clean_inv(p, kMark);
+        }
+    }
+    bool complete(uint32_t slot) const noexcept {
+        for (const uint32_t at : kMarks) {
+            uint8_t *p = pixels(slot) + at;
+            cpu_cache_clean_inv(p, kMark);
+            uint32_t same = 0;
+            for (uint32_t i = 0; i < kMark; ++i)
+                same += p[i] == kUntouched;
+            if (same == kMark) return false;
+        }
+        return true;
+    }
+    static uint32_t period(uint32_t exposure) noexcept { return static_cast<uint32_t>(uint64_t{gc5035::lines_for(exposure)} * 1000000u / gc5035::kLinesPerSecond); }
+
+    /* From nothing to frames on their way to slots 0 and 1. end() must follow, whatever this returns. */
+    Stage begin(malum_camera_capture &c) noexcept {
+        if (!registers()) return Stage::Registers;
+        const bool from_sensor = c.source >= MALUM_CAMERA_SENSOR_PATTERN;
+        auto power = camera::power_up(main, clocks, s_delay);
+        c.reason = static_cast<uint32_t>(power);
+        if (power != camera::Power::Ready) return Stage::Clocks;
+        basic = true;
+        power = camera::image_up(main, clocks, s_delay);
+        c.reason = static_cast<uint32_t>(power);
+        if (power != camera::Power::Ready) return Stage::ImageClocks;
+        image = true;
+        if (from_sensor) {
+            power = camera::link_up(clocks, s_delay);
+            c.reason = static_cast<uint32_t>(power);
+            if (power != camera::Power::Ready) return Stage::FastClocks;
+            link = sensing = true;
+            if (const char *why = sensor.on(clocks)) {
                 klog("[CAMERA] %s\n", why);
-                phy.stop();
-                writer.stop();
                 return Stage::Sensor;
             }
-            kpi_IOSleep(200u); /* the first pictures are not evenly exposed */
-            decoder.receive(2u, 0x10u, camera::kPhy);
-        } else {
-            decoder.receive(4u, 0u, 0u);
-            decoder.generate(kWidth, kHeight, static_cast<camera::Pattern>(c.source));
         }
-        bool written = false;
-        for (uint32_t i = 0; i < 2000u && !written; ++i) {
-            written = writer.frame_written();
-            if (!written) s_wait();
-        }
-        for (uint32_t i = 0; i < 2u; ++i) {
-            c.writer[i] = writer_registers.rd32(0x6cu + 4u * i);
-            c.bus[i] = writer_registers.rd32(0x205cu + 4u * i);
-        }
-        c.receiver = decoder_registers.rd32(0x20u);
-        c.path = decoder_registers.rd32(0x40u);
-        decoder.stop();
-        writer.stop();
-        kpi_IOSleep(5u);
-        if (link) {
-            (void)sensor.set(gc5035::kStreamOff);
-            phy.stop();
-        }
-        return written ? Stage::Written : Stage::NoFrame;
-    }
-    Stage capture(malum_camera_capture &c) noexcept {
-        if (const Stage s = prepare(); s != Stage::Written) return s;
-        const auto basic = camera::power_up(main, clocks, s_delay);
-        c.reason = static_cast<uint32_t>(basic);
-        if (basic != camera::Power::Ready) return Stage::Clocks;
-        const auto image = camera::image_up(main, clocks, s_delay);
-        c.reason = static_cast<uint32_t>(image);
-        Stage result = Stage::ImageClocks;
-        if (image == camera::Power::Ready) {
-            result = c.source >= MALUM_CAMERA_SENSOR_PATTERN ? with_sensor(c) : receive(c);
-            camera::image_down(main, clocks, s_delay);
-        }
-        camera::power_down(clocks, s_delay);
-        cpu_cache_clean_inv(pixels(), kBytes);
-        return result;
-    }
-    Stage with_sensor(malum_camera_capture &c) noexcept {
-        const auto link = camera::link_up(clocks, s_delay);
-        c.reason = static_cast<uint32_t>(link);
-        if (link != camera::Power::Ready) return Stage::FastClocks;
-        const char *why = sensor.on(clocks);
-        if (why) klog("[CAMERA] %s\n", why);
-        const Stage result = why ? Stage::Sensor : receive(c);
-        sensor.off(clocks);
-        camera::link_down(clocks, s_delay);
-        return result;
-    }
-    /* Everything that could write to memory is still before it is told where, and again before the SMMU lets go. */
-    Stage receive(malum_camera_capture &c) noexcept {
         const smmu::Attach a = [&] {
             SmmuTurn turn;
             return bank.attach(smmu_registers, space.root(), camera::kStreams, s_delay);
         }();
         c.reason = static_cast<uint32_t>(a);
         if (a != smmu::Attach::Done) return Stage::Smmu;
-        const Stage result = shoot(c);
-        (void)writer.reset(writer_registers, s_wait);
-        const auto f = bank.fault();
-        c.fault = f.status;
-        c.syndrome = f.syndrome;
-        c.address = f.address;
-        lost = !bank.close(s_delay);
-        return result;
+        attached = true;
+        c.version = writer_registers.rd32(0u);
+        if (!writer.reset(writer_registers, s_wait)) return Stage::WriterReset;
+        if (!decoder.reset(decoder_registers, s_wait)) return Stage::DecoderReset;
+        writer.start(address(0u), kFrame);
+        writer.push(address(1u));
+        if (from_sensor) {
+            phy.start(phy_registers, gc5035::kLinkHz, s_wait);
+            linked = true;
+            if (!sensor.stream(c.exposure, c.gain, c.source == MALUM_CAMERA_SENSOR_PATTERN)) return Stage::Sensor;
+            kpi_IOSleep(200u); /* the first pictures are not evenly exposed */
+            decoder.receive(2u, 0x10u, camera::kPhy);
+        } else {
+            decoder.receive(4u, 0u, 0u);
+            decoder.generate(kWidth, kHeight, static_cast<camera::Pattern>(c.source));
+        }
+        return Stage::Written;
+    }
+    /* Nothing that could write to memory is on its way any more when the SMMU lets go. */
+    void end(malum_camera_capture *c) noexcept {
+        if (attached) {
+            decoder.stop();
+            writer.stop();
+            kpi_IOSleep(5u);
+            if (linked) {
+                (void)sensor.set(gc5035::kStreamOff);
+                phy.stop();
+            }
+            (void)writer.reset(writer_registers, s_wait);
+            const auto f = bank.fault();
+            if (f.status) klog("[CAMERA] refused access: 0x%x 0x%x at 0x%llx\n", f.status, f.syndrome, f.address);
+            if (c) {
+                c->fault = f.status;
+                c->syndrome = f.syndrome;
+                c->address = f.address;
+            }
+            lost = !bank.close(s_delay);
+        }
+        if (sensing) sensor.off(clocks);
+        if (link) camera::link_down(clocks, s_delay);
+        if (image) camera::image_down(main, clocks, s_delay);
+        if (basic) camera::power_down(clocks, s_delay);
+        basic = image = link = sensing = attached = linked = false;
+    }
+    void tell(malum_camera_capture &c) const noexcept {
+        for (uint32_t i = 0; i < 2u; ++i) {
+            c.writer[i] = writer_registers.rd32(0x6cu + 4u * i);
+            c.bus[i] = writer_registers.rd32(0x205cu + 4u * i);
+        }
+        c.receiver = decoder_registers.rd32(0x20u);
+        c.path = decoder_registers.rd32(0x40u);
+    }
+    void fill() const noexcept {
+        uint8_t *p = pixels(0u);
+        for (uint32_t i = 0; i < kBytes; ++i)
+            p[i] = kUntouched;
+        cpu_cache_clean_inv(p, kBytes);
+    }
+    /* One frame; read() then gives all of the memory. */
+    Stage capture(malum_camera_capture &c) noexcept {
+        fill();
+        Stage s = begin(c);
+        if (s == Stage::Written) {
+            bool written = false;
+            for (uint32_t i = 0; i < 2000u && !(written = writer.frame_written()); ++i)
+                s_wait();
+            tell(c);
+            if (!written) s = Stage::NoFrame;
+        }
+        end(&c);
+        cpu_cache_clean_inv(pixels(0u), kBytes);
+        if (s == Stage::Written || s == Stage::NoFrame) {
+            position = 0u;
+            end_position = kBytes;
+        }
+        return s;
+    }
+    Stage start(malum_camera_capture &c) noexcept {
+        fill();
+        sequence = incomplete = late = 0u;
+        writing = 0u;
+        next = 1u;
+        newest = held = kNone;
+        newest_time = now_usec();
+        period_us = period(c.exposure);
+        const Stage s = begin(c);
+        if (s == Stage::Written && kpi_IOCreateThread([](void *r) { static_cast<Receiver *>(r)->run(); }, this)) {
+            thread = true;
+            state = State::Running;
+            return s;
+        }
+        end(&c);
+        return s == Stage::Written ? Stage::NoFrame : s;
+    }
+    void stop() noexcept {
+        if (state != State::Running) return;
+        state = State::Changing;
+        while (thread) {
+            kpi_IOLockUnlock(lock);
+            kpi_IOSleep(1u);
+            kpi_IOLockLock(lock);
+        }
+        end(nullptr);
+        kpi_IOLockWakeup(lock, &sequence, false);
+        state = State::Idle;
+    }
+    void frame() noexcept {
+        const uint64_t now = now_usec();
+        if (sequence && now - newest_time > period_us + period_us / 2u) ++late;
+        const uint32_t done = writing;
+        writing = next;
+        if (complete(done)) {
+            newest = done;
+            newest_time = now;
+            ++sequence;
+            kpi_IOLockWakeup(lock, &sequence, false);
+        } else {
+            ++incomplete;
+        }
+        for (uint32_t slot = 0; slot < kSlots; ++slot)
+            if (slot != writing && slot != newest && slot != held) {
+                mark(slot);
+                writer.push(address(slot));
+                next = slot;
+                return;
+            }
+    }
+    /* The thread. Sleeps through most of a frame, then looks every millisecond. */
+    void run() noexcept {
+        for (;;) {
+            kpi_IOLockLock(lock);
+            if (state != State::Running) break;
+            const bool came = writer.take_frame();
+            if (came) frame();
+            const uint32_t rest_ms = came ? period_us * 3u / 4000u : 1u;
+            kpi_IOLockUnlock(lock);
+            kpi_IOSleep(rest_ms);
+        }
+        thread = false;
+        kpi_IOLockUnlock(lock);
+        kpi_IOExitThread();
+    }
+    int wait(malum_camera_frame &f) noexcept {
+        if (f.ms > 1000u) return 22;
+        const uint32_t before = held == kNone ? 0u : held_sequence;
+        const uint64_t until = now_usec() + f.ms * 1000u;
+        held = kNone;
+        while (state == State::Running && sequence == before && now_usec() < until) {
+            uint64_t ticks = 0u;
+            kpi_nanoseconds_to_absolutetime((until - now_usec() + 1u) * 1000u, &ticks);
+            constexpr int kInterrupted = 2;
+            if (kpi_IOLockSleepDeadline(lock, &sequence, kpi_mach_absolute_time() + ticks, kThreadInterruptible) == kInterrupted) return 4;
+        }
+        if (state != State::Running) return 6;
+        const bool fresh = sequence != before;
+        position = end_position = 0u;
+        f.sequence = 0u;
+        if (newest != kNone) {
+            held = newest;
+            held_sequence = sequence;
+            if (fresh) {
+                f.sequence = sequence;
+                position = held * kSlot;
+                end_position = position + kFrame;
+                cpu_cache_clean_inv(pixels(held), kFrame);
+            }
+        }
+        f.incomplete = incomplete;
+        f.late = late;
+        f.bytes = kFrame;
+        f.period_us = period_us;
+        f.time_us = newest_time;
+        return 0;
     }
 };
 Receiver *s_receiver = nullptr;
-constexpr int kEinval = 22, kEbusy = 16, kEio = 5, kEnotty = 25;
+constexpr int kEinval = 22, kEbusy = 16, kEio = 5, kEnotty = 25, kEnxio = 6;
 
 int device_open(int, int, int, void *) {
     platform::ScopedIoLock held(s_receiver->lock);
     if (s_receiver->open) return kEbusy;
     s_receiver->open = true;
-    s_receiver->position = Receiver::kBytes;
+    s_receiver->position = s_receiver->end_position = 0u;
     return 0;
 }
 int device_close(int, int, int, void *) {
     platform::ScopedIoLock held(s_receiver->lock);
+    s_receiver->stop();
     s_receiver->open = false;
     return 0;
 }
@@ -321,33 +477,48 @@ int device_read(int, uio *u, int) {
     Receiver &r = *s_receiver;
     platform::ScopedIoLock held(r.lock);
     const int64_t wanted = kpi_uio_resid(u);
-    const uint32_t left = Receiver::kBytes - r.position, size = wanted < static_cast<int64_t>(left) ? static_cast<uint32_t>(wanted) : left;
+    const uint32_t left = r.end_position - r.position, size = wanted < static_cast<int64_t>(left) ? static_cast<uint32_t>(wanted) : left;
     if (wanted <= 0 || size == 0u) return 0;
-    const int error = kpi_uiomove(r.pixels() + r.position, static_cast<int>(size), u);
+    const int error = kpi_uiomove(r.pixels(0u) + r.position, static_cast<int>(size), u);
     if (error == 0) r.position += size;
     return error;
 }
 int device_none(int, uio *, int) { return kpi_enodev(); }
-int device_ioctl(int, unsigned long request, void *data, int, void *) {
-    if (static_cast<uint32_t>(request) != MALUM_CAMERA_CAPTURE) return kEnotty;
-    Receiver &r = *s_receiver;
-    auto &c = *static_cast<malum_camera_capture *>(data);
+bool light_ok(uint32_t exposure, uint32_t gain) noexcept { return exposure >= 4u && exposure <= gc5035::kMostExposure && gain < gc5035::kGainSteps; }
+
+int take(Receiver &r, malum_camera_capture &c, bool one) noexcept {
     const uint32_t source = c.source, exposure = c.exposure, gain = c.gain;
-    if (source < MALUM_CAMERA_COUNTING || source > MALUM_CAMERA_PICTURE) return kEinval;
-    if (source >= MALUM_CAMERA_SENSOR_PATTERN && (exposure < 4u || exposure > gc5035::kMostExposure || gain >= gc5035::kGainSteps)) return kEinval;
-    platform::ScopedIoLock held(r.lock);
+    const bool from_sensor = source == MALUM_CAMERA_SENSOR_PATTERN || source == MALUM_CAMERA_PICTURE;
+    if (source < MALUM_CAMERA_COUNTING || source > MALUM_CAMERA_PICTURE || (from_sensor ? !light_ok(exposure, gain) : !one)) return kEinval;
     if (r.lost) return kEio;
+    if (r.state != Receiver::State::Idle) return kEbusy;
     mem_zero(&c, sizeof(c));
     c.source = source;
     c.exposure = exposure;
     c.gain = gain;
     c.width = Receiver::kWidth;
     c.height = Receiver::kHeight;
-    r.position = Receiver::kBytes; /* nothing to read, unless this works */
-    const Stage s = r.capture(c);
-    c.stage = static_cast<uint32_t>(s);
-    if (s == Stage::Written || s == Stage::NoFrame) r.position = 0u;
+    r.position = r.end_position = 0u;
+    c.stage = static_cast<uint32_t>(one ? r.capture(c) : r.start(c));
     return 0;
+}
+int device_ioctl(int, unsigned long request, void *data, int, void *) {
+    Receiver &r = *s_receiver;
+    platform::ScopedIoLock held(r.lock);
+    switch (static_cast<uint32_t>(request)) {
+    case MALUM_CAMERA_CAPTURE: return take(r, *static_cast<malum_camera_capture *>(data), true);
+    case MALUM_CAMERA_START: return take(r, *static_cast<malum_camera_capture *>(data), false);
+    case MALUM_CAMERA_WAIT: return r.wait(*static_cast<malum_camera_frame *>(data));
+    case MALUM_CAMERA_LIGHT: {
+        const auto &l = *static_cast<const malum_camera_light *>(data);
+        if (!light_ok(l.exposure, l.gain)) return kEinval;
+        if (r.state != Receiver::State::Running) return kEnxio;
+        r.period_us = Receiver::period(l.exposure);
+        return r.sensor.light(l.exposure, l.gain) ? 0 : kEio;
+    }
+    case MALUM_CAMERA_STOP: r.stop(); return 0;
+    default: return kEnotty;
+    }
 }
 } // namespace
 
