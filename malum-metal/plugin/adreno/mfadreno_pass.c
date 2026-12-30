@@ -29,6 +29,7 @@ struct stand_in {
     VkImage image; /* null: drawn in place */
     VkBuffer buffer;
     VkBufferImageCopy copy;
+    uint32_t step; /* bytes from one pixel to the next if other data lies between them, else 0 */
 };
 /* One pass or kernel, from its recording (mfadreno_lock) to the end of its run. */
 struct recorder {
@@ -552,6 +553,27 @@ static void zs_barrier(struct recorder *r, VkImage image, VkPipelineStageFlags f
                              0, 1, 0, 1}};
     vk.CmdPipelineBarrier(r->cb, from, to, 0, 0, NULL, 0, NULL, 1, &b);
 }
+/* Copies depth or stencil between memory and its image. Pixels with other data between them go column by column: within a column they are a pitch apart,
+ * which a copy can express. */
+static void copy_zs(struct recorder *r, const struct stand_in *s, bool to_image) {
+    VkBufferImageCopy part[64];
+    const uint32_t count = s->step ? s->copy.imageExtent.width : 1;
+    for (uint32_t done = 0, n; done < count; done += n) {
+        n = count - done < 64 ? count - done : 64;
+        for (uint32_t i = 0; i < n; ++i) {
+            part[i] = s->copy;
+            if (!s->step) continue;
+            part[i].bufferOffset += (uint64_t)(done + i) * s->step;
+            part[i].imageOffset.x += (int32_t)(done + i);
+            part[i].imageExtent.width = 1;
+        }
+        if (to_image)
+            vk.CmdCopyBufferToImage(r->cb, s->buffer, s->image, VK_IMAGE_LAYOUT_GENERAL, n, part);
+        else
+            vk.CmdCopyImageToBuffer(r->cb, s->image, VK_IMAGE_LAYOUT_GENERAL, s->buffer, n, part);
+    }
+}
+
 static void copy_back(struct recorder *r) {
     for (unsigned i = 0; i < MFRP_MAX_RTS; ++i) {
         const struct stand_in *s = &r->stand_in[i];
@@ -565,7 +587,7 @@ static void copy_back(struct recorder *r) {
         if (!s->image) continue;
         zs_barrier(r, s->image, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                    VK_ACCESS_TRANSFER_READ_BIT);
-        vk.CmdCopyImageToBuffer(r->cb, s->image, VK_IMAGE_LAYOUT_GENERAL, s->buffer, 1, &s->copy);
+        copy_zs(r, s, false);
     }
 }
 
@@ -641,26 +663,29 @@ static bool colour_targets(struct recorder *r, VkRect2D at, VkRenderingAttachmen
     return true;
 }
 
-/* Depth (4 bytes a pixel) or stencil (1) that the pass loads or keeps: copied from and to the program's memory. */
+/* Depth (4 bytes a pixel) or stencil (1) that the pass loads or keeps: copied from and to the program's memory. Format 260 holds both in 8 bytes a pixel,
+ * the depth first and the stencil in byte 4. */
 static bool zs_memory(struct recorder *r, unsigned stencil, VkImage image, VkRect2D at) {
     const struct mfrp_attachment *a = stencil ? &r->pass->d.stencil : &r->pass->d.depth;
     const uint32_t bpp = stencil ? 1u : 4u;
     if ((a->load != 1 && !kept(a)) || r->pass->d.samples == 4) return true; /* 4 samples: they stay in the image */
-    if (!a->handle || a->pixel_format != (stencil ? 253u : 252u) || a->pitch % bpp || a->offset % 4u)
+    const bool both = a->pixel_format == 260u;
+    const uint32_t step = both ? 8u : bpp, lane = both && stencil ? 4u : 0u;
+    if (!a->handle || (!both && a->pixel_format != (stencil ? 253u : 252u)) || a->pitch % step || a->offset % 4u)
         return refuse(r, "%s of format %u, %u samples, in memory (load %u, store %u)", stencil ? "stencil" : "depth", a->pixel_format, r->pass->d.samples,
                       a->load, a->store);
-    const uint64_t first = (uint64_t)at.offset.y * a->pitch + (uint64_t)at.offset.x * bpp;
-    const uint64_t bytes = (uint64_t)a->pitch * (at.extent.height - 1u) + at.extent.width * bpp;
+    const uint64_t first = (uint64_t)at.offset.y * a->pitch + (uint64_t)at.offset.x * step + lane;
+    const uint64_t bytes = (uint64_t)a->pitch * (at.extent.height - 1u) + (uint64_t)(at.extent.width - 1u) * step + bpp;
     const struct mfadreno_import *im = object(r, a->handle, a->offset + first, bytes);
     if (!im) return false;
     if ((im->skew + a->offset + first) % 4u) return refuse(r, "stencil at an odd address");
     const struct stand_in s = {image, im->buffer,
         {.bufferOffset = im->skew + a->offset + first, .bufferRowLength = a->pitch / bpp, .bufferImageHeight = at.extent.height,
          .imageSubresource = {stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1}, .imageOffset = {at.offset.x, at.offset.y, 0},
-         .imageExtent = {at.extent.width, at.extent.height, 1}}};
+         .imageExtent = {at.extent.width, at.extent.height, 1}}, both ? step : 0u};
     if (a->load == 1) {
         flush(r, a->handle, im, a->offset + first, bytes);
-        vk.CmdCopyBufferToImage(r->cb, s.buffer, image, VK_IMAGE_LAYOUT_GENERAL, 1, &s.copy);
+        copy_zs(r, &s, true);
     }
     if (!kept(a)) return true;
     r->zs[stencil] = s;

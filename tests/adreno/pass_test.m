@@ -86,7 +86,7 @@ static uint32_t at(id<MTLTexture> t, NSUInteger x, NSUInteger y) {
     [t getBytes:&v bytesPerRow:4 fromRegion:MTLRegionMake2D(x, y, 1, 1) mipmapLevel:0];
     return v;
 }
-enum { RED = 0xffff0000u, BLUE = 0xff0000ffu }; /* BGRA in memory */
+enum { RED = 0xffff0000u, GREEN = 0xff00ff00u, BLUE = 0xff0000ffu }; /* BGRA in memory */
 
 static void four_samples(NSUInteger w, NSUInteger h) {
     id<MTLTexture> ms = texture(MTLPixelFormatBGRA8Unorm, w, h, 4), out = texture(MTLPixelFormatBGRA8Unorm, w, h, 1);
@@ -228,6 +228,42 @@ static void depth(void) {
         for (NSUInteger x = 0; x < W; ++x) wrong += at(out, x, y) != (x < W / 2 ? BLUE : RED);
     CHECK(!wrong, "%u wrong", wrong);
     printf("depth kept in memory: %u wrong\n", wrong);
+}
+/* Depth and stencil in one texture, kept by one pass and loaded by the next: red where the depth says so, green where the stencil does. */
+static void depth_and_stencil(NSUInteger w, NSUInteger h) {
+    const MTLPixelFormat both = MTLPixelFormatDepth32Float_Stencil8;
+    id<MTLTexture> out = texture(MTLPixelFormatBGRA8Unorm, w, h, 1), zs = texture(both, w, h, 1);
+    id<MTLRenderPipelineState> make = pipeline(@"corner", nil, MTLPixelFormatBGRA8Unorm, both, both, 1),
+                               red = pipeline(@"corner", @"red", MTLPixelFormatBGRA8Unorm, both, both, 1),
+                               green = pipeline(@"corner", @"green", MTLPixelFormatBGRA8Unorm, both, both, 1);
+    if (!make || !red || !green) return;
+    MTLDepthStencilDescriptor *s = [MTLDepthStencilDescriptor new];
+    MTLStencilDescriptor *f = [MTLStencilDescriptor new];
+    f.depthStencilPassOperation = MTLStencilOperationReplace;
+    s.depthCompareFunction = MTLCompareFunctionAlways, s.depthWriteEnabled = YES, s.frontFaceStencil = s.backFaceStencil = f;
+    id<MTLDepthStencilState> write = [dev newDepthStencilStateWithDescriptor:s];
+    s.depthCompareFunction = MTLCompareFunctionLess, s.depthWriteEnabled = NO, s.frontFaceStencil = s.backFaceStencil = nil;
+    id<MTLDepthStencilState> nearer = [dev newDepthStencilStateWithDescriptor:s];
+    f.depthStencilPassOperation = MTLStencilOperationKeep, f.stencilCompareFunction = MTLCompareFunctionEqual;
+    s.depthCompareFunction = MTLCompareFunctionAlways, s.frontFaceStencil = s.backFaceStencil = f;
+    id<MTLDepthStencilState> marked = [dev newDepthStencilStateWithDescriptor:s];
+    for (int i = 0; i < 2; ++i) {
+        MTLRenderPassDescriptor *d = pass(out, i ? MTLLoadActionLoad : MTLLoadActionClear);
+        d.depthAttachment.texture = d.stencilAttachment.texture = zs;
+        d.depthAttachment.loadAction = d.stencilAttachment.loadAction = i ? MTLLoadActionLoad : MTLLoadActionClear;
+        d.depthAttachment.storeAction = d.stencilAttachment.storeAction = i ? MTLStoreActionDontCare : MTLStoreActionStore;
+        d.depthAttachment.clearDepth = 1;
+        run(d, ^(id<MTLRenderCommandEncoder> e) {
+            [e setStencilReferenceValue:7];
+            if (!i) { [e setRenderPipelineState:make]; [e setDepthStencilState:write]; box(e, -1, -1, 0, 1); return; }
+            [e setRenderPipelineState:red]; [e setDepthStencilState:nearer]; box(e, -1, -1, 1, 1);
+            [e setRenderPipelineState:green]; [e setDepthStencilState:marked]; box(e, -1, -1, 1, 1); });
+    }
+    unsigned wrong = 0;
+    for (NSUInteger y = 0; y < h; ++y)
+        for (NSUInteger x = 0; x < w; ++x) wrong += at(out, x, y) != (x < w / 2 ? GREEN : RED);
+    CHECK(!wrong, "%u wrong", wrong);
+    printf("depth and stencil in one texture, %lux%lu: %u wrong\n", (unsigned long)w, (unsigned long)h, wrong);
 }
 /* A few threads: also on the GPU, at the first dispatch. */
 static void small_kernel(void) {
@@ -447,6 +483,7 @@ int main(int argc, char **argv) {
         kept_samples(256, 200, NO); kept_samples(90, 61, NO); kept_samples(256, 200, YES); kept_samples(1024, 700, YES);
         mask(NO, 64, 64, 1); mask(NO, 200, 120, 1); mask(YES, 64, 64, 1); mask(YES, 200, 120, 1); mask(NO, 128, 128, 4);
         depth();
+        depth_and_stencil(16, 16); depth_and_stencil(200, 120);
         small_kernel();
         read_and_write(256, 64); read_and_write(37, 21);
         array(); cube();

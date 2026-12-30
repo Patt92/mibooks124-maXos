@@ -9,9 +9,9 @@
 | Cache for finished programs | ✅ |
 | Isolation between programs | ✅ |
 | Restart after a hang | ✅ |
-| 4x MSAA, also kept from pass to pass, masks without a fragment function, depth and stencil kept in memory | ✅ |
+| 4x MSAA, also kept from pass to pass, masks without a fragment function, depth and stencil kept in memory, each alone or both in one texture | ✅ |
 | Cube and array textures to read | ✅ |
-| Layered targets, combined depth and stencil in memory (drawn by the CPU) | ❌ |
+| Layered targets (drawn by the CPU) | ❌ |
 | Kernels that read a texture they write | ✅ |
 | 1D textures, writing to sRGB textures, plain values in argument buffers | ✅ |
 | Textures and buffers a shader takes out of an argument buffer (such draws are left out, for one the particles in Weather) | ❌ |
@@ -105,6 +105,6 @@ Letters in `/private/tmp/malum_gpu_knobs` switch on checks. With C every draw is
 that differs (`replay FILE probe`). With K the CPU computes every dispatch again and differences are logged.
 
 `scripts/build-turnip.py --sdk build/MacOSX.sdk --tests` builds Turnip and the programs `adreno-test` and `turnip-test` for the device.
-`tests/adreno/pass_test.m` draws masks, 4x MSAA and kept depth on the device through a given bundle.
+`tests/adreno/pass_test.m` draws masks, 4x MSAA, kept depth and combined depth and stencil on the device through a given bundle.
 `tests/adreno/shader_forms_test.m` checks forms of shader code that once kept a function off the GPU; with `MFCPU_LOG=-` it shows where each one ran.
 Host tests: `tests/test_adreno.py`, `tests/test_metal_raster.py`.
