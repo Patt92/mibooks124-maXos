@@ -23,6 +23,9 @@ bool attach(Endpoint &out) noexcept;
 /* Bus address the controller must use to reach CPU physical address `phys`. */
 uint64_t dma_addr(uint64_t phys) noexcept;
 
+/* Whether XNU manages this physical range as RAM. */
+bool is_ram(uint64_t phys, uint64_t bytes) noexcept;
+
 /* Per-command activity indication. */
 void activity() noexcept;
 

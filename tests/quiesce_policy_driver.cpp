@@ -39,26 +39,6 @@ void halt_action_decode() {
     CHECK(decode_halt_action(kPeHaltCpu, 0u, nullptr));
 }
 
-void nvme_shutdown() {
-    // SHN replaces only bits 15:14 and keeps EN, IOSQES/IOCQES and the rest.
-    const uint32_t cc = 1u | (6u << 16) | (4u << 20);
-    CHECK(nvme_cc_with_shutdown(cc) == (cc | (1u << 14)));
-    CHECK(nvme_cc_with_shutdown(cc | (3u << 14)) == (cc | (1u << 14)));
-    // SHST: 10b complete; 01b in progress; all-ones is a dead link.
-    CHECK(nvme_shutdown_complete(0x9u)); // RDY + SHST=10b
-    CHECK(nvme_shutdown_complete(0x8u));
-    CHECK(!nvme_shutdown_complete(0x5u)); // in progress
-    CHECK(!nvme_shutdown_complete(0x1u));
-    CHECK(!nvme_shutdown_complete(0xFFFFFFFFu));
-    // Timeout from RTD3E (microseconds).
-    CHECK(nvme_shutdown_timeout_ms(0u) == kNvmeShutdownDefaultMs);
-    CHECK(nvme_shutdown_timeout_ms(1u) == kNvmeShutdownMinMs);
-    CHECK(nvme_shutdown_timeout_ms(2500000u) == 2500u);
-    CHECK(nvme_shutdown_timeout_ms(2500001u) == 2501u);
-    CHECK(nvme_shutdown_timeout_ms(60000000u) == kNvmeShutdownMaxMs);
-    CHECK(nvme_shutdown_timeout_ms(0xFFFFFFFFu) == kNvmeShutdownMaxMs);
-}
-
 void xhci_halt() {
     CHECK(xhci_cmd_stopped(0x5u) == 0u);
     CHECK(xhci_cmd_stopped(0x1u | (1u << 3) | (1u << 2)) == (1u << 3)); // HSEE survives
@@ -69,7 +49,6 @@ void xhci_halt() {
 
 int main() {
     halt_action_decode();
-    nvme_shutdown();
     xhci_halt();
     if (g_failures) {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);

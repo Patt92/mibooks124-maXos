@@ -4,6 +4,7 @@
 |---|---|
 | Adreno 680 driver at 670 MHz | ✅ |
 | Desktop and login window on the GPU | ✅ |
+| Liquid Glass, blur, transparency and window animations | ✅ |
 | Metal rendering | ✅ |
 | Metal compute | ✅ |
 | Cache for finished programs | ✅ |
@@ -19,6 +20,9 @@
 | Argument encoders, made from a function or from descriptors | ✅ |
 | Writing to a texture out of a buffer | ❌ |
 | Indirect command buffers, function tables, mesh shaders, tessellation, ray tracing (refused with a reason) | ❌ |
+
+In daily use the desktop is very usable: Liquid Glass and its effects are drawn by the GPU, and windows and animations move well on the tablet and on an external
+display at 100 Hz.
 
 ## How it works
 

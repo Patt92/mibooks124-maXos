@@ -1,6 +1,7 @@
 /* Internal SSD of the Mi Book S: the PCIe side of nvme.cpp. Completions are polled, so no interrupt is set up. */
 
 #include "nvme_host_sc8180x.hpp"
+#include "../../malum-xlate/boards/mibooks.h"
 #include "malum_platform.hpp"
 #include "nvme.hpp"
 #include "nvme_pcie_host.hpp"
@@ -78,6 +79,9 @@ bool attach(Endpoint &out) noexcept {
 
 uint64_t dma_addr(uint64_t phys) noexcept {
     return phys;
+}
+bool is_ram(uint64_t phys, uint64_t bytes) noexcept {
+    return phys >= BOARD_PHYS_BASE && phys < BOARD_RAM_END && bytes <= BOARD_RAM_END - phys;
 }
 void activity() noexcept {}
 const char *link_name() noexcept {

@@ -651,6 +651,7 @@ ravyn::IOReturn kpi_IOWorkLoop_addEventSource(ravyn::IOWorkLoop *wl, ravyn::IOEv
 ravyn::IOReturn kpi_IOWorkLoop_removeEventSource(ravyn::IOWorkLoop *wl, ravyn::IOEventSource *es);
 int kpi_copyin(uint64_t user, void *kernel, size_t size);
 void kpi_ml_phys_write(uint64_t phys, uint32_t value);
+uintptr_t kpi_ml_static_ptovirt(uint64_t phys); /* RAM only, panics otherwise */
 void kpi_flush_dcache(uint64_t address, unsigned size, int physical);
 ravyn::IOReturn kpi_IOAudioEngine_addDefaultAudioControl(void *self, ravyn::IOAudioControl *control);
 ravyn::IOAudioControl *kpi_IOAudioLevelControl_createVolumeControl(int32_t initial, int32_t min, int32_t max, int32_t minDb, int32_t maxDb,
