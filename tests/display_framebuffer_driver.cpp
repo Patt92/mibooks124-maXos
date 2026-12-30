@@ -2,6 +2,7 @@
 // client through the installed vtable slots. One process per case: publish() allows one attempt.
 #include "display/present_service.hpp"
 #include "display/modes.hpp"
+#include "display/output.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -53,7 +54,9 @@ int kext_error, ws_task, ws_other, finder;
 bool start_ok = true, close_during_submit, av_family = true;
 task_t current = &ws_task;
 const char *process = "WindowServer";
+bool replaces = false; // a property may be set again
 modes::AvTiming timing{};
+std::vector<uint64_t> told; // hot-plug callouts: connected or not
 bool preferred;
 void base_destroy(void *) {}
 OSObject *make() {
@@ -205,6 +208,11 @@ void kpi_IOUserClient_setAsyncReference64(uint64_t *ref, void *port, uint64_t cb
     CHECK(ref && port && cb == 0xc0de && task == &ws_task);
     ++async_refs;
 }
+IOReturn kpi_IOUserClient_sendAsyncResult64WithOptions(uint64_t *, IOReturn, uint64_t *args, uint32_t count, IOOptionBits) {
+    CHECK(count == 2); // with more the callout gets an address in place of the first value
+    told.push_back(args[0]);
+    return kIOReturnSuccess;
+}
 int kpi_OSKextLoadKextWithIdentifier(const char *id) {
     if (!std::strcmp(id, "com.apple.iokit.IOAVFamily")) return av_family ? 0 : 5;
     CHECK(!std::strcmp(id, "com.apple.iokit.IOMobileGraphicsFamily"));
@@ -259,7 +267,7 @@ bool kpi_IORegistryEntry_setPropBool(void *s, const char *k, bool v) {
     return true;
 }
 bool kpi_IORegistryEntry_setPropObj(void *s, const char *k, OSObject *v) {
-    CHECK(s == node && v && !props.count(k));
+    CHECK(s == node && v && (replaces || !props.count(k)));
     hold(v);
     props[k] = v;
     return true;
@@ -503,6 +511,61 @@ void clients() {
     check_references();
 }
 
+bool second_there = true, mode_works = true;
+unsigned second_shown = 0, second_restored = 0, second_modes = 0;
+void external_display() {
+    static mfb::Output o{"display1", "4D414C55-4D52-4B33-4144-495350303031", "IVM", "PL3467WQ", 0x7624, 1, 43, 2023, 109, 80, 33, {}, 0u,
+                         [](task_t, const present::Request &r) noexcept -> IOReturn {
+                             CHECK(r.to.width == 0 || r.to.width <= 3440);
+                             ++second_shown;
+                             return kIOReturnSuccess;
+                         },
+                         []() noexcept { return ++second_restored != 0u; }, []() noexcept { return second_there; },
+                         [](const modes::TimingEntry &) noexcept {
+                             ++second_modes;
+                             return mode_works;
+                         },
+                         nullptr};
+    CHECK(o.modes.add(3440, 1440, 100000, true) && o.modes.add(1920, 1080, 60000, false));
+    CHECK(!mfb::publish_external(o, &provider)); // the panel comes first: it defines the classes
+    mfb::changed(o);                             // not published: nobody to tell
+    published();
+    auto *const panel = node;
+    replaces = true;
+    CHECK(mfb::publish_external(o, &provider) && node != panel && registered == 2 && !mfb::publish_external(o, &provider));
+    auto *const second = node;
+    CHECK(strs["IOName"] == "display1" && nums["DisplayWidth"] == 3440 && nums["DisplayRefreshMHz"] == 100000);
+    CHECK(props["TimingElements"]->array.size() == 2 && props["PreferredTimingElements"]->array.size() == 1);
+    CHECK(props["DisplayAttributes"]->dict["ProductAttributes"]->dict["ProductName"]->text == "PL3467WQ");
+    using U32 = uint32_t (*)(const void *) noexcept;
+    CHECK(slot<U32>(panel, kpi::kSlotMfbDisplayWidth)(panel) == 1920 && slot<U32>(second, kpi::kSlotMfbDisplayWidth)(second) == 3440);
+
+    auto *c = open(&ws_task);
+    CHECK(query(c, 18) == 0 && out[0] == 0); // not the main one
+    CHECK(query(c, 4) == 0 && swap(c, static_cast<uint32_t>(out[0]), 7) == 0 && second_shown == 1 && submitted == 0);
+    CHECK(slot<Port>(c, kpi::kSlotUCRegisterNotificationPort)(c, &finder, 0, 0) == 0 && with_inputs(c, 72, {0xc0de, 0x2000, 0}) == 0);
+
+    const auto id = modes::kTimingIdBase;
+    CHECK(with_inputs(c, 23, {modes::kColorIdBase, id}) == 0 && second_modes == 0); // the present mode
+    CHECK(with_inputs(c, 23, {modes::kColorIdBase, id + 2}) == kIOReturnBadArgument);
+    mode_works = false;
+    CHECK(with_inputs(c, 23, {modes::kColorIdBase, id + 1}) == kIOReturnError && query(c, 8, 2) == 0 && out[0] == 3440);
+    mode_works = true;
+    CHECK(with_inputs(c, 23, {modes::kColorIdBase, id + 1}) == 0 && query(c, 8, 2) == 0 && out[0] == 1920 && nums["DisplayWidth"] == 1920);
+
+    second_there = false;
+    mfb::changed(o);
+    CHECK(told == std::vector<uint64_t>{0} && query(c, 25) == 0 && out[0] == 0);
+    second_there = true;
+    o.current = 0;
+    mfb::changed(o);
+    CHECK((told == std::vector<uint64_t>{0, 1}) && nums["DisplayWidth"] == 3440);
+    slot<Destroy>(c, kpi::kSlotDtorD0)(c);
+    CHECK(second_restored == 1 && restored == 0);
+    mfb::changed(o);
+    CHECK(told.size() == 2); // the client is gone
+}
+
 void failure(const char *why) {
     CHECK(!mfb::publish(&provider) && !registered && log_text.find(why) != std::string::npos);
     CHECK(!mfb::publish(&provider)); // a second attempt never redefines the classes
@@ -513,6 +576,8 @@ int main(int argc, char **argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
     if (mode == "clients") {
         clients();
+    } else if (mode == "external") {
+        external_display();
     } else if (mode == "no-ioav") {
         av_family = false;
         CHECK(mfb::publish(&provider) && !props.count("TimingElements") && log_text.find("IOAVFamily") != std::string::npos);

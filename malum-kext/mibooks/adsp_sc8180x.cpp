@@ -46,7 +46,7 @@ constexpr Block kBlock[kBlocks] = {{0x171c0000u, 0x2c000u, true}, {0x17184000u, 
                                    {0x0e600000u, 0x100000u, true}};
 
 struct Adsp {
-    IOLock *lock;
+    IOLock *lock, *requesting; /* requesting: for the slot of the power manager */
     bool open; /* a program has the device */
     volatile bool connected;
     port::Queue<128u, kHeader + kMost> to_program;
@@ -68,6 +68,13 @@ struct Adsp {
         battery::Report report;
         uint32_t number;
     } power;
+    /* The USB-C ports, on the battery's channel. The ADSP sends the next notice of a port once the last one is answered. */
+    struct Ports {
+        bool enable, waiting;  /* waiting: for the answer to a request, which does not say to which */
+        uint64_t until;        /* us */
+        uint32_t words[8], first, last; /* notices not yet taken: first to last */
+        uint32_t seen;         /* bit per port: to be answered */
+    } ports;
 
     MmioRegion block[kBlocks];
     platform::UncachedDmaRegion shared;
@@ -83,6 +90,7 @@ struct Adsp {
             klog("[ADSP] stream 0x%x: SMR=0x%08x S2CR=0x%08x -> %s\n", stream, s.smr, s.s2cr, sc8180x_usb::stream_name(s.result));
             if (!s.ok()) return 3u;
         }
+        platform::ScopedIoLock one(requesting);
         MmioRegion registers, names;
         rpmh::Requests<MmioRegion> requests;
         if (!registers.map(kRequestsPa, 0x10000u) || !names.map(kNamesPa, kNamesSize) || !requests.open(registers, kTcsOffset, kDrv, kTcs)) return 4u;
@@ -178,7 +186,7 @@ struct Adsp {
         tell(kName, c, nullptr, 0u);
     }
     void ready(uint32_t c) noexcept {
-        if (power.channel == c + 1u) power.subscribe = power.info = power.status = true;
+        if (power.channel == c + 1u) power.subscribe = power.info = power.status = ports.enable = true;
         else tell(kReady, c, nullptr, 0u);
     }
     void closed(uint32_t c) noexcept {
@@ -186,6 +194,7 @@ struct Adsp {
         if (power.channel == c + 1u) {
             power.channel = 0u;
             power.accept = power.subscribe = power.info = power.status = false;
+            ports.enable = ports.waiting = false;
             return;
         }
         tell(kClosed, c, nullptr, 0u);
@@ -195,6 +204,16 @@ struct Adsp {
             tell(kMessage, c, bytes, size);
             return;
         }
+        uint32_t notice = 0u;
+        const auto about = usbc::take(bytes, size, notice);
+        if (about == usbc::Kind::Answer) ports.waiting = false;
+        if (about == usbc::Kind::Notice) {
+            kpi_IOLockLock(lock);
+            if (ports.last - ports.first < 8u) ports.words[ports.last++ % 8u] = notice;
+            else ports.words[(ports.last - 1u) % 8u] = notice; /* the latest state counts */
+            kpi_IOLockUnlock(lock);
+        }
+        if (about != usbc::Kind::Other) return;
         kpi_IOLockLock(lock);
         const battery::Report old = power.report;
         const auto kind = battery::take(bytes, size, power.report);
@@ -233,6 +252,26 @@ struct Adsp {
                 if (!power.status) power.status_after = now + 10000000u;
             }
         }
+    }
+
+    void serve_ports() noexcept {
+        if (!power.channel || power.accept || power.subscribe || (ports.waiting && now_usec() < ports.until)) return;
+        kpi_IOLockLock(lock);
+        const uint32_t seen = ports.seen;
+        kpi_IOLockUnlock(lock);
+        if (!ports.enable && !seen) return;
+        const uint32_t port = ports.enable ? 0u : static_cast<uint32_t>(__builtin_ctz(seen));
+        const usbc::Request r = ports.enable ? usbc::enable() : usbc::seen(port);
+        if (link.send(power.channel - 1u, &r, sizeof(r)) != Link::Send::Sent) return;
+        ports.waiting = true;
+        ports.until = now_usec() + 5000000u;
+        if (ports.enable) {
+            ports.enable = false;
+            return;
+        }
+        kpi_IOLockLock(lock);
+        ports.seen &= ~(1u << port);
+        kpi_IOLockUnlock(lock);
     }
 
     static void put32(uint8_t *at, uint32_t v) noexcept {
@@ -292,6 +331,7 @@ struct Adsp {
         for (uint32_t rounds = 0u; link.poll(); ++rounds) {
             from_program();
             serve_battery();
+            serve_ports();
             if (rounds % 16u == 0u && states.step(items.get(kStatesIn))) ipc.wr32(kIpc, kStateBell);
             kpi_IOSleep(2u);
         }
@@ -381,6 +421,36 @@ uint32_t battery_report(qcom::battery::Report &report) noexcept {
     kpi_IOLockUnlock(s_adsp->lock);
     return number;
 }
+uint32_t port_notice(uint32_t &word) noexcept {
+    if (!s_adsp) return 0u;
+    const auto &p = s_adsp->ports;
+    kpi_IOLockLock(s_adsp->lock);
+    const bool any = p.first != p.last;
+    if (any) word = p.words[p.first % 8u];
+    const uint32_t number = any ? p.first + 1u : 0u;
+    kpi_IOLockUnlock(s_adsp->lock);
+    return number;
+}
+void port_seen(uint32_t port) noexcept {
+    if (!s_adsp || port >= usbc::kPorts) return;
+    kpi_IOLockLock(s_adsp->lock);
+    if (s_adsp->ports.first != s_adsp->ports.last) ++s_adsp->ports.first;
+    s_adsp->ports.seen |= 1u << port;
+    kpi_IOLockUnlock(s_adsp->lock);
+}
+bool raise_rail(const char *name, uint32_t wanted) noexcept {
+    if (!s_adsp) return false;
+    platform::ScopedIoLock one(s_adsp->requesting);
+    MmioRegion registers, names;
+    rpmh::Requests<MmioRegion> requests;
+    if (!registers.map(kRequestsPa, 0x10000u) || !names.map(kNamesPa, kNamesSize) || !requests.open(registers, kTcsOffset, kDrv, kTcs)) return false;
+    const rpmh::Resource rail = rpmh::resource(names, kNamesSize, name);
+    const int32_t level = rail.address ? rpmh::level(names, rail, wanted) : -1;
+    const auto r = level < 0 ? decltype(requests)::Result::Stuck
+                             : requests.write(rail.address, static_cast<uint32_t>(level), [](unsigned us) { udelay(us); });
+    klog("[ADSP] %s at 0x%x: level %d, result %u\n", name, rail.address, level, static_cast<uint32_t>(r));
+    return r == decltype(r)::Done;
+}
 int put(const uint8_t *record, uint32_t size) noexcept {
     Adsp &a = *s_adsp;
     if (size < kHeader || size > kRecord) return kEinval;
@@ -422,7 +492,8 @@ bool start() noexcept {
     if (!a) return false;
     mem_zero(a, sizeof(*a));
     a->lock = kpi_IOLockAlloc();
-    if (!a->lock) return false;
+    a->requesting = kpi_IOLockAlloc();
+    if (!a->lock || !a->requesting) return false;
     s_adsp = a;
     return kpi_IOCreateThread(adsp_thread, nullptr) != nullptr;
 }

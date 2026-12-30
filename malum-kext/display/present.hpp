@@ -121,7 +121,8 @@ struct Request {
     cursor::Update pointer;
 };
 
-inline bool decode(const void *data, uint32_t size, Request &out) noexcept {
+/* wide, high: of the output the swap is for. */
+inline bool decode(const void *data, uint32_t size, Request &out, uint32_t wide = kWidth, uint32_t high = kHeight) noexcept {
     const int shift = record_shift(size);
     if (!data || shift < 0 || (reinterpret_cast<uintptr_t>(data) & 3u)) return false;
     const auto *r = static_cast<const uint32_t *>(data) + shift;
@@ -137,7 +138,7 @@ inline bool decode(const void *data, uint32_t size, Request &out) noexcept {
         if (from[0] || from[1] || !from[2] != !from[3] || from[2] > max_source || from[3] > max_source) return false;
         const auto inside = [](uint32_t at, uint32_t length, uint32_t end) { return at < end && length && length <= end - at; };
         if (to[0] | to[1] | to[2] | to[3]) {
-            if (!inside(to[0], to[2], kWidth) || !inside(to[1], to[3], kHeight)) return false;
+            if (!inside(to[0], to[2], wide) || !inside(to[1], to[3], high)) return false;
             next.to = {int32_t(to[0]), int32_t(to[1]), int32_t(to[2]), int32_t(to[3])};
         }
         next.width = from[2];

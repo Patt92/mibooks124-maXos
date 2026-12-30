@@ -183,17 +183,19 @@ def merge_trustcaches(args) -> bytes:
     return tc_blob
 
 
-def add_display_node(dt) -> None:
-    """Only with an IOMobileFramebuffer service (malum-kext/display/framebuffer.cpp): the framework's
-    getDisplayListNumber() counts this node, so it must not exist without the service."""
-    path = "/device-tree/arm-io/disp0"
-    dt.nodes[path] = {
-        "name": Property("name", b"disp0\x00"),
-        "device_type": Property("device_type", b"display-subsystem\x00"),
-        "compatible": Property("compatible", b"malum,display\x00"),
-    }
-    dt.children.setdefault("/device-tree/arm-io", []).append(path)
-    dt.children[path] = []
+def add_display_nodes(dt) -> None:
+    """Only with the IOMobileFramebuffer services (malum-kext/display/framebuffer.cpp): the framework's getDisplayListNumber() counts these nodes by their
+    device_type. WindowServer waits for that many services while it starts and leaves out the ones beyond, so there must be one node for each:
+    the panel and the connector for an external display."""
+    for name, kind in (("disp0", "display-subsystem"), ("dispext0", "ext-display-subsystem")):
+        path = f"/device-tree/arm-io/{name}"
+        dt.nodes[path] = {
+            "name": Property("name", name.encode() + b"\x00"),
+            "device_type": Property("device_type", kind.encode() + b"\x00"),
+            "compatible": Property("compatible", b"malum,display\x00"),
+        }
+        dt.children.setdefault("/device-tree/arm-io", []).append(path)
+        dt.children[path] = []
 
 
 def root_match_partition(guid: str) -> bytes:
@@ -293,7 +295,7 @@ def main():
         dt.put("/device-tree/chosen", "root-matching", root_match_partition(args.root_partuuid))
     common.patch_devicetree(dt, b)
     if b.DISPLAY_ARG in extra_args.split():
-        add_display_node(dt)
+        add_display_nodes(dt)
     dt.put("/device-tree/chosen", "firmware-fdt", bytes(16))  # boot_device.cpp: no firmware FDT
     for line in hw_identity.apply(dt, args):
         print(f"[PACK] DT identity {line}")

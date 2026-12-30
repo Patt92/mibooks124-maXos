@@ -9,7 +9,8 @@
 
 namespace ravyn::display::modes {
 
-inline constexpr uint32_t kMaxModes = 16u;
+inline constexpr uint32_t kMaxModes = 24u;
+inline constexpr uint32_t kMostWide = 5120u, kMostHigh = 2880u;
 inline constexpr uint32_t kTimingIdBase = 1000u;
 inline constexpr uint32_t kColorIdBase = 100u;
 
@@ -55,7 +56,7 @@ inline bool parse_dtd(const uint8_t d[18], TimingEntry &out) noexcept {
     const uint32_t h_blank = static_cast<uint32_t>(d[3]) | ((static_cast<uint32_t>(d[4]) & 0x0fu) << 8);
     const uint32_t v_active = static_cast<uint32_t>(d[5]) | ((static_cast<uint32_t>(d[7]) & 0xf0u) << 4);
     const uint32_t v_blank = static_cast<uint32_t>(d[6]) | ((static_cast<uint32_t>(d[7]) & 0x0fu) << 8);
-    if (h_active < 640u || h_active > 4096u || v_active < 480u || v_active > 2160u) return false;
+    if (h_active < 640u || h_active > kMostWide || v_active < 480u || v_active > kMostHigh) return false;
     const uint32_t h_fp = static_cast<uint32_t>(d[8]) | ((static_cast<uint32_t>(d[11]) & 0xc0u) << 2);
     const uint32_t h_sw = static_cast<uint32_t>(d[9]) | ((static_cast<uint32_t>(d[11]) & 0x30u) << 4);
     const uint32_t v_fp = static_cast<uint32_t>(d[10] >> 4) | ((static_cast<uint32_t>(d[11]) & 0x0cu) << 2);
@@ -98,7 +99,7 @@ struct ModeTable {
 
     bool add(uint32_t w, uint32_t h, uint32_t refresh_mhz, bool preferred,
              const TimingEntry *dtd = nullptr) noexcept {
-        if (w < 640u || w > 4096u || h < 480u || h > 2160u) return false;
+        if (w < 640u || w > kMostWide || h < 480u || h > kMostHigh) return false;
         if (refresh_mhz < 23000u || refresh_mhz > 240000u) refresh_mhz = 60000u;
         for (uint32_t i = 0u; i < count; ++i) {
             const uint32_t diff = (entries[i].refresh_mhz > refresh_mhz)

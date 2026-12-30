@@ -5,6 +5,7 @@
  * cores report 64-bit addressing. */
 
 #include "backlight_sc8180x.hpp"
+#include "displayport_sc8180x.hpp"
 #include "usb_sc8180x.hpp"
 #include "vma2_kpi.hpp"
 #include "xhci_host.hpp"
@@ -15,6 +16,7 @@ using namespace sc8180x_usb;
 MmioRegion g_gcc{}, g_smmu{}, g_core{}, g_phy{}, g_pin{};
 PlugWatch g_plug{};
 uint8_t g_lanes = 0u;
+bool g_restart = false; /* the PHY is to start again, once the display lets go of it */
 uint32_t g_slot = ~0u, g_threshold = 0u;
 } // namespace
 
@@ -129,13 +131,28 @@ void dwc3_after_reset(const MmioRegion &mmio, uint8_t idx, uint32_t) noexcept {
          mmio.rd32(kDwc3Guctl1), pipe, mmio.rd32(kDwc3Gusb3PipeCtl0));
 }
 
+/* The controller has not noticed that its PHY was away, and the USB 3 port stays where it was. A warm reset has it look for a device again. */
+void wake_usb3_port() noexcept {
+    constexpr uint32_t kPort = 1u, kWarmReset = 1u << 31, kKept = 1u << 9 | 3u << 14 | 7u << 25; /* power, light, wake-ups; writing 1 to others changes them */
+    const uint32_t at = (g_core.rd32(0u) & 0xffu) + 0x400u + 0x10u * kPort, before = g_core.rd32(at);
+    g_core.wr32(at, (before & kKept) | kWarmReset);
+    udelay(1000u);
+    klog("[MIBOOKS-USB] USB 3 port reset: 0x%08x -> 0x%08x\n", before, g_core.rd32(at));
+}
+
 void watch_plug(uint8_t idx, bool usb2, bool usb3) noexcept {
     if (idx != 0u || !g_lanes || !g_pin.valid()) return;
     const uint8_t wanted = lanes_for(g_pin.rd32(4u) & 1u);
-    if (!g_plug.step(usb2, usb3, wanted, g_lanes)) return;
+    /* A turned plug needs other lanes for a display as well, even without USB behind it. */
+    const bool turned = wanted != g_lanes && !usb3 && sc8180x_displayport::present();
+    if (g_plug.step(usb2, usb3, wanted, g_lanes) || turned) g_restart = true;
+    if (!g_restart || !sc8180x_displayport::phy_turn().borrow()) return;
+    g_restart = false;
     const PhyState s = start_phy(g_gcc, g_phy, [](unsigned us) { udelay(us); }, wanted);
     klog("[MIBOOKS-USB] no USB 3 at the plug: lanes 0x%x -> 0x%x, PHY status 0x%02x\n", g_lanes, wanted, s.status);
     g_lanes = wanted;
+    if (s.ready) wake_usb3_port();
+    sc8180x_displayport::phy_turn().give_back();
 }
 
 uint32_t media_key(uint32_t usage) noexcept { return sc8180x_backlight::key(usage); }

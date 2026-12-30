@@ -7,10 +7,13 @@
 
 namespace ravyn::qcom::rpmh {
 
-/* Address of the resource name (up to 8 characters), or 0. */
-template <class Mem> uint32_t find(const Mem &db, uint32_t size, const char *name) noexcept {
+struct Resource {
+    uint32_t address, data, bytes; /* data: offset of what the database tells about it */
+};
+/* The resource of that name (up to 8 characters); address 0: none. */
+template <class Mem> Resource resource(const Mem &db, uint32_t size, const char *name) noexcept {
     constexpr uint32_t kSlaves = 8u, kSlaveBytes = 16u, kData = 8u + kSlaves * kSlaveBytes + 8u, kEntry = 24u;
-    if (size < kData || db.rd32(4u) != 0x0c0330dbu) return 0u;
+    if (size < kData || db.rd32(4u) != 0x0c0330dbu) return {};
     uint32_t want[2] = {};
     for (uint32_t i = 0; i < 8u && name[i]; ++i)
         want[i / 4u] |= static_cast<uint32_t>(static_cast<uint8_t>(name[i])) << (8u * (i % 4u));
@@ -18,13 +21,24 @@ template <class Mem> uint32_t find(const Mem &db, uint32_t size, const char *nam
         const uint32_t h = 8u + s * kSlaveBytes, first = db.rd32(h), second = db.rd32(h + 4u);
         if ((first & 0xffffu) == 0u) break;
         const uint32_t start = kData + (first >> 16), count = second >> 16;
-        if ((start & 3u) || start > size || count > (size - start) / kEntry) return 0u;
+        if ((start & 3u) || start > size || count > (size - start) / kEntry) return {};
         for (uint32_t i = 0; i < count; ++i) {
             const uint32_t e = start + i * kEntry;
-            if (db.rd32(e) == want[0] && db.rd32(e + 4u) == want[1]) return db.rd32(e + 16u);
+            if (db.rd32(e) != want[0] || db.rd32(e + 4u) != want[1]) continue;
+            const uint32_t about = db.rd32(e + 20u), data = kData + (second & 0xffffu) + (about >> 16), bytes = about & 0xffffu;
+            return data <= size && bytes <= size - data ? Resource{db.rd32(e + 16u), data, bytes} : Resource{db.rd32(e + 16u), 0u, 0u};
         }
     }
-    return 0u;
+    return {};
+}
+template <class Mem> uint32_t find(const Mem &db, uint32_t size, const char *name) noexcept { return resource(db, size, name).address; }
+
+/* A rail takes the number of an operating level; the database lists the levels in rising order. The first that is at least wanted, or -1. */
+inline constexpr uint32_t kNominal = 256u;
+template <class Mem> int32_t level(const Mem &db, const Resource &r, uint32_t wanted) noexcept {
+    for (uint32_t i = 0; i < r.bytes / 2u && !(r.data & 3u); ++i)
+        if ((db.rd32(r.data + i / 2u * 4u) >> (i % 2u * 16u) & 0xffffu) >= wanted) return static_cast<int32_t>(i);
+    return -1;
 }
 
 /* Supplies and clocks behind the voltage regulator manager: words of one resource. */

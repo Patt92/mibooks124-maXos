@@ -35,7 +35,7 @@ class TestDisplayService(unittest.TestCase):
 
     def test_framebuffer(self) -> None:
         self.run_cases("display_framebuffer_driver.cpp", ("display/framebuffer.cpp",),
-                       ("clients", "no-ioav", "no-family", "too-large", "start-fails"))
+                       ("clients", "external", "no-ioav", "no-family", "too-large", "start-fails"))
 
     def test_present(self) -> None:
         self.run_cases("display_present_driver.cpp", (), ("all",))

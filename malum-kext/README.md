@@ -27,6 +27,7 @@ Kernel drivers, freestanding C++20 (`-ffreestanding -nostdlib -Wall -Wextra -Wer
 
 | Argument | Default | Effect |
 |---|---|---|
+| `malum_dp` | `1` | 0 leaves the USB-C port to USB, without external displays; 2 waits for a program at `/dev/malum-dp` (bring-up, Mi Book S). |
 | `malum_backlight` | `1` | 0 leaves the backlight as the firmware set it (Mi Book S). |
 | `malum_battery` | `1` | 0 leaves macOS without the battery (Mi Book S). |
 | `malum_bootdev` | `1` | 0 turns off startup disk selection. |

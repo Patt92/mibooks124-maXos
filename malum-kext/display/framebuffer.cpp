@@ -1,4 +1,4 @@
-// IOMobileFramebuffer service for one fixed-mode panel. WindowServer counts displays through
+// IOMobileFramebuffer services: the panel with its fixed mode, and an external display that comes and goes and has a list of modes. WindowServer counts displays through
 // IOMobileFramebufferLegacy services and stops at "FB Count = 0" without one.
 //
 // Swaps go through the board's synchronous present::submit. They belong to one task: the first that passed the
@@ -9,6 +9,7 @@
 #include "hotplug.hpp"
 #include "modes.hpp"
 #include "../monitor_control.hpp"
+#include "output.hpp"
 #include "present_service.hpp"
 #include "service_class.hpp"
 
@@ -25,33 +26,36 @@ constexpr uint32_t kInstance = 0x2800u;
 constexpr uint32_t kCachedSize = MALUM_MFB_CACHED_SIZE;
 static_assert(kCachedSize + 8u <= kInstance, "cached size outside the instance");
 constexpr uint32_t client_bytes = 0x400u;
-constexpr uint32_t kGamma = 0xc0cu;
-constexpr uint32_t kTiming = modes::kTimingIdBase, kColor = modes::kColorIdBase;
+constexpr uint32_t kGamma = kGammaBytes;
+constexpr uint32_t kColor = modes::kColorIdBase;
 constexpr char kName[] = "MalumMobileFramebuffer";
 // WindowServer's sandbox only opens user clients whose class starts with IOMobileFramebuffer.
 constexpr char kClientName[] = "IOMobileFramebufferMalumUserClient";
-constexpr char kUuid[] = "4D414C55-4D52-4B33-4144-495350303030";
 
 CustomMetaClass clcd2{}, frame{};
 svc::ServiceClass<client_bytes> clients{};
 uint64_t *frame_methods = nullptr;
 Dtor base_dtor = nullptr;
-IOService *service = nullptr;
-bool attempted = false;
-// Swap owner: the client of 'owner_task' that began swapping last. Holds 'service' (never a
-// client) while the console is being restored; 'owner_task' is null then.
-void *owner = nullptr;
-task_t owner_task = nullptr;
-// Serialises present::submit across the owner task's clients and against the console restore.
-IOLock *frames = nullptr;
-// Lock order: a client's lock, then 'shared' (notification table, gamma table).
-IOLock *shared = nullptr;
-hotplug::NotifyTable<void> notify{};
-uint8_t gamma[kGamma];
-bool gamma_valid = false;
-uint32_t display_id = 1u, rejections = 0u;
+bool attempted = false, classes_ready = false;
+
+modes::TimingEntry panel_mode() noexcept {
+    const HdmiTiming &t = hdmi_timing();
+    return {modes::kTimingIdBase, kWidth, kHeight, t.refresh_mhz, t.hfront + kHSync + kHBack, t.hfront, kHSync,
+            kVFront + kVSync + kVBack, kVFront, kVSync, kPixelHz, true, true, true, true};
+}
+Output panel_output{"display0", "4D414C55-4D52-4B33-4144-495350303030", monitor::kMaker, "HDMI Display", monitor::kProduct, monitor::kSerial, 1u, 2026u, kDpi,
+                    kImageCmWidth, kImageCmHeight, {}, 0u, submit, restore_console, linked, nullptr, nullptr};
+Output *outputs[2] = {&panel_output, nullptr};
+/* The output of a framebuffer node; also while it is being started. */
+Output &output_of(const void *node) noexcept {
+    for (Output *o : outputs)
+        if (o && o->state && o->state->node == node) return *o;
+    return panel_output;
+}
+uint32_t rejections = 0u;
 
 struct Session {
+    Output *output;
     task_t task;
     IOLock *lock;
     SwapReceipts swaps;
@@ -79,13 +83,16 @@ bool privileged(task_t task) noexcept {
 // Give the display back to the boot console once the swap owner is gone. Callers ensure that
 // no submit of this client is in flight.
 void retire(void *self) noexcept {
+    if (!session(self).output) return;
+    Output &out = *session(self).output;
+    auto &[service, owner, owner_task, frames, shared, notify, gamma, gamma_valid, display_id] = *out.state;
     void *expected = self;
     if (!__atomic_compare_exchange_n(&owner, &expected, static_cast<void *>(service), false, __ATOMIC_ACQ_REL,
                                      __ATOMIC_ACQUIRE))
         return;
     __atomic_store_n(&owner_task, static_cast<task_t>(nullptr), __ATOMIC_RELEASE);
     kpi_IOLockLock(frames);
-    const bool restored = restore_console();
+    const bool restored = out.restore();
     kpi_IOLockUnlock(frames);
     if (!restored) {
         klog("[MALUM-FB] console restore failed; swaps disabled\n");
@@ -95,7 +102,8 @@ void retire(void *self) noexcept {
 }
 
 void forget(void *self) noexcept {
-    if (!shared) return;
+    if (!session(self).output) return;
+    auto &[service, owner, owner_task, frames, shared, notify, gamma, gamma_valid, display_id] = *session(self).output->state;
     void *drop[hotplug::kNotifyTypes]{};
     uint32_t n = 0u;
     kpi_IOLockLock(shared);
@@ -138,6 +146,8 @@ IOReturn close_client(void *self) noexcept {
 IOReturn register_port(void *self, void *port, uint32_t type, uint32_t) noexcept {
     auto &s = session(self);
     if (!s.lock) return kIOReturnNotOpen;
+    IOLock *const shared = s.output->state->shared;
+    auto &notify = s.output->state->notify;
     void *old = nullptr;
     kpi_IOLockLock(s.lock);
     kpi_IOLockLock(shared);
@@ -148,8 +158,10 @@ IOReturn register_port(void *self, void *port, uint32_t type, uint32_t) noexcept
     return rc;
 }
 
-// The output is fixed, so a hot-plug callout is armed but never sent.
+// The callout is sent when an external display comes or goes; the panel is always there.
 IOReturn set_notify(void *self, task_t task, uint64_t callback, uint64_t refcon, uint32_t type) noexcept {
+    IOLock *const shared = session(self).output->state->shared;
+    auto &notify = session(self).output->state->notify;
     kpi_IOLockLock(shared);
     const IOReturn rc = notify.set_notify(self, callback, refcon, type,
                                           [&](void *port, uint64_t cb, uint64_t rf, uint64_t ref[8]) {
@@ -216,6 +228,9 @@ void dump_record(const void *data, uint32_t size) noexcept {
 // subset of a single output: WindowServer keeps running and the log shows why.
 IOReturn swap(void *self, Session &s, IOExternalMethodArguments &a) noexcept {
     if (!a.structureInput) return kIOReturnBadArgument;
+    Output &out = *s.output;
+    task_t &owner_task = out.state->owner_task;
+    IOLock *const frames = out.state->frames;
     dump_record(a.structureInput, a.structureInputSize);
     kpi_IOLockLock(s.lock);
     if (s.closed) {
@@ -241,10 +256,10 @@ IOReturn swap(void *self, Session &s, IOExternalMethodArguments &a) noexcept {
 
     Request r{};
     IOReturn rc = kIOReturnBadArgument;
-    if (decode(a.structureInput, a.structureInputSize, r)) {
+    if (decode(a.structureInput, a.structureInputSize, r, out.width(), out.height())) {
         kpi_IOLockLock(frames);
         // Recheck under the lock: a retire may have handed the display back to the console.
-        rc = __atomic_load_n(&owner_task, __ATOMIC_ACQUIRE) == s.task ? submit(s.task, r) : kIOReturnOffline;
+        rc = __atomic_load_n(&owner_task, __ATOMIC_ACQUIRE) == s.task ? out.submit(s.task, r) : kIOReturnOffline;
         kpi_IOLockUnlock(frames);
     }
 
@@ -275,7 +290,30 @@ void note_selector(uint32_t selector, const IOExternalMethodArguments &a, IORetu
          a.structureOutputSize);
 }
 
+void set_size(Output &o) noexcept;
+/* Another mode of an external display. The caller holds its own client's lock only, so no swap of this client is in flight. */
+IOReturn set_mode(Output &o, task_t task, uint32_t id) noexcept {
+    const modes::TimingEntry *wanted = o.modes.find_by_id(id);
+    if (!wanted) return kIOReturnBadArgument;
+    const uint32_t index = static_cast<uint32_t>(wanted - o.modes.entries);
+    if (index == o.current) return kIOReturnSuccess;
+    if (!o.select || !privileged(task)) return o.select ? kIOReturnNotPrivileged : kIOReturnBadArgument;
+    kpi_IOLockLock(o.state->frames);
+    const bool good = o.select(*wanted);
+    if (good) {
+        o.current = index;
+        set_size(o);
+    }
+    kpi_IOLockUnlock(o.state->frames);
+    if (!good) return kIOReturnError;
+    klog("[MALUM-FB] %s: %ux%u at %u mHz\n", o.name, wanted->width, wanted->height, wanted->refresh_mhz);
+    return kIOReturnSuccess;
+}
+
 IOReturn dispatch(void *self, Session &s, uint32_t selector, IOExternalMethodArguments &a) noexcept {
+    Output &o = *s.output;
+    auto &[service, owner, owner_task, frames, shared, notify, gamma, gamma_valid, display_id] = *o.state;
+    const uint32_t width = o.width(), height = o.height();
     const uint64_t *in = a.scalarInput;
     const uint32_t inputs = in ? a.scalarInputCount : 0u;
     switch (selector) {
@@ -301,8 +339,8 @@ IOReturn dispatch(void *self, Session &s, uint32_t selector, IOExternalMethodArg
         return scalar(a, display_id);
     case 8: // GetDisplaySize
         if (!scalars(a, 2)) return kIOReturnBadArgument;
-        a.scalarOutput[0] = kWidth;
-        a.scalarOutput[1] = kHeight;
+        a.scalarOutput[0] = width;
+        a.scalarOutput[1] = height;
         return kIOReturnSuccess;
     case 12: // RequestPowerChange: no HDMI blanking here, remember the state only
         if (!inputs) return kIOReturnBadArgument;
@@ -326,23 +364,23 @@ IOReturn dispatch(void *self, Session &s, uint32_t selector, IOExternalMethodArg
         a.structureOutputSize = kGamma;
         return kIOReturnSuccess;
     case 18: // IsMainDisplay
-        return scalar(a, 1);
-    case 23: // SetDigitalOutMode(color, timing): only the one published mode exists
-        if (inputs < 2) return kIOReturnBadArgument;
-        return in[0] == kColor && in[1] == kTiming ? kIOReturnSuccess : kIOReturnBadArgument;
+        return scalar(a, &o == &panel_output);
+    case 23: // SetDigitalOutMode(color, timing)
+        if (inputs < 2 || in[0] != kColor || in[1] > UINT32_MAX) return kIOReturnBadArgument;
+        return set_mode(o, s.task, static_cast<uint32_t>(in[1]));
     case 24: // GetHDCPDownstreamState
         return zero_struct(a, 0x10);
     case 25: // GetDigitalOutState
-        return scalar(a, linked() ? 1 : 0);
+        return scalar(a, o.linked() ? 1 : 0);
     case 28: // GetDotPitch, 16.16
-        return scalar(a, uint64_t{kDpi} << 16);
+        return scalar(a, uint64_t{o.dpi} << 16);
     case 90: // GetDotPitchFloat
-        return scalar(a, f32_bits(kDpi));
+        return scalar(a, f32_bits(o.dpi));
     case 29: { // GetDisplayArea
         if (!a.structureOutput || a.structureOutputSize < 8) return kIOReturnBadArgument;
         auto *out = static_cast<uint32_t *>(a.structureOutput);
-        out[0] = kWidth;
-        out[1] = kHeight;
+        out[0] = width;
+        out[1] = height;
         a.structureOutputSize = 8;
         return kIOReturnSuccess;
     }
@@ -359,10 +397,10 @@ IOReturn dispatch(void *self, Session &s, uint32_t selector, IOExternalMethodArg
     case 52: // SwapCancel
         if (!inputs) return kIOReturnBadArgument;
         return s.swaps.claim(in[0]) ? kIOReturnSuccess : kIOReturnNotReady;
-    case 53: // SetCanvasSize: the scanout is fixed. Accept, log a different size, keep 1080p.
-        if (inputs >= 2 && (in[0] != kWidth || in[1] != kHeight))
+    case 53: // SetCanvasSize: the size comes with the mode. Accept and log another one.
+        if (inputs >= 2 && (in[0] != width || in[1] != height))
             klog("[MALUM-FB] canvas %llux%llu requested; output stays %ux%u\n",
-                 static_cast<unsigned long long>(in[0]), static_cast<unsigned long long>(in[1]), kWidth, kHeight);
+                 static_cast<unsigned long long>(in[0]), static_cast<unsigned long long>(in[1]), width, height);
         return kIOReturnSuccess;
     case 67: // SPLCGetBrightness, 1.0
         return scalar(a, 0x10000);
@@ -383,7 +421,7 @@ IOReturn dispatch(void *self, Session &s, uint32_t selector, IOExternalMethodArg
         mem_zero(a.structureOutput, a.structureOutputSize);
         auto *out = static_cast<uint32_t *>(a.structureOutput);
         out[0] = kColor;
-        out[1] = kTiming;
+        out[1] = o.mode().timing_id;
         return kIOReturnSuccess;
     }
     case 81: // SwapCancelAll
@@ -398,11 +436,11 @@ IOReturn dispatch(void *self, Session &s, uint32_t selector, IOExternalMethodArg
         return scalar(a, s.swaps.accepted);
     case 123: // GetScanoutGeometry: width, height, port, connected
         if (!a.scalarOutput || a.scalarOutputCount < 3) return kIOReturnBadArgument;
-        a.scalarOutput[0] = kWidth;
-        a.scalarOutput[1] = kHeight;
+        a.scalarOutput[0] = width;
+        a.scalarOutput[1] = height;
         a.scalarOutput[2] = 0;
         if (a.scalarOutputCount >= 4) {
-            a.scalarOutput[3] = linked() ? 1 : 0;
+            a.scalarOutput[3] = o.linked() ? 1 : 0;
             a.scalarOutputCount = 4;
         } else {
             a.scalarOutputCount = 3;
@@ -436,12 +474,15 @@ IOReturn open5(void *self, task_t task, void *security, uint32_t type, OSDiction
                IOUserClient **reply) noexcept {
     if (!reply) return kIOReturnBadArgument;
     *reply = nullptr;
+    Output &out = output_of(self);
+    IOService *const service = out.state->node;
     if (!service || self != service) return kIOReturnUnsupported;
     static uint32_t opens = 0u;
     if (__atomic_add_fetch(&opens, 1u, __ATOMIC_RELAXED) <= 8u) klog("[MALUM-FB] open type %u\n", type);
     return clients.open(service, reply, [&](IOService *object) {
         if (!kpi_IOUserClient_initWithTask4(object, task, security, type, props)) return false;
         auto &s = session(object);
+        s.output = &out;
         s.lock = kpi_IOLockAlloc();
         if (!s.lock) return false;
         kpi_task_reference(task);
@@ -464,18 +505,18 @@ OSObject *no_alloc(const OSMetaClass *) noexcept {
     return nullptr;
 }
 void keep(void *) noexcept {} // the published framebuffer lives for the whole boot
-uint32_t width(const void *) noexcept {
-    return kWidth;
+uint32_t width(const void *self) noexcept {
+    return output_of(self).width();
 }
-uint32_t height(const void *) noexcept {
-    return kHeight;
+uint32_t height(const void *self) noexcept {
+    return output_of(self).height();
 }
-void size(const void *, uint32_t *w, uint32_t *h) noexcept {
-    if (w) *w = kWidth;
-    if (h) *h = kHeight;
+void size(const void *self, uint32_t *w, uint32_t *h) noexcept {
+    if (w) *w = width(self);
+    if (h) *h = height(self);
 }
-uint32_t framebuffer_id(const void *) noexcept {
-    return display_id;
+uint32_t framebuffer_id(const void *self) noexcept {
+    return output_of(self).state->display_id;
 }
 
 void set_u32(OSObject *d, const char *key, uint32_t value) noexcept {
@@ -512,14 +553,7 @@ void set_prop(IOService *node, const char *key, OSObject *value) noexcept {
     kpi_OSObject_release(value);
 }
 
-// The panel's nominal timing (MALUM_PANEL_HEADER).
-modes::TimingEntry current_mode() noexcept {
-    const HdmiTiming &t = hdmi_timing();
-    return {kTiming, kWidth, kHeight, t.refresh_mhz, t.hfront + kHSync + kHBack, t.hfront, kHSync,
-            kVFront + kVSync + kVBack, kVFront, kVSync, kPixelHz, true, true, true, true};
-}
-
-void publish_av_elements(IOService *node) noexcept {
+void publish_av_elements(IOService *node, const Output &o) noexcept {
     const int rc = kpi_OSKextLoadKextWithIdentifier("com.apple.iokit.IOAVFamily");
     if (rc || !*reinterpret_cast<const volatile uint64_t *>(&kpi_gMetaClass_IOAVVideoTimingElement) ||
         !*reinterpret_cast<const volatile uint64_t *>(&kpi_gMetaClass_IOAVVideoColorElement)) {
@@ -539,36 +573,50 @@ void publish_av_elements(IOService *node) noexcept {
         }
         kpi_IORegistryEntry_setPropObj(node, "ColorElements", colors);
     }
-    modes::AvTiming td;
-    modes::build_av_timing(current_mode(), td);
-    if (auto *t = kpi_IOAVVideoTimingElement_withData(&td, 2u, 4u)) {
+    auto *all = kpi_OSArray_withCapacity(o.modes.count), *preferred = kpi_OSArray_withCapacity(1);
+    for (uint32_t i = 0; i < o.modes.count && all && preferred; ++i) {
+        const modes::TimingEntry &mode = o.modes.entries[i];
+        modes::AvTiming td;
+        modes::build_av_timing(mode, td);
+        auto *t = kpi_IOAVVideoTimingElement_withData(&td, 2u, 4u);
+        if (!t) continue;
         auto *raw = reinterpret_cast<uint8_t *>(t);
-        *reinterpret_cast<uint64_t *>(raw + 0x10) = kTiming;
-        *reinterpret_cast<uint32_t *>(raw + 0x18) = 1000u;
-        kpi_IOAVVideoTimingElement_setIsPreferred(t, true);
+        *reinterpret_cast<uint64_t *>(raw + 0x10) = mode.timing_id;
+        *reinterpret_cast<uint32_t *>(raw + 0x18) = mode.preferred ? 1000u : 500u - i;
+        if (mode.preferred) kpi_IOAVVideoTimingElement_setIsPreferred(t, true);
         if (colors) kpi_IOAVVideoTimingElement_setColorElements(t, colors);
-        if (auto *all = kpi_OSArray_withCapacity(1)) {
-            kpi_OSArray_setObject(all, t);
-            set_prop(node, "TimingElements", all);
-        }
-        if (auto *preferred = kpi_OSArray_withCapacity(1)) {
-            kpi_OSArray_setObject(preferred, t);
-            set_prop(node, "PreferredTimingElements", preferred);
-        }
+        kpi_OSArray_setObject(all, t);
+        if (mode.preferred) kpi_OSArray_setObject(preferred, t);
         kpi_OSObject_release(t);
     }
+    set_prop(node, "TimingElements", all);
+    set_prop(node, "PreferredTimingElements", preferred);
     if (colors) kpi_OSObject_release(colors);
 }
 
-void publish_properties(IOService *node) noexcept {
-    *reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(node) + kCachedSize) = kWidth;
-    *reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(node) + kCachedSize + 4) = kHeight;
+void set_size(Output &o) noexcept {
+    IOService *const node = o.state->node;
+    *reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(node) + kCachedSize) = o.width();
+    *reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(node) + kCachedSize + 4) = o.height();
+    kpi_IORegistryEntry_setPropU64(node, "DisplayWidth", o.width(), 32);
+    kpi_IORegistryEntry_setPropU64(node, "DisplayHeight", o.height(), 32);
+    kpi_IORegistryEntry_setPropU64(node, "canvas-width", o.width(), 32);
+    kpi_IORegistryEntry_setPropU64(node, "canvas-height", o.height(), 32);
+    kpi_IORegistryEntry_setPropU64(node, "DPTimingModeId", o.mode().timing_id, 32);
+    kpi_IORegistryEntry_setPropU64(node, "DPColorModeId", kColor, 32);
+    kpi_IORegistryEntry_setPropU64(node, "DisplayRefreshMHz", o.mode().refresh_mhz, 32);
+}
+
+void publish_properties(Output &o) noexcept {
+    IOService *const node = o.state->node;
+    const modes::TimingEntry &most = o.modes.entries[0]; // the display's own size
+    set_size(o);
     kpi_IORegistryEntry_setName(node, kName, nullptr);
-    kpi_IORegistryEntry_setPropStr(node, "IOName", "display0");
+    kpi_IORegistryEntry_setPropStr(node, "IOName", o.name);
     kpi_IORegistryEntry_setPropStr(node, "IOClass", kName);
     kpi_IORegistryEntry_setPropStr(node, "IOUserClientClass", kClientName);
-    kpi_IORegistryEntry_setPropStr(node, "IOMFBUUID", kUuid);
-    kpi_IORegistryEntry_setPropStr(node, "DisplayContainerID", kUuid);
+    kpi_IORegistryEntry_setPropStr(node, "IOMFBUUID", o.uuid);
+    kpi_IORegistryEntry_setPropStr(node, "DisplayContainerID", o.uuid);
     // A nonzero "primary" selects internal-panel settings on 26B131; HDMI is external.
     kpi_IORegistryEntry_setPropU64(node, "primary", 0, 32);
     kpi_IORegistryEntry_setPropBool(node, "external", true);
@@ -582,24 +630,17 @@ void publish_properties(IOService *node) noexcept {
         set_u32(layers, "MaxNumLayers", 2);
         set_prop(node, "IOMFBNumLayers", layers);
     }
-    kpi_IORegistryEntry_setPropU64(node, "DisplayWidth", kWidth, 32);
-    kpi_IORegistryEntry_setPropU64(node, "DisplayHeight", kHeight, 32);
-    kpi_IORegistryEntry_setPropU64(node, "canvas-width", kWidth, 32);
-    kpi_IORegistryEntry_setPropU64(node, "canvas-height", kHeight, 32);
-    kpi_IORegistryEntry_setPropU64(node, "DPTimingModeId", kTiming, 32);
-    kpi_IORegistryEntry_setPropU64(node, "DPColorModeId", kColor, 32);
-    kpi_IORegistryEntry_setPropU64(node, "DisplayRefreshMHz", hdmi_timing().refresh_mhz, 32);
     kpi_IORegistryEntry_setPropU64(node, "DisplayCount", 1, 32);
-    kpi_IORegistryEntry_setPropBool(node, "MalumDisplayConnected", linked());
+    kpi_IORegistryEntry_setPropBool(node, "MalumDisplayConnected", o.linked());
 
     if (auto *attributes = kpi_OSDictionary_withCapacity(12)) {
         if (auto *product = kpi_OSDictionary_withCapacity(6)) {
-            set_str(product, "ManufacturerID", monitor::kMaker);
-            set_u32(product, "ProductID", monitor::kProduct);
-            set_u32(product, "SerialNumber", monitor::kSerial);
-            set_str(product, "ProductName", "HDMI Display");
-            set_u32(product, "WeekOfManufacture", 1);
-            set_u32(product, "YearOfManufacture", 2026);
+            set_str(product, "ManufacturerID", o.maker);
+            set_u32(product, "ProductID", o.product);
+            set_u32(product, "SerialNumber", o.serial);
+            set_str(product, "ProductName", o.model);
+            set_u32(product, "WeekOfManufacture", o.week);
+            set_u32(product, "YearOfManufacture", o.year);
             set_sub(attributes, "ProductAttributes", product);
         }
         if (auto *chroma = kpi_OSDictionary_withCapacity(3)) { // sRGB primaries, 16.16
@@ -613,11 +654,11 @@ void publish_properties(IOService *node) noexcept {
         set_bool(attributes, "SupportsStandby", false); // power requests are not applied
         set_bool(attributes, "SupportsPQEOTF", false);
         set_u32(attributes, "ContinuousFrequencySupport", 0);
-        set_u32(attributes, "MaxHorizontalImageSize", kImageCmWidth);
-        set_u32(attributes, "MaxVerticalImageSize", kImageCmHeight);
-        set_u32(attributes, "NativeFormatHorizontalPixels", kWidth);
-        set_u32(attributes, "NativeFormatVerticalPixels", kHeight);
-        set_u32(attributes, "PreciseAspectRatio", (kWidth << 16) / kHeight);
+        set_u32(attributes, "MaxHorizontalImageSize", o.cm_wide);
+        set_u32(attributes, "MaxVerticalImageSize", o.cm_high);
+        set_u32(attributes, "NativeFormatHorizontalPixels", most.width);
+        set_u32(attributes, "NativeFormatVerticalPixels", most.height);
+        set_u32(attributes, "PreciseAspectRatio", (most.width << 16) / most.height);
         set_prop(node, "DisplayAttributes", attributes);
     }
     if (auto *transport = kpi_OSDictionary_withCapacity(2)) {
@@ -626,10 +667,10 @@ void publish_properties(IOService *node) noexcept {
         set_prop(node, "Transport", transport);
     }
     if (auto *pixels = kpi_OSDictionary_withCapacity(5)) {
-        set_u32(pixels, "MaxSrcBufferWidth", kWidth);
-        set_u32(pixels, "MaxSrcBufferHeight", kHeight);
-        set_u32(pixels, "MaxSrcRectWidth", kWidth);
-        set_u32(pixels, "MaxSrcRectTotal", kWidth * kHeight);
+        set_u32(pixels, "MaxSrcBufferWidth", most.width);
+        set_u32(pixels, "MaxSrcBufferHeight", most.height);
+        set_u32(pixels, "MaxSrcRectWidth", most.width);
+        set_u32(pixels, "MaxSrcRectTotal", most.width * most.height);
         set_u32(pixels, "IOMFBMaxCompressedSizeInBytes", 0);
         set_prop(node, "IOMFBMaxSrcPixels", pixels);
     }
@@ -642,7 +683,7 @@ void publish_properties(IOService *node) noexcept {
         set_u32(limits, "YUVLayer_MaxScale", 1);
         set_prop(node, "IOMFBScalingLimits", limits);
     }
-    publish_av_elements(node);
+    publish_av_elements(node, o);
 }
 
 bool define_classes() noexcept {
@@ -682,24 +723,39 @@ bool prepare_methods() noexcept {
 
 // Unwinding a started IOMobileFramebufferLegacy is not attempted. A failure before start
 // leaks the zeroed instance (its destructor slots are no-ops), which is safe.
-IOService *create(IOService *provider) noexcept {
+bool create(Output &o, IOService *provider) noexcept {
     auto *node = static_cast<IOService *>(kpi_IOMallocData(kInstance));
-    if (!node) return nullptr;
+    const auto fail = [&]() noexcept {
+        o.state->node = nullptr;
+        return false;
+    };
+    if (!node) return fail();
     mem_zero(node, kInstance);
     kpi_IOMobileFramebufferLegacy_ctor(node, frame.as_meta());
     install_vptr(node, frame_methods);
     kpi_OSMetaClass_instanceConstructed(frame.as_meta());
-    if (!kpi_IOService_init(node, nullptr)) return nullptr;
-    publish_properties(node);
-    if (!kpi_IOService_attach(node, provider)) return nullptr;
+    if (!kpi_IOService_init(node, nullptr)) return fail();
+    o.state->node = node;
+    publish_properties(o);
+    if (!kpi_IOService_attach(node, provider)) return fail();
     if (!kpi_IOService_start(node, provider)) {
         kpi_IOService_detach(node, provider);
-        return nullptr;
+        return fail();
     }
     const auto id = static_cast<uint32_t>(kpi_IORegistryEntry_getRegistryEntryID(node));
-    display_id = id ? id : 1u;
-    kpi_IORegistryEntry_setPropU64(node, "DisplayID", display_id, 32);
-    return node;
+    o.state->display_id = id ? id : 1u;
+    kpi_IORegistryEntry_setPropU64(node, "DisplayID", o.state->display_id, 32);
+    kpi_IOService_registerService(node, 0);
+    return true;
+}
+bool prepare_state(Output &o) noexcept {
+    o.state = static_cast<Output::State *>(kpi_IOMallocData(sizeof(Output::State)));
+    if (!o.state) return false;
+    mem_zero(o.state, sizeof(Output::State));
+    o.state->shared = kpi_IOLockAlloc();
+    o.state->frames = kpi_IOLockAlloc();
+    o.state->display_id = 1u;
+    return o.state->shared && o.state->frames;
 }
 } // namespace
 
@@ -712,21 +768,44 @@ bool publish(IOService *provider) noexcept {
         klog("[MALUM-FB] unavailable: family rc=0x%x legacy=0x%x client=0x%x\n", rc, base, user);
         return false;
     }
-    shared = kpi_IOLockAlloc();
-    frames = kpi_IOLockAlloc();
-    if (!shared || !frames || !define_classes() || !prepare_methods()) {
+    panel_output.modes.count = 1u;
+    panel_output.modes.entries[0] = panel_mode();
+    if (!prepare_state(panel_output) || !define_classes() || !prepare_methods()) {
         klog("[MALUM-FB] class setup failed\n");
         return false;
     }
-    auto *node = create(provider);
-    if (!node) {
+    __atomic_store_n(&classes_ready, true, __ATOMIC_RELEASE);
+    if (!create(panel_output, provider)) {
         klog("[MALUM-FB] framebuffer start failed\n");
         return false;
     }
-    __atomic_store_n(&service, node, __ATOMIC_RELEASE);
-    kpi_IOService_registerService(node, 0);
-    klog("[MALUM-FB] %s registered %ux%u display-id=%u legacy=0x%x\n", kName, kWidth, kHeight, display_id,
+    klog("[MALUM-FB] %s registered %ux%u display-id=%u legacy=0x%x\n", kName, kWidth, kHeight, panel_output.state->display_id,
          base);
     return true;
+}
+
+bool publish_external(Output &o, IOService *provider) noexcept {
+    if (!provider || outputs[1] || !o.modes.count || !__atomic_load_n(&classes_ready, __ATOMIC_ACQUIRE) || !prepare_state(o)) return false;
+    outputs[1] = &o;
+    if (create(o, provider)) {
+        klog("[MALUM-FB] external %s, %ux%u, %u modes, display-id=%u\n", o.model, o.width(), o.height(), o.modes.count, o.state->display_id);
+        return true;
+    }
+    outputs[1] = nullptr;
+    klog("[MALUM-FB] external framebuffer start failed\n");
+    return false;
+}
+
+void changed(Output &o) noexcept {
+    if (!o.state || !o.state->node) return;
+    if (o.linked()) publish_properties(o);
+    else kpi_IORegistryEntry_setPropBool(o.state->node, "MalumDisplayConnected", false);
+    // Exactly two: IOKit passes up to two values themselves to the callout, but the address of more, which macOS would take for "connected".
+    const uint64_t args[2] = {o.linked() ? 1u : 0u, 0u};
+    kpi_IOLockLock(o.state->shared);
+    const uint32_t told = o.state->notify.for_each_hotplug(
+        [&](auto &client) { (void)kpi_IOUserClient_sendAsyncResult64WithOptions(client.hotplug_ref, kIOReturnSuccess, const_cast<uint64_t *>(args), 2u, 0u); });
+    kpi_IOLockUnlock(o.state->shared);
+    klog("[MALUM-FB] %s %s, %u told\n", o.name, o.linked() ? "connected" : "gone", told);
 }
 } // namespace ravyn::display::mfb

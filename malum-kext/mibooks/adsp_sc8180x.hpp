@@ -1,6 +1,7 @@
 #pragma once
 #include "malum_platform.hpp"
 #include "qcom/battery.hpp"
+#include "qcom/usbc.hpp"
 
 namespace ravyn::sc8180x_adsp {
 /* Starts the thread that attaches to the audio processor. */
@@ -20,6 +21,14 @@ int put(const uint8_t *record, uint32_t size) noexcept;
 
 /* What it last told about the battery. Returns how often that was, 0: never. */
 uint32_t battery_report(qcom::battery::Report &report) noexcept;
+
+/* The next word about a USB-C port (qcom/usbc.hpp); the same one until port_seen(). Returns its number, 0: none yet. */
+uint32_t port_notice(uint32_t &word) noexcept;
+/* The lines are switched as the notice said. */
+void port_seen(uint32_t port) noexcept;
+
+/* Asks the power manager for at least this level (qcom::rpmh) of a rail, for good. */
+bool raise_rail(const char *name, uint32_t level) noexcept;
 
 /* What the audio driver needs besides messages. */
 struct Blocks {

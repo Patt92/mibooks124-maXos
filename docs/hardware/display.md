@@ -8,7 +8,9 @@
 | Brightness slider in macOS | ✅ |
 | Dimming with Fn+F4 and Fn+F5 in 17 steps | ✅ |
 | Brightness kept over a restart | ✅ |
-| External displays | ❌ |
+| External display over USB-C, also through a dock, up to 3440 × 1440 at 100 Hz | ✅ |
+| Rates that need compression or all four lanes (3440 × 1440 at 165 Hz) | ❌ |
+| More than one external display, sound over DisplayPort | ❌ |
 
 ## How it works
 
@@ -31,13 +33,31 @@
   told both.
 - **Brightness keys:** Control Center dims only a built-in display with a MacBook's brightness keys, and to macOS this one is external. The driver takes
   them out of the keyboard's reports and sends F14 and F15, as external keyboards do. Until macOS has taken over it steps the light itself.
+- **External display:** the ADSP negotiates with the other side of the USB-C port and tells when a display is there
+  ([usbc.hpp](../../malum-kext/qcom/usbc.hpp)). [displayport_sc8180x.cpp](../../malum-kext/mibooks/displayport_sc8180x.cpp) then switches the side channel
+  through, reads the display's description and trains the link ([displayport.hpp](../../malum-kext/qcom/displayport.hpp)). USB 3 keeps two of the four lanes;
+  the other two carry 540 million pixels a second at 8 bits per colour. The modes come from the description, and rates between the display's lowest and
+  highest are added if the link can carry them ([monitor_modes.hpp](../../malum-kext/display/monitor_modes.hpp)). Once a second the link is checked and, if
+  it was lost, trained again.
+- **Its pictures:** [external_sc8180x.cpp](../../malum-kext/mibooks/external_sc8180x.cpp) has the GPU copy each frame into one of two buffers of 32 MB, reserved
+  early in the start. Two pipes of the display processor show one half each, a third lays the pointer over them
+  ([display_path.hpp](../../malum-kext/qcom/display_path.hpp)). The firmware lets the display processor reach the panel's picture only; a read elsewhere stops
+  both displays, so its streams are let through the address translation first.
+- **Plugging:** macOS looks for connectors only while WindowServer starts. The connector is therefore there from the start, without a display, and macOS is told
+  when one comes or goes. Both connectors are in the device tree too (`add_display_nodes()` in [malum_pack.py](../../malum-xlate/malum_pack.py)), because
+  WindowServer takes no more of them than it counts there.
+- **Either way round:** USB 3 and the display share one PHY, and a turned plug needs its lanes switched, which resets it. USB asks for it, the display's thread
+  switches its half off and lends it ([phy_turn.hpp](../../malum-kext/qcom/phy_turn.hpp)), and the link is trained once the lanes are right.
+- **Switching off:** the link goes idle before the picture stops; one whose picture breaks off sends nothing any more. Its registers are touched only while its
+  clock runs, otherwise the machine stops with a system error.
 - **Start:** the Apple logo comes from the IPSW ([bootlogo.py](../../malum-xlate/bootlogo.py)). A panic takes the panel back and shows its text.
 
 ## Settings
 
 - `graphics.display` in the profile turns the display service on.
 - `malum_flip=0` draws into the picture shown.
+- `malum_dp=0` leaves the USB-C port to USB and frees the 64 MB.
 - `malum_backlight=0` leaves the backlight as the firmware set it.
 - A system that has saved an earlier mode needs Scale 2 in `/Library/Preferences/com.apple.windowserver.displays.plist`.
 
-Tests: `tests/test_display.py`, `tests/test_display_service.py`, `tests/test_spmi.py`; colours on the device: `tests/adreno/blit_test.cpp`.
+Tests: `tests/test_display.py`, `tests/test_display_service.py`, `tests/test_spmi.py`, `tests/test_displayport.py`; colours on the device: `tests/adreno/blit_test.cpp`.

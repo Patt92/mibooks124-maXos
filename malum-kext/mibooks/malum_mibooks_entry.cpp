@@ -10,6 +10,7 @@
 #include "buttons_sc8180x.hpp"
 #include "core_choice.hpp"
 #include "cpufreq_sc8180x.hpp"
+#include "displayport_sc8180x.hpp"
 #include "eth.hpp"
 #include "modem_sc8180x.hpp"
 #include "nvme.hpp"
@@ -232,6 +233,7 @@ extern "C" int malum_before_find_bsd_root(char *rootName, unsigned int rootNameS
             klog("[MIBOOKS] modem thread%s\n", sc8180x_modem::start() ? "+" : "-");
             klog("[MIBOOKS] audio processor thread%s\n", sc8180x_adsp::start() ? "+" : "-");
             bootdev::init();
+            klog("[MIBOOKS] memory for an external display%s\n", sc8180x_displayport::reserve() ? "+" : "-");
             int clock = 1; /* malum_clk=0 keeps the firmware's clocks */
             (void)kpi_PE_parse_boot_argn("malum_clk", &clock, sizeof(clock));
             if (clock != 0) {
@@ -268,6 +270,7 @@ extern "C" int malum_before_find_bsd_root(char *rootName, unsigned int rootNameS
         klog("[MIBOOKS] /dev/malum-touch%s\n", sc8180x_touch::publish() ? "+" : "-");
         klog("[MIBOOKS] backlight thread%s\n", sc8180x_backlight::start() ? "+" : "-");
         klog("[MIBOOKS] battery thread%s\n", sc8180x_battery::start() ? "+" : "-");
+        klog("[MIBOOKS] external display thread%s\n", sc8180x_displayport::start() ? "+" : "-");
         if (sc8180x_camera::wanted()) {
             const bool service = camera_service::publish(); /* first: the device's program maps its pictures */
             klog("[MIBOOKS] camera for macOS%s, /dev/malum-camera%s\n", service ? "+" : "-", sc8180x_camera::publish() ? "+" : "-");
