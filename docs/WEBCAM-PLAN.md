@@ -1,6 +1,6 @@
 # Front camera of the Mi Book S: plan
 
-Raw frames can be taken on the device for bring-up; macOS's programs see no camera yet. Only the front camera is wanted. The rear one (Samsung S5K3L6, I2C 0x10, CSI PHY 0) stays without power and
+Raw frames can be taken on the device for bring-up; macOS's programs see a camera with a test picture. Only the front camera is wanted. The rear one (Samsung S5K3L6, I2C 0x10, CSI PHY 0) stays without power and
 without a driver, as no Mac has one.
 
 ## Hardware (live device tree, GooglebookOS modules of kernel 6.18)
@@ -25,15 +25,18 @@ frame's memory, at its physical address. The black level is about 16 of 1023.
 
 ## Way into macOS
 
-macOS 27 loads no camera plug-ins from /Library any more. `com.apple.cmio.videodriverkithostextension`, which already runs, hosts cameras whose drivers
-offer the VideoDriverKit user client. The kext publishes a service with that interface, so no signed camera extension is needed, and macOS keeps asking
-for permission and showing its camera indicator. Read from the program of 26C91, not yet confirmed by a run:
+macOS 27 loads no camera plug-ins from /Library any more. `com.apple.cmio.videodriverkithostextension`, which always runs, hosts cameras whose drivers
+offer the VideoDriverKit user client. The kext publishes a service with that interface ([camera_service.cpp](../malum-kext/mibooks/camera_service.cpp),
+[cmio_camera.hpp](../malum-kext/cmio_camera.hpp)), so no signed camera extension is needed, and macOS keeps asking for permission and showing its camera
+indicator. Only a program with that service's private entitlement may connect. Read from the program of 26C91 and confirmed by a run:
 
-- user client type 'CVid' (0x43566964)
-- 0 open; asynchronous 2, 3, 4, 26: notifications
-- 5 perform and 6 abort a configuration change
-- 7 to 13: ids of the time stamp, client status, queue, frame and control buffers and their count, for IOConnectMapMemory64
+- The service has the property `IOUserVideoDriverUserClientProperties` with `IOClass` IOUserUserClient and `IOUserClass` IOUserVideoDriverUserClient.
+- user client type 'CVid' (0x43566964); 0 open; asynchronous 2, 3, 4, 26: queue, properties, configuration changed, picture ready (device, time, stream)
+- 5 perform and 6 abort a configuration change; 7 to 13: names of the time, status, queue, frame and control memory and their count, for
+  IOConnectMapMemory64
 - 14 start, 15 stop; 16 to 20: has, is settable, size, get and set of a property; 25 input notification
+- Strings are binary-serialized; the names of device and stream have to be UUIDs. Pixel formats: 2vuy, BGRA, ARGB.
+- A picture goes out as an entry of the output queue and its buffer comes back through the input queue.
 
 ## Order of work
 
@@ -47,5 +50,6 @@ for permission and showing its camera indicator. Read from the program of 26C91,
 3. Picture: black level, white balance, demosaicing and exposure control, on the GPU where possible. In room light at 16 times gain, signal to noise is 9.6 with
    32 ms of exposure, 11.4 with 51 ms and 15.1 with 102 ms; the mean of four pictures of 51 ms reaches 20.2, but what moves leaves shadows, so it has to be
    left out.
-4. Service for macOS; test with Photo Booth, FaceTime and Safari.
+4. Service for macOS: Photo Booth finds the camera and takes 1280 x 720 at 30 pictures a second, so far of bars the kext draws. Still open: the sensor's
+   pictures, QuickTime, Safari and Teams.
 5. Sensor powered only while a program uses the camera.

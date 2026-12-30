@@ -48,7 +48,7 @@ BOARDS = {
     "mibooks": {  # Xiaomi Mi Book S 12.4 (SC8180X, docs/MIBOOKS.md)
         "flags": ["-mcpu=cortex-a55", '-DMALUM_PANEL_HEADER="mibooks/panel_sc8180x.hpp"'],
         "sources": ["usb_ecm.cpp", "present_sc8180x.cpp", "xhci_host_sc8180x.cpp", "nvme_host_sc8180x.cpp", "modem_sc8180x.cpp", "adsp_sc8180x.cpp", "audio_sc8180x.cpp",
-                    "wlan_sc8180x.cpp", "bluetooth_sc8180x.cpp", "video_bridge.cpp", "venus_sc8180x.cpp", "touch_sc8180x.cpp", "buttons_sc8180x.cpp", "battery_sc8180x.cpp", "backlight_sc8180x.cpp", "camera_sc8180x.cpp", "gpu_sc8180x.cpp", "gpu_driver_sc8180x.cpp", "malum_mibooks_entry.cpp"],
+                    "wlan_sc8180x.cpp", "bluetooth_sc8180x.cpp", "video_bridge.cpp", "venus_sc8180x.cpp", "touch_sc8180x.cpp", "buttons_sc8180x.cpp", "battery_sc8180x.cpp", "backlight_sc8180x.cpp", "camera_sc8180x.cpp", "camera_service.cpp", "gpu_sc8180x.cpp", "gpu_driver_sc8180x.cpp", "malum_mibooks_entry.cpp"],
     },
 }
 BOARD_SOURCES = {name: SHARED_SOURCES + [f"{name}/{src}" for src in board["sources"]] for name, board in BOARDS.items()}

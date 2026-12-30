@@ -9,16 +9,22 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class TestQcomCamera(unittest.TestCase):
-    def test_hardware_blocks(self) -> None:
+    def run_driver(self, name: str) -> None:
         cxx = shutil.which("clang++") or shutil.which("g++")
         if not cxx:
             self.skipTest("no C++ compiler")
         with tempfile.TemporaryDirectory() as td:
             exe = Path(td) / "camera"
             subprocess.run([cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-                            "-fno-sanitize-recover", "-I", ROOT / "malum-kext", ROOT / "tests/qcom_camera_driver.cpp", "-o", exe], check=True)
+                            "-fno-sanitize-recover", "-I", ROOT / "malum-kext", ROOT / "tests" / name, "-o", exe], check=True)
             run = subprocess.run([exe], capture_output=True, text=True, check=False)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_hardware_blocks(self) -> None:
+        self.run_driver("qcom_camera_driver.cpp")
+
+    def test_service_for_macos(self) -> None:
+        self.run_driver("cmio_camera_driver.cpp")
 
 
 if __name__ == "__main__":
