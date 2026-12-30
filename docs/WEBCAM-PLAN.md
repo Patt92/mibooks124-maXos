@@ -51,5 +51,5 @@ indicator. Only a program with that service's private entitlement may connect. R
    32 ms of exposure, 11.4 with 51 ms and 15.1 with 102 ms; the mean of four pictures of 51 ms reaches 20.2, but what moves leaves shadows, so it has to be
    left out.
 4. Service for macOS: Photo Booth shows the sensor's pictures. CoreImage asks its Metal textures whether they are drawables, so the Metal plug-in has to answer
-   that. Still open: QuickTime, Safari and Teams, each of which needs the user's permission first.
+   that. The front camera is done; each program needs the user's permission first.
 5. Done: the sensor has power only while a program uses the camera.
