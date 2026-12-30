@@ -11,7 +11,9 @@ appledt.resolve_placeholders() leaves them as zero bytes, which this module over
   chosen/unique-chip-id    ECID. XNU derives IOPlatformUUID from it (SHA-1 name UUID over
                            ECID and chip-id), so a UUID from another Mac cannot be copied.
 
-The model identifier (VirtualMac2,1) stays: drivers and the kernelcache match on it.
+  model, product/sub-product-type  "Model Identifier", hw.model and hw.product
+
+compatible and target-type keep the virtual Mac's names: the kernel finds its platform driver by AppleVirtualPlatformARM.
 """
 from __future__ import annotations
 
@@ -34,6 +36,7 @@ TEXT_FIELDS = (
     ("regulatory-model-number", "regulatory_model_number", r"[A-Z0-9]+"),
 )
 PRODUCT_NAME_MAX = 63
+STOCK_MODEL = "VirtualMac2,1"
 # Namespace of XNU's platform UUID (IOPlatformExpert, arm64): UUIDv5 over ECID + chip-id.
 UUID_NAMESPACE = bytes.fromhex("a6dd4ccbb5e84af5acddb6dc6a0542b8")
 
@@ -44,6 +47,11 @@ def check_text(name: str, value: str, size: int) -> None:
         raise ValueError(f"{name}: only A-Z and 0-9{' (region like D/A)' if name == 'region_info' else ''}")
     if len(value) >= size:
         raise ValueError(f"{name}: at most {size - 1} characters")
+
+
+def check_model(value: str) -> None:
+    if len(value) > 31 or not re.fullmatch(r"[A-Za-z]+[0-9]{1,3},[0-9]{1,3}", value):
+        raise ValueError("model_identifier: like MacBookPro14,1, at most 31 characters")
 
 
 def new_identity() -> dict[str, str]:
@@ -72,6 +80,7 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
     for _, arg, _ in TEXT_FIELDS:
         ap.add_argument(f"--{arg.replace('_', '-')}", default="", help=f"DeviceTree {arg} (empty: zeros)")
     ap.add_argument("--product-name", default="", help="Model Name shown by macOS (empty: board default)")
+    ap.add_argument("--model-identifier", default="", help=f"e.g. MacBookPro14,1 (empty: {STOCK_MODEL})")
     ap.add_argument("--ecid", default="", help="hex ECID; changes the Hardware UUID (empty: 0)")
 
 
@@ -91,6 +100,16 @@ def apply(dt: DeviceTree, args: argparse.Namespace) -> list[str]:
             raise ValueError(f"product_name: printable, at most {PRODUCT_NAME_MAX} bytes")
         dt.set(f"{ROOT}/product", "product-name", args.product_name.encode() + b"\0")
         log.append(f"product-name={args.product_name}")
+    if args.model_identifier:
+        check_model(args.model_identifier)
+        value = args.model_identifier.encode("ascii") + b"\0"
+        places = ((ROOT, "model"), (f"{ROOT}/product", "sub-product-type"))
+        for path, prop in places:
+            if (found := dt.get(path, prop)) != STOCK_MODEL.encode() + b"\0":
+                raise ValueError(f"unexpected {prop} {found!r} in the DeviceTree")
+        for path, prop in places:
+            dt.set(path, prop, value)
+        log.append(f"model={args.model_identifier}")
     if args.ecid:
         ecid = parse_ecid(args.ecid)
         chip_id = struct.unpack("<I", dt.get(f"{ROOT}/chosen", "chip-id"))[0]

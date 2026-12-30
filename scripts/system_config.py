@@ -168,6 +168,8 @@ def validate_settings(cfg: dict) -> None:
                 hw_identity.check_text(field, hw[field], 32)
         if hw['ecid']:
             hw_identity.parse_ecid(hw['ecid'])
+        if hw['model_identifier']:
+            hw_identity.check_model(hw['model_identifier'])
     except ValueError as exc:
         raise ConfigError(f'hardware.{exc}') from None
     if not hw['product_name'].strip() or len(hw['product_name'].encode()) > hw_identity.PRODUCT_NAME_MAX:
@@ -270,7 +272,7 @@ def summary(cfg):
           f" (services.disabled im Profil) · abgeschaltete Feature-Flags: "
           f"{', '.join(cfg['services']['feature_flags_off']) or 'keine'}")
     hw = cfg['hardware']
-    print(f"Modellname: {hw['product_name']} · Seriennummer: {hw['serial_number'] or 'leer'}" +
+    print(f"Modellname: {hw['product_name']} · Modell-ID: {hw['model_identifier'] or hw_identity.STOCK_MODEL} · Seriennummer: {hw['serial_number'] or 'leer'}" +
           ''.join(f" · {label}: {hw[key]}" for key, label in (
               ('mlb_serial_number', 'MLB'), ('model_number', 'Modellnummer'), ('region_info', 'Region'),
               ('regulatory_model_number', 'Zulassungsmodell')) if hw[key]) +

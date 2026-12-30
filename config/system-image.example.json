@@ -69,6 +69,7 @@
   },
   "hardware": {
     "product_name": "Xiaomi Book S 12.4",
+    "model_identifier": "VirtualMac2,1",
     "serial_number": "",
     "mlb_serial_number": "",
     "model_number": "VM0001",

@@ -25,8 +25,10 @@ SPEC.loader.exec_module(image)
 
 def sample_tree() -> appledt.DeviceTree:
     chosen = node([prop("name", b"chosen\0"), prop("chip-id", bytes(4)), prop("unique-chip-id", bytes(8))])
-    product = node([prop("name", b"product\0"), prop("product-name", b"Example Board\0")])
-    props = [prop("name", b"device-tree\0")]
+    product = node([prop("name", b"product\0"), prop("product-name", b"Example Board\0"),
+                    prop("sub-product-type", b"VirtualMac2,1\0")])
+    props = [prop("name", b"device-tree\0"), prop("model", b"VirtualMac2,1\0"),
+             prop("compatible", b"VMA2MACOSAP\0VirtualMac2,1\0AppleVirtualPlatformARM\0")]
     props += [prop(p, f"syscfg/X/0x20\0".encode(), True) for p, _, _ in hw_identity.TEXT_FIELDS]
     dt = appledt.DeviceTree(node(props, [chosen, product]))
     dt.resolve_placeholders()
@@ -61,9 +63,21 @@ class TestIdentity(unittest.TestCase):
         self.assertEqual(dt.get("/device-tree/chosen", "unique-chip-id"), struct.pack("<Q", 0x1A2B))
         self.assertNotEqual(hw_identity.platform_uuid(0x1A2B), hw_identity.platform_uuid(0))
 
+    def test_model_identifier(self) -> None:
+        dt = sample_tree()
+        platform = dt.get("/device-tree", "compatible")
+        self.assertEqual(hw_identity.apply(dt, args(model_identifier="MacBookPro14,1")), ["model=MacBookPro14,1"])
+        again = appledt.DeviceTree(dt.serialize())
+        self.assertEqual(again.get("/device-tree", "model"), b"MacBookPro14,1\0")
+        self.assertEqual(again.get("/device-tree/product", "sub-product-type"), b"MacBookPro14,1\0")
+        self.assertEqual(again.get("/device-tree", "compatible"), platform)  # the kernel finds its platform driver by it
+        with self.assertRaisesRegex(ValueError, "unexpected model"):  # not the tree this was written for
+            hw_identity.apply(dt, args(model_identifier="Mac14,2"))
+
     def test_invalid_values_are_refused(self) -> None:
         for bad in (dict(serial_number="c02abc"), dict(serial_number="A" * 32), dict(region_info="D/A/B"),
-                    dict(ecid="xyz"), dict(ecid="1" * 17), dict(product_name="x" * 64)):
+                    dict(ecid="xyz"), dict(ecid="1" * 17), dict(product_name="x" * 64),
+                    dict(model_identifier="MacBookPro"), dict(model_identifier="MacBookPro14,1; x"), dict(model_identifier="M" * 30 + "1,1")):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 hw_identity.apply(sample_tree(), args(**bad))
 
@@ -78,7 +92,7 @@ class TestProfile(unittest.TestCase):
         image.profiles.validate_settings(image.defaults())
 
     def test_invalid_profile_values(self) -> None:
-        for key, value in (("serial_number", "c02"), ("ecid", "0xZZ"), ("product_name", " ")):
+        for key, value in (("serial_number", "c02"), ("ecid", "0xZZ"), ("product_name", " "), ("model_identifier", "14,1")):
             cfg = image.defaults()
             cfg["hardware"][key] = value
             with self.subTest(key=key), self.assertRaises(image.ConfigError):
@@ -109,6 +123,7 @@ class TestProfile(unittest.TestCase):
         self.assertEqual(pack[pack.index("--serial-number") + 1], "C02ABC123DEF")
         self.assertEqual(pack[pack.index("--product-name") + 1], "Xiaomi Book S 12.4")
         self.assertEqual(pack[pack.index("--ecid") + 1], "1A2B")
+        self.assertEqual(pack[pack.index("--model-identifier") + 1], "VirtualMac2,1")
         self.assertNotIn("--mlb-serial-number", pack)
 
 
