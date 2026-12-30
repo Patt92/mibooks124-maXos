@@ -357,8 +357,8 @@ class TestMfcpuSources(unittest.TestCase):
     def test_function_constant_limit(self):
         h = (ROOT/'malum-metal/air/air2nir.h').read_text()
         m = (ROOT/'malum-metal/air/mfcs.h').read_text()
-        self.assertIn('#define MF_AIR_MAX_FUNCTION_CONSTANTS 256', h)
-        self.assertIn('#define MFCS_MAX_FUNCTION_CONSTANTS 256', m)
+        self.assertIn('#define MF_AIR_MAX_FUNCTION_CONSTANTS 1024', h)
+        self.assertIn('#define MFCS_MAX_FUNCTION_CONSTANTS 1024', m)
 
 
 if __name__ == '__main__':

@@ -188,7 +188,8 @@ static bool remove_special(nir_variable *v, void *data) {
 }
 
 static bool readable(uint8_t dim) {
-    return dim == MF_AIR_TEX_2D || dim == MF_AIR_TEX_2D_ARRAY || dim == MF_AIR_TEX_3D || dim == MF_AIR_TEX_CUBE || dim == MF_AIR_TEX_CUBE_ARRAY;
+    return dim == MF_AIR_TEX_1D || dim == MF_AIR_TEX_1D_ARRAY || dim == MF_AIR_TEX_2D || dim == MF_AIR_TEX_2D_ARRAY || dim == MF_AIR_TEX_3D ||
+           dim == MF_AIR_TEX_CUBE || dim == MF_AIR_TEX_CUBE_ARRAY;
 }
 
 nir_shader *mfadreno_from_air(const void *bitcode, size_t size, const char *name, const struct mf_air_constants *fc,
@@ -236,6 +237,8 @@ nir_shader *mfadreno_from_air(const void *bitcode, size_t size, const char *name
         return NULL;
     }
     nir_shader_intrinsics_pass(s, lower_buffer, nir_metadata_control_flow, &buffers);
+    const nir_lower_tex_options flat = {.lower_1d = true};
+    NIR_PASS(_, s, nir_lower_tex, &flat);
     nir_shader_tex_pass(s, lower_texture, nir_metadata_control_flow, &buffers.set);
     for (unsigned i = 0; i < air->inline_sampler_count; ++i) mfcpu_inline_sampler(air->inline_sampler_bits[i], &st->inline_samplers[i]);
     nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
@@ -250,10 +253,24 @@ static struct sigaction guard_old[GUARDED];
 static unsigned guard_users;
 static pthread_mutex_t guard_lock = PTHREAD_MUTEX_INITIALIZER;
 static __thread sigjmp_buf *guard_jump;
+/* Where the compiler ended: return addresses, innermost first, for llvm-symbolizer. */
+static uintptr_t guard_trace[16];
 
 static void guard_handler(int sig, siginfo_t *info, void *context) {
-    (void)info, (void)context;
-    if (guard_jump) siglongjmp(*guard_jump, sig);
+    (void)info;
+    if (guard_jump) {
+        const ucontext_t *u = context;
+        guard_trace[0] = (uintptr_t)u->uc_mcontext->__ss.__pc;
+        guard_trace[1] = (uintptr_t)u->uc_mcontext->__ss.__lr;
+        const uintptr_t here = (uintptr_t)&u, end = here + (8u << 20); /* the frames lie above, on the stack of mfadreno_on_deep_stack */
+        uintptr_t fp = (uintptr_t)u->uc_mcontext->__ss.__fp;
+        for (unsigned i = 2; i < 16; ++i) {
+            const bool good = fp > here && fp < end && fp % 16 == 0;
+            guard_trace[i] = good ? ((const uintptr_t *)fp)[1] : 0;
+            fp = good ? ((const uintptr_t *)fp)[0] : 0;
+        }
+        siglongjmp(*guard_jump, sig);
+    }
     for (unsigned i = 0; i < GUARDED; ++i)
         if (kGuarded[i] == sig) sigaction(sig, &guard_old[i], NULL);
 }
@@ -268,6 +285,15 @@ static void guard(bool on) {
         for (unsigned i = 0; i < GUARDED; ++i) sigaction(kGuarded[i], &guard_old[i], NULL);
     }
     pthread_mutex_unlock(&guard_lock);
+}
+
+static void log_trace(int sig) {
+    extern const char __dso_handle[];
+    char line[400] = "";
+    int n = 0;
+    for (unsigned i = 0; i < 16 && guard_trace[i]; ++i)
+        n += snprintf(line + n, sizeof(line) - (size_t)n, " %#lx", (unsigned long)(guard_trace[i] - (uintptr_t)__dso_handle));
+    mfcpu_log("GPU: the compiler ended with signal %d at%s in this bundle; what it has not compiled yet stays on the CPU", sig, line);
 }
 
 VkResult mfadreno_create_pipeline(const VkGraphicsPipelineCreateInfo *render, const VkComputePipelineCreateInfo *kernel, VkPipelineCache cache,
@@ -285,6 +311,7 @@ VkResult mfadreno_create_pipeline(const VkGraphicsPipelineCreateInfo *render, co
     }
     guard_jump = NULL;
     guard(false);
+    if (*sig > 0) log_trace(*sig);
     broken |= *sig > 0;
     pthread_mutex_unlock(&one);
     return r;

@@ -13,7 +13,8 @@
 | Cube and array textures to read | ✅ |
 | Layered targets, combined depth and stencil in memory (drawn by the CPU) | ❌ |
 | Kernels that read a texture they write | ✅ |
-| Kernels with argument buffers (computed by the CPU) | ❌ |
+| 1D textures, writing to sRGB textures, plain values in argument buffers | ✅ |
+| Textures and buffers a shader takes out of an argument buffer (such draws are left out, for one the particles in Weather) | ❌ |
 
 ## How it works
 
@@ -36,6 +37,9 @@
 - **Byte order:** the end of a window's memory is exact, so images whose height is no multiple of the GPU's blocks are loaded by a draw instead of the usual
   copy. For BGRA that draw has to undo the byte order ([turnip.patch](../../malum-metal/mesa/patches/turnip.patch)); otherwise red and blue change places.
 - **Copied textures:** mip levels, layers, cubes and narrow rows are copied into an image of the driver. The copy is used again until the texture's contents change.
+- **1D textures** are 2D ones of height 1. **sRGB textures** cannot be written by the GPU, so a compute function encodes the values itself and writes plain ones.
+- **A trap in Mesa's compiler** does not end the program, but nothing more is compiled for the GPU then, as a lock may be held. The log has the addresses in
+  the bundle, for llvm-nm.
 - **4 samples:** the samples live in an image of the driver, and the average goes to the resolve texture. Samples and depth that a pass keeps stay in that image for the next pass, until the texture's memory is given back; they are never written to the memory itself. If the CPU has to draw a pass in between, the samples in the image are dropped.
 - **Joined passes:** a pass of 4 samples that goes on with the samples and depth of the one before is drawn together with it, so they stay in tile memory
   ([mfcpu_join.c](../../malum-metal/plugin/cpu/mfcpu_join.c)). Maps draws its frames like that.
@@ -102,4 +106,5 @@ that differs (`replay FILE probe`). With K the CPU computes every dispatch again
 
 `scripts/build-turnip.py --sdk build/MacOSX.sdk --tests` builds Turnip and the programs `adreno-test` and `turnip-test` for the device.
 `tests/adreno/pass_test.m` draws masks, 4x MSAA and kept depth on the device through a given bundle.
+`tests/adreno/shader_forms_test.m` checks forms of shader code that once kept a function off the GPU; with `MFCPU_LOG=-` it shows where each one ran.
 Host tests: `tests/test_adreno.py`, `tests/test_metal_raster.py`.

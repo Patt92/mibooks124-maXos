@@ -798,6 +798,7 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
              !strcmp(kind, "air.threads_per_threadgroup") || !strcmp(kind, "air.threadgroups_per_grid") ||
              !strcmp(kind, "air.threads_per_grid") || !strcmp(kind, "air.threads_per_simdgroup") ||
              !strcmp(kind, "air.simdgroups_per_threadgroup") || !strcmp(kind, "air.buffer") ||
+             !strcmp(kind, "air.indirect_buffer") ||
              !strcmp(kind, "air.texture") || !strcmp(kind, "air.sampler") || !strcmp(kind, "air.imageblock")))
             c->s32_uniform_args |= 1ull << argi; /* (a buffer argument: its address) */
         int li = md_find(ops, n, "air.location_index");
@@ -816,7 +817,9 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
             c->info->vertex_input_mask |= 1u << loc;
             c->info->vertex_input_components[loc] = glsl_get_vector_elements(gt);
             new_val(c, arg, AV_VALUE)->def = io_load(c, var, ty);
-        } else if (!strcmp(kind, "air.buffer")) {
+        } else if (!strcmp(kind, "air.buffer") || !strcmp(kind, "air.indirect_buffer")) {
+            /* An indirect buffer has members that name resources. Its plain members are read as from any buffer; a function that
+             * takes a resource out of one is refused where it loads it. */
             int as = md_find(ops, n, "air.address_space");
             const int64_t space = as >= 0 ? md_int(ops[as + 1], 0) : -1;
             /* constant buffers (addrspace 2) become UBOs; device buffers (addrspace 1)
@@ -979,6 +982,9 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
             new_val(c, arg, AV_VALUE)->def = cast_compute_sysval(b, nir_load_base_instance(b), ty);
         } else if (!strcmp(kind, "air.base_vertex")) {
             new_val(c, arg, AV_VALUE)->def = cast_compute_sysval(b, nir_load_base_vertex(b), ty);
+        } else if (!strcmp(kind, "air.amplification_id") || !strcmp(kind, "air.amplification_count")) {
+            /* one view, number 0: setVertexAmplificationCount: and the pipelines refuse more */
+            new_val(c, arg, AV_VALUE)->def = cast_compute_sysval(b, nir_imm_int(b, !strcmp(kind, "air.amplification_count")), ty);
         } else if (!c->simd32 && !strcmp(kind, "air.thread_position_in_grid")) {
             /* (a tile function's thread positions and indices: tile_thread, below - these generic
           * branches used to come first and shadowed it, so tile functions ran row-major threads
@@ -2508,6 +2514,9 @@ static nir_def *convert(nir_builder *b, nir_def *x, char k, char dk, unsigned bi
     if (dk == 'f') return k == 's' ? nir_i2fN(b, x, bits) : nir_u2fN(b, x, bits);
     return k == 's' ? nir_i2iN(b, x, bits) : nir_u2uN(b, x, bits);
 }
+
+/* The index of a vector's element, which may be a bool: RenderBox picks with half2[bool]. */
+static nir_def *element_index(nir_builder *b, nir_def *x) { return x && x->bit_size == 1 ? nir_b2i32(b, x) : nir_u2u32(b, x); }
 
 /* Widen narrow (16-bit / 8-bit) values to 32-bit for V3D subgroup shuffles/reductions
  * (V3D vir_SHUFFLE operates on 32-bit registers) and narrow back after. */
@@ -4283,7 +4292,7 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         if (c->failed) break;
         set_def(c, inst,
                 LLVMIsAConstantInt(idx) ? nir_channel(b, v, (unsigned)LLVMConstIntGetZExtValue(idx))
-                                        : nir_vector_extract(b, v, nir_u2u32(b, getd(c, idx))));
+                                        : nir_vector_extract(b, v, element_index(b, getd(c, idx))));
         break;
     }
     case LLVMInsertElement: {
@@ -4295,7 +4304,7 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         set_def(c, inst,
                 LLVMIsAConstantInt(idx)
                     ? nir_vector_insert_imm(b, v, s, (unsigned)LLVMConstIntGetZExtValue(idx))
-                    : nir_vector_insert(b, v, s, nir_u2u32(b, getd(c, idx))));
+                    : nir_vector_insert(b, v, s, element_index(b, getd(c, idx))));
         break;
     }
     case LLVMShuffleVector: {

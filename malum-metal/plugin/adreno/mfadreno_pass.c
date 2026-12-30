@@ -194,7 +194,16 @@ static bool kind_fits(const struct mfcs_texture *t) {
                                             : t->kind == MFCS_TEX_3D || t->kind == MFCS_TEX_2D_ARRAY;
 }
 
-static bool texture_view(struct recorder *r, const struct mfcs_texture *t, VkImageView *view) {
+/* The functions take 1D textures for 2D ones of height 1 (mfadreno_from_air). */
+static struct mfcs_texture without_1d(const struct mfcs_texture *t) {
+    struct mfcs_texture flat = *t;
+    if (t->kind == MFCS_TEX_1D) flat.kind = MFCS_TEX_2D;
+    if (t->kind == MFCS_TEX_1D_ARRAY) flat.kind = MFCS_TEX_2D_ARRAY;
+    return flat;
+}
+
+static bool texture_view(struct recorder *r, const struct mfcs_texture *given, VkImageView *view) {
+    const struct mfcs_texture flat = without_1d(given), *const t = &flat;
     for (unsigned i = 0; i < r->nviews; ++i)
         if (!memcmp(&r->views[i].t, t, sizeof(*t))) {
             *view = r->views[i].view;
@@ -220,11 +229,14 @@ static bool texture_view(struct recorder *r, const struct mfcs_texture *t, VkIma
 }
 
 /* A texture a compute function writes, where it lies. */
-static bool stored_view(struct recorder *r, const struct mfcs_texture *t, VkImageView *view) {
+static bool stored_view(struct recorder *r, const struct mfcs_texture *given, VkImageView *view) {
+    struct mfcs_texture flat = without_1d(given);
+    const struct mfcs_texture *const t = &flat;
+    if (t->pixel_format == 11 || t->pixel_format == 31 || t->pixel_format == 71 || t->pixel_format == 81)
+        flat.pixel_format -= 1; /* the plain format of the same bits: the function has encoded the values */
     const VkFormat format = mfadreno_pixel_format(t->pixel_format);
     const uint32_t bpp = mfcpu_format_bytes(t->pixel_format);
-    const bool srgb = t->pixel_format == 11 || t->pixel_format == 31 || t->pixel_format == 71 || t->pixel_format == 81;
-    if (!format || !bpp || srgb || t->kind != MFCS_TEX_2D || t->layers > 1 || t->levels > 1)
+    if (!format || !bpp || t->kind != MFCS_TEX_2D || t->layers > 1 || t->levels > 1)
         return refuse(r, "writes a texture of format %u, kind %u, %u layers, %u levels", t->pixel_format, t->kind, t->layers, t->levels);
     if (r->nviews == MAX_VIEWS) return refuse(r, "more than %u textures", MAX_VIEWS);
     const uint64_t bytes = (uint64_t)t->pitch * (t->height - 1u) + (uint64_t)t->width * bpp;

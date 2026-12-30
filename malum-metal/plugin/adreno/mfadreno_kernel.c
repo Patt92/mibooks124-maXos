@@ -5,6 +5,7 @@
 
 #include "compiler/glsl_types.h"
 #include "compiler/nir/nir_builder.h"
+#include "compiler/nir/nir_format_convert.h"
 #include "mfcpu_cache.h"
 #include "util/mesa-blake3.h"
 #include "vulkan/util/vk_internal_exts.h"
@@ -76,9 +77,11 @@ static bool lower_intrinsic(nir_builder *b, nir_intrinsic_instr *in, void *data)
         return true;
     }
     case nir_intrinsic_image_store: {
-        const enum glsl_sampler_dim dim = nir_intrinsic_image_dim(in);
-        if (!nir_src_is_const(in->src[0]) || nir_src_as_uint(in->src[0]) >= 16 || dim != GLSL_SAMPLER_DIM_2D || nir_intrinsic_image_array(in)) {
-            l->why = "writes a texture that is not 2D, or an imageblock";
+        const bool line = nir_intrinsic_image_dim(in) == GLSL_SAMPLER_DIM_1D; /* a 2D one of height 1 */
+        const enum glsl_sampler_dim dim = GLSL_SAMPLER_DIM_2D;
+        if (!nir_src_is_const(in->src[0]) || nir_src_as_uint(in->src[0]) >= 16 || (nir_intrinsic_image_dim(in) != dim && !line) ||
+            nir_intrinsic_image_array(in)) {
+            l->why = "writes a texture that is not 1D or 2D, or an imageblock";
             return false;
         }
         const unsigned slot = nir_src_as_uint(in->src[0]);
@@ -86,6 +89,12 @@ static bool lower_intrinsic(nir_builder *b, nir_intrinsic_instr *in, void *data)
         const enum glsl_base_type element = base == nir_type_int ? GLSL_TYPE_INT : base == nir_type_uint ? GLSL_TYPE_UINT : GLSL_TYPE_FLOAT;
         nir_def *value = in->src[3].ssa;
         if (value->bit_size == 16) value = base == nir_type_int ? nir_i2i32(b, value) : base == nir_type_uint ? nir_u2u32(b, value) : nir_f2f32(b, value);
+        if (base == nir_type_float && (l->d->srgb >> slot & 1)) {
+            nir_def *rgb = nir_format_linear_to_srgb(b, nir_fsat(b, nir_trim_vector(b, value, 3)));
+            value = nir_vec4(b, nir_channel(b, rgb, 0), nir_channel(b, rgb, 1), nir_channel(b, rgb, 2), nir_channel(b, value, 3));
+        }
+        nir_def *at = in->src[1].ssa;
+        if (line) at = nir_vec4(b, nir_channel(b, at, 0), nir_imm_int(b, 0), nir_imm_int(b, 0), nir_imm_int(b, 0));
         const struct glsl_type *type = glsl_image_type(dim, false, element);
         nir_variable *var = NULL;
         nir_foreach_variable_with_modes(v, b->shader, nir_var_image)
@@ -97,7 +106,7 @@ static bool lower_intrinsic(nir_builder *b, nir_intrinsic_instr *in, void *data)
             var->data.access = ACCESS_NON_READABLE;
         }
         nir_deref_instr *deref = nir_build_deref_var(b, var);
-        nir_image_deref_store(b, &deref->def, in->src[1].ssa, nir_imm_int(b, 0), value, nir_imm_int(b, 0), .image_dim = dim, .image_array = false,
+        nir_image_deref_store(b, &deref->def, at, nir_imm_int(b, 0), value, nir_imm_int(b, 0), .image_dim = dim, .image_array = false,
                               .format = PIPE_FORMAT_NONE, .access = ACCESS_NON_READABLE,
                               .src_type = base == nir_type_int ? nir_type_int32 : base == nir_type_uint ? nir_type_uint32 : nir_type_float32);
         nir_instr_remove(&in->instr);
@@ -161,6 +170,7 @@ static bool cache_key(const struct mfadreno_kernel_desc *d, uint8_t key[MFADRENO
     _mesa_blake3_update(&h, d->threadgroup_length, sizeof(d->threadgroup_length));
     const uint32_t clip = d->clip;
     _mesa_blake3_update(&h, &clip, sizeof(clip));
+    _mesa_blake3_update(&h, &d->srgb, sizeof(d->srgb));
     _mesa_blake3_final(&h, key);
     return true;
 }

@@ -29,7 +29,7 @@ struct mf_air_constants;
 
 #define MFCS_MAX_BUFFERS 31    /* Metal [[buffer(n)]] */
 /* function constant indices (= air2nir.h MF_AIR_MAX_FUNCTION_CONSTANTS) and their bitmap words */
-#define MFCS_MAX_FUNCTION_CONSTANTS 256
+#define MFCS_MAX_FUNCTION_CONSTANTS 1024
 #define MFCS_FC_WORDS (MFCS_MAX_FUNCTION_CONSTANTS / 64)
 #define MFCS_MAX_TEXTURES 16   /* Metal [[texture(n)]] */
 #define MFCS_MAX_SAMPLERS 16   /* Metal [[sampler(n)]] */

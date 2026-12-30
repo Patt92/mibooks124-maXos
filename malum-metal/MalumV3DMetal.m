@@ -16484,3 +16484,5 @@ static const char *rv_cs_desc_refusal(id desc) {
 - (id)newFunctionWithGLESIR:(void *)ir functionType:(NSUInteger)ft { (void)ir; (void)ft; return [[self newDefaultLibrary] newFunctionWithName:nil]; }
 - (id)newFunctionWithIR:(void *)ir { (void)ir; return [[self newDefaultLibrary] newFunctionWithName:nil]; }
 @end
+
+#include "queries.h"

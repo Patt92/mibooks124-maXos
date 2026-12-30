@@ -44,8 +44,8 @@ struct nir_shader;
  * client passes in MTLFunctionConstantValues. Unset constants are treated as
  * "not defined": bools read as false, other scalars as 0, and arguments
  * predicated on an undefined constant are dropped. */
-/* 256: RenderBox's glass and displacement shaders and VideoToolbox's kernels declare up to 204 */
-#define MF_AIR_MAX_FUNCTION_CONSTANTS 256
+/* 1024: VFX numbers its constants up to 610; RenderBox's glass and displacement shaders and VideoToolbox's kernels declare up to 204 */
+#define MF_AIR_MAX_FUNCTION_CONSTANTS 1024
 #define MF_AIR_FC_BYTES 16
 struct mf_air_constants {
     uint64_t set[MF_AIR_MAX_FUNCTION_CONSTANTS / 64]; /* bit i: index i has a value */

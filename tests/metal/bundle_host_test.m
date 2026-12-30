@@ -150,6 +150,9 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
     CHECK(drawable && [drawable isDrawable], "the descriptor's drawable flag is kept");
     id view = [(id<MTLTexture>)drawable newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
     CHECK(view && [view isDrawable], "a view of a drawable is one");
+    CHECK([plain hazardTrackingMode] == MTLHazardTrackingModeTracked && [plain resourceOptions] == MTLResourceHazardTrackingModeTracked, "hazards are tracked");
+    id<MTLBuffer> buffer = [dev newBufferWithLength:64 options:0];
+    CHECK([buffer hazardTrackingMode] == MTLHazardTrackingModeTracked, "in buffers too");
     CHECK(![plain isCompressed] && ![plain isSparse] && [plain numFaces] == 1, "plain rows, one face");
   }
   CFRelease(surf);

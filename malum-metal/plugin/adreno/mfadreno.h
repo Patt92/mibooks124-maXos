@@ -27,6 +27,7 @@ struct mfadreno_kernel_desc {
     uint32_t threads[3], block[2]; /* of a threadgroup; its imageblock, 0: as large */
     uint32_t threadgroup_length[MF_AIR_MAX_TG_BUFFERS];
     bool clip; /* the grid ends within a threadgroup */
+    uint32_t srgb; /* texture slots with sRGB formats: the GPU cannot write those, so the function encodes and writes plain values */
 };
 
 /* Whether the kernel service is there, its GPU runs and /private/var/db/malum_gpu_off does not exist. Decided once per process. */

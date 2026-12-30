@@ -6,7 +6,6 @@
 #include "mfcpu_internal.h"
 #include "mfcpu_render.h"
 #include "mfcpu_mem.h"
-#include "mfgpu.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -14,6 +13,7 @@
 #include <string.h>
 
 #if defined(MFCPU_WITH_GPU) && defined(MFGPU_ADRENO)
+#include "mfgpu.h"
 enum { VARIANTS = 6 };
 
 struct variant {
@@ -70,6 +70,21 @@ static void make(const struct mfcpu_gpu_kernel *k, struct variant *v) {
     __atomic_store_n(&v->state, v->program ? 2 : 3, __ATOMIC_RELEASE);
 }
 
+/* sRGB formats of 8 bits. Only those the function writes matter, which is known once it is built. */
+static uint32_t srgb_textures(const struct mfcs_bindings *b) {
+    uint32_t mask = 0;
+    for (unsigned i = 0; i < 16; ++i) {
+        const uint32_t f = b->textures[i].handle ? b->textures[i].pixel_format : 0;
+        if (f == 11 || f == 31 || f == 71 || f == 81) mask |= 1u << i;
+    }
+    return mask;
+}
+static bool same_srgb(const struct variant *v, uint32_t srgb) {
+    uint32_t written = 0, buffers;
+    if (v->program) mfadreno_kernel_writes(v->program, &written, &buffers);
+    return !((v->d.srgb ^ srgb) & written);
+}
+
 static struct variant *find(struct mfcpu_gpu_kernel *k, const struct mfadreno_kernel_desc *d) {
     pthread_mutex_lock(&k->lock);
     struct variant *v = NULL;
@@ -80,7 +95,7 @@ static struct variant *find(struct mfcpu_gpu_kernel *k, const struct mfadreno_ke
             v = c;
             make(k, c);
         } else if (!memcmp(c->d.threads, d->threads, sizeof(d->threads)) && !memcmp(c->d.block, d->block, sizeof(d->block)) && c->d.clip == d->clip &&
-                   !memcmp(c->d.threadgroup_length, d->threadgroup_length, sizeof(d->threadgroup_length))) {
+                   !memcmp(c->d.threadgroup_length, d->threadgroup_length, sizeof(d->threadgroup_length)) && same_srgb(c, d->srgb)) {
             v = c;
         }
     }
@@ -92,7 +107,8 @@ int mfcpu_gpu_kernel_run(struct mfcpu_gpu_kernel *k, const struct mfcs_bindings 
                          const uint32_t *grid) {
     static bool stopped;
     if (!k || __atomic_load_n(&stopped, __ATOMIC_RELAXED)) return 0;
-    struct mfadreno_kernel_desc d = {k->bitcode, k->size, k->name, k->has_constants ? &k->constants : NULL, NULL, 0, {0}, {0}, {0}, false};
+    struct mfadreno_kernel_desc d = {.bitcode = k->bitcode, .size = k->size, .name = k->name, .constants = k->has_constants ? &k->constants : NULL,
+                                     .srgb = srgb_textures(b)};
     for (unsigned i = 0; i < 3; ++i) {
         d.threads[i] = threads[i] ? threads[i] : 1u;
         if (grid && grid[i] < groups[i] * d.threads[i]) d.clip = true;
