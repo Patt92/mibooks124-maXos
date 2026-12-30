@@ -71,8 +71,12 @@ CPU (13 GB/s with one thread, 16 with four) nor by the GPU, and once coincided w
 **Compare within one start.** The desktop's cost differs from start to start by up to a factor of two with the same code, so a change is switched on and off
 in turns (letters in `/private/tmp/malum_gpu_knobs`).
 
-**No help for WindowServer:** recording its passes on a thread of their own, and handing all passes that have gathered to the GPU in one submission. Together
-they gave 83 instead of 81 % of the frames in time on top of the picture left behind, and 51 instead of 60 % without it.
+**One submission for what has gathered:** passes that queue up while the GPU is busy go to it together, up to eight. With Weather's moving background WindowServer
+took 79 instead of 98 % of a core, switched in turns within one start (letter S in `/private/tmp/malum_gpu_knobs`: a submission each). In an earlier trial with
+other code the same did not get more frames ready in time. Recording WindowServer's passes on a thread of their own did not help.
+
+**Weather** takes 1.8 cores while its background moves: Apple's effects engine puts the key by which it finds its shaders together again for every draw. The driver's
+share of that is about one percent.
 
 ## Measurements
 

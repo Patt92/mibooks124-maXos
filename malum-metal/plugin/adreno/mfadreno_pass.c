@@ -801,6 +801,15 @@ static bool collect_textures(struct recorder *r) {
     return true;
 }
 
+/* The start of every recording: it may run in one submission with those before it, so it asks itself for what they have written. */
+static bool begin_commands(struct recorder *r) {
+    const VkCommandBufferBeginInfo info = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    if (vk.BeginCommandBuffer(r->cb, &info) != VK_SUCCESS) return refuse(r, "no command buffer");
+    const VkMemoryBarrier all = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+                                 .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
+    vk.CmdPipelineBarrier(r->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &all, 0, NULL, 0, NULL);
+    return true;
+}
 /* The end of every recording: what was written becomes visible to the CPU. */
 static bool end_commands(struct recorder *r) {
     const VkMemoryBarrier all = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
@@ -812,8 +821,7 @@ static bool record(struct recorder *r, VkRect2D at) {
     VkRenderingAttachmentInfo colour[MFRP_MAX_RTS], z, s;
     uint32_t count;
     bool has_z, has_s;
-    const VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    if (vk.BeginCommandBuffer(r->cb, &begin) != VK_SUCCESS) return refuse(r, "no command buffer");
+    if (!begin_commands(r)) return false;
     if (!colour_targets(r, at, colour, &count) || !depth_targets(r, at, &z, &s, &has_z, &has_s) || !collect_textures(r)) return false;
     const VkRenderingInfo info = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = at, .layerCount = 1, .colorAttachmentCount = count,
         .pColorAttachments = colour, .pDepthAttachment = has_z ? &z : NULL, .pStencilAttachment = has_s ? &s : NULL};
@@ -924,9 +932,8 @@ int mfadreno_kernel_run(const struct mfadreno_program *p, const struct mfcs_bind
     int result = 0;
     mfadreno_lock();
     struct recorder *const r = begin(NULL, why, why_size);
-    const VkCommandBufferBeginInfo info = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     VkDescriptorSet set;
-    if (r && (vk.BeginCommandBuffer(r->cb, &info) == VK_SUCCESS || refuse(r, "no command buffer")) &&
+    if (r && begin_commands(r) &&
         (!p->vs.table || fill_table(r)) && bind_stage(r, &p->vs, (const struct mfrp_stage_bindings *)b, 0, &set)) {
         vk.CmdBindPipeline(r->cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pipeline);
         vk.CmdBindDescriptorSets(r->cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.kernel_layout, 0, 1, &set, 0, NULL);

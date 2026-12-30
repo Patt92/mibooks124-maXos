@@ -48,7 +48,7 @@ struct mfadreno_program *mfadreno_program_cached(const struct mfrp_pipeline_desc
                                                  const struct mf_air_constants *fs_fc);
 void mfadreno_program_free(struct mfadreno_program *p);
 /* Diagnostics: whether the letter is in /private/tmp/malum_gpu_knobs, looked at once a second. C: every pass is drawn again on the CPU and compared,
- * the CPU's picture stays. X: the AIR of every pipeline is written to /private/tmp/mfair. L: WindowServer
+ * the CPU's picture stays. S: every pass goes to the GPU in a submission of its own. X: the AIR of every pipeline is written to /private/tmp/mfair. L: WindowServer
  * waits for its picture, to compare within one start: the desktop's cost differs from start to start. */
 bool mfadreno_knob(char c);
 /* 1: drawn. 0: refused, nothing was changed. -1: failed on the GPU, the targets are undefined. */

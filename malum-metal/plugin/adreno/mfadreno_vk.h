@@ -98,7 +98,7 @@ void mfadreno_cache_store(const uint8_t key[MFADRENO_KEY_BYTES], const struct mf
 /* Memory (mfadreno_mem.c); the caller holds mfadreno_lock. */
 void mfadreno_lock(void);
 void mfadreno_unlock(void);
-enum { MFADRENO_JOBS = 12 }; /* recorded or running at a time */
+enum { MFADRENO_JOBS = 24 }; /* recorded or running at a time */
 /* mfadreno_line.c. Runs the commands after all before them; not later: they have ended when it returns. The caller holds mfadreno_lock. */
 void mfadreno_line_add(VkCommandBuffer commands, bool later);
 uint64_t mfadreno_line_queued(void), mfadreno_line_ended(void); /* ever */
