@@ -7,7 +7,7 @@ enum { MALUM_CAMERA_COUNTING = 1, MALUM_CAMERA_ALTERNATING = 2, /* the decoder's
        MALUM_CAMERA_SENSOR_PATTERN = 3, MALUM_CAMERA_PICTURE = 4 };
 struct malum_camera_capture {
     uint32_t source;
-    uint32_t exposure; /* 3, 4: lines, 4 to 1532 */
+    uint32_t exposure; /* 3, 4: lines of 1/73728 s, 4 to 4911; from 1533 on fewer pictures a second */
     uint32_t gain;     /* 3, 4: step, 0 to 16, about 1 to 16 times */
     uint32_t width, height; /* out; 10 bits per pixel, four pixels in five bytes */
     uint32_t stage;         /* out: 0 a frame was written, else the step that failed */

@@ -41,7 +41,9 @@ for permission and showing its camera indicator. Read from the program of 26C91,
 2. Raw frames of 1280 x 720 reach memory through decoder 0 (0x0acb3000), raw path 0 and write client 0 of image writer 0 (0x0acaf000).
    `/dev/malum-camera` takes one at a time ([camera_device.h](../malum-kext/mibooks/camera_device.h)). The decoder's generator (bytes counting up, 0x55/0xaa)
    arrives complete, and the sensor's own colour pattern comes over the link with the right colours; the first pixel is blue (BGGR). A lit room is
-   recognisable, with exposure and gain acting in proportion. The sensor's picture is upside down and has to be turned by 180 degrees.
-3. Picture: black level, white balance, demosaicing and exposure control, on the GPU where possible.
+   recognisable, with exposure and gain acting in proportion. The sensor's picture is upside down and has to be turned by 180 degrees, but not
+   mirrored: macOS's programs mirror their own preview.
+3. Picture: black level, white balance, demosaicing and exposure control, on the GPU where possible. In room light at 16 times gain, signal to noise is 9.6 at
+   48 pictures a second, 11.4 at 30 and 15.1 at 15; the mean of four pictures at 30 reaches 20.2, but what moves leaves shadows, so it has to be left out.
 4. Service for macOS; test with Photo Booth, FaceTime and Safari.
 5. Sensor powered only while a program uses the camera.

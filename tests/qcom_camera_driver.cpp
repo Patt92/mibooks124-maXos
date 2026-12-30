@@ -188,6 +188,8 @@ void link() {
     CHECK(r.r[0x814] == 0x85u && r.r[0x818] == 1u && r.r[0x800] == 2u && r.r[0x008] == 22u && r.r[0x208] == 22u);
     phy.stop();
     CHECK(r.r[0x814] == 0u && r.r[0x818] == 0u);
+    CHECK(ravyn::gc5035::lines_for(4u) == 1536u && ravyn::gc5035::lines_for(1532u) == 1536u && ravyn::gc5035::lines_for(1533u) == 1537u);
+    CHECK(ravyn::gc5035::lines_for(ravyn::gc5035::kMostExposure) == 4915u);
     CHECK(ravyn::gc5035::kGainSteps == 17u && sizeof(ravyn::gc5035::kStart) == 322u && sizeof(ravyn::gc5035::kMode720) == 188u);
 }
 

@@ -8,7 +8,10 @@ namespace ravyn::gc5035 {
 
 inline constexpr uint8_t kAddress = 0x37u;
 inline constexpr uint32_t kId = 0x5035u, kLinkHz = 350400000u; /* 438 MHz times four fifths */
-inline constexpr uint32_t kWidth = 1280u, kHeight = 720u, kLines = 1536u, kMostExposure = kLines - 4u; /* lines per picture, with those not seen */
+inline constexpr uint32_t kWidth = 1280u, kHeight = 720u, kLines = 1536u; /* lines per picture, with those not seen */
+/* 73728 lines pass in a second, so 48 pictures. A longer exposure makes the picture longer; the most is 15 pictures a second. */
+inline constexpr uint32_t kSpareLines = 4u, kMostExposure = 73728u / 15u - kSpareLines;
+inline constexpr uint32_t lines_for(uint32_t exposure) noexcept { return exposure + kSpareLines > kLines ? exposure + kSpareLines : kLines; }
 
 inline constexpr uint8_t kStart[][2] = {
     {0xfc, 0x01}, {0xf4, 0x40}, {0xf5, 0xe9}, {0xf6, 0x14}, {0xf8, 0x49}, {0xf9, 0x82},

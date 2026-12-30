@@ -151,7 +151,8 @@ struct Sensor {
         supplies_off();
     }
     const char *stream(uint32_t exposure, uint32_t gain, bool pattern) noexcept {
-        const uint8_t light[][2] = {{0xfe, 0x00}, {0x41, gc5035::kLines >> 8}, {0x42, gc5035::kLines & 0xffu}, {0x03, static_cast<uint8_t>(exposure >> 8)},
+        const uint32_t lines = gc5035::lines_for(exposure);
+        const uint8_t light[][2] = {{0xfe, 0x00}, {0x41, static_cast<uint8_t>(lines >> 8)}, {0x42, static_cast<uint8_t>(lines & 0xffu)}, {0x03, static_cast<uint8_t>(exposure >> 8)},
                                     {0x04, static_cast<uint8_t>(exposure & 0xfcu)}, {0xb6, gc5035::kGains[gain].value}, {0xb1, 0x01}, {0xb2, 0x00}};
         if (!set(gc5035::kStart) || !set(gc5035::kMode720) || !set(light) || (pattern && !set(gc5035::kPattern)) || !set(gc5035::kStreamOn)) return "sensor settings";
         return nullptr;
@@ -174,7 +175,7 @@ struct Pages {
         return true;
     }
 };
-enum class Stage : uint32_t { Written, Registers, Memory, Clocks, ImageClocks, Smmu, WriterReset, DecoderReset, NoFrame, FastClocks, Sensor };
+enum class Stage : uint32_t { Written, Registers, Clocks = 3u, ImageClocks, Smmu, WriterReset, DecoderReset, NoFrame, FastClocks, Sensor };
 
 /* The frame's memory stays for good, and the camera sees it at its physical address: if a stream passed by the SMMU, it would still end up here. */
 struct Receiver {
@@ -192,9 +193,17 @@ struct Receiver {
     camera::Phy<MmioRegion> phy;
     Sensor sensor;
     uint32_t position;
-    bool open, spaced, lost; /* lost: the SMMU did not confirm; no more captures */
+    bool open, lost; /* lost: the SMMU did not confirm; no more captures */
 
     uint8_t *pixels() const noexcept { return static_cast<uint8_t *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(memory.desc)); }
+    /* When macOS starts: later there may be no 4 MiB in one piece below 4 GiB any more. */
+    bool reserve() noexcept {
+        if (!memory.alloc_low(kBytes) || !space.init(pages)) return false;
+        for (uint32_t o = 0; o < kBytes; o += static_cast<uint32_t>(smmu::kPage))
+            if (!space.map(memory.phys + o, memory.phys + o, true, false)) return false;
+        platform::dsb_sy();
+        return true;
+    }
     Stage prepare() noexcept {
         if ((!main.valid() && !main.map(camera::kMainClocksPa, camera::kMainClocksSize)) || (!clocks.valid() && !clocks.map(camera::kClocksPa, camera::kClocksSize)) ||
             (!decoder_registers.valid() && !decoder_registers.map(camera::kDecoderPa, camera::kDecoderSize)) ||
@@ -202,16 +211,6 @@ struct Receiver {
             (!phy_registers.valid() && !phy_registers.map(camera::kPhyPa, camera::kPhySize)) ||
             (!smmu_registers.valid() && !smmu_registers.map(0x15000000ULL, 0x100000u)))
             return Stage::Registers;
-        if (!memory.valid() && !memory.alloc_low(kBytes)) return Stage::Memory;
-        if (!spaced) {
-            pages.used = 0u;
-            mem_zero(&space, sizeof(space));
-            if (!space.init(pages)) return Stage::Memory;
-            for (uint32_t o = 0; o < kBytes; o += static_cast<uint32_t>(smmu::kPage))
-                if (!space.map(memory.phys + o, memory.phys + o, true, false)) return Stage::Memory;
-            platform::dsb_sy();
-            spaced = true;
-        }
         uint8_t *p = pixels();
         for (uint32_t i = 0; i < kBytes; ++i)
             p[i] = kUntouched;
@@ -360,7 +359,10 @@ bool publish() noexcept {
     auto *r = static_cast<Receiver *>(kpi_IOMallocData(sizeof(Receiver)));
     if (!r) return false;
     mem_zero(r, sizeof(*r));
-    if (!(r->lock = kpi_IOLockAlloc())) {
+    if (!r->reserve() || !(r->lock = kpi_IOLockAlloc())) {
+        klog("[CAMERA] no memory\n");
+        r->pages.block.release();
+        r->memory.release();
         kpi_IOFreeData(r, sizeof(*r));
         return false;
     }
