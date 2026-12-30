@@ -1,11 +1,12 @@
-/* The Mi Book S's front camera, a GalaxyCore GC5035 (docs/WEBCAM-PLAN.md). With the boot-arg malum_camera=1 it takes raw frames for
- * /dev/malum-camera (camera_device.h); nothing for macOS's programs yet. Sensor, clocks and domains have power only during a capture. Pins, supplies and
+/* The Mi Book S's front camera, a GalaxyCore GC5035 (docs/WEBCAM-PLAN.md). Raw frames go to /dev/malum-camera (camera_device.h), from which malum-camerad
+ * makes the pictures for macOS (camera_service.cpp). malum_camera=0 turns it off. Sensor, clocks and domains have power only during a capture. Pins, supplies and
  * their order: the device tree and sensor module of GooglebookOS. The power manager does not know these supplies, so they are switched at the power chip
  * itself, and only if it already holds the voltage the device tree asks for; no voltage is ever changed. The rear camera's reset and power pins (22, 125)
  * are not touched. */
 
 #include "camera_device.h"
 #include "camera_sc8180x.hpp"
+#include "camera_service.hpp"
 #include "char_device.hpp"
 #include "gc5035.hpp"
 #include "malum_platform.hpp"
@@ -190,7 +191,7 @@ enum class Stage : uint32_t { Written, Registers, Clocks = 3u, ImageClocks, Smmu
  * one is held for the program and one is the newest, so there is always one to give. */
 struct Receiver {
     static constexpr uint32_t kWidth = gc5035::kWidth, kHeight = gc5035::kHeight, kFrame = camera::raw10_bytes(kWidth, kHeight);
-    static constexpr uint32_t kSlot = (kFrame + kHostPageSize - 1u) & ~static_cast<uint32_t>(kHostPageSize - 1u), kSlots = 5u, kBytes = kSlot * kSlots;
+    static constexpr uint32_t kSlot = (kFrame + kHostPageSize - 1u) & ~static_cast<uint32_t>(kHostPageSize - 1u), kSlots = MALUM_CAMERA_SLOTS, kBytes = kSlot * kSlots;
     static constexpr uint32_t kMark = 16u, kNone = ~0u;
     static constexpr uint32_t kMarks[] = {0u, kFrame - kMark};
     static constexpr uint8_t kUntouched = 0xa5u;
@@ -215,6 +216,7 @@ struct Receiver {
     uint32_t held_sequence;
     uint32_t sequence, incomplete, late, period_us; /* since the start */
     uint64_t newest_time;
+    IOMemoryMap *raw_map, *picture_map[MALUM_CAMERA_PICTURES]; /* in the program that has the device open */
 
     uint8_t *pixels(uint32_t slot) const noexcept { return static_cast<uint8_t *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(memory.desc)) + slot * kSlot; }
     uint32_t address(uint32_t slot) const noexcept { return static_cast<uint32_t>(memory.phys) + slot * kSlot; }
@@ -424,6 +426,31 @@ struct Receiver {
         kpi_IOLockUnlock(lock);
         kpi_IOExitThread();
     }
+    void unmap() noexcept {
+        if (raw_map) kpi_OSObject_release(reinterpret_cast<const OSObject *>(raw_map));
+        raw_map = nullptr;
+        for (IOMemoryMap *&m : picture_map) {
+            if (m) kpi_OSObject_release(reinterpret_cast<const OSObject *>(m));
+            m = nullptr;
+        }
+    }
+    int map(malum_camera_map &a) noexcept {
+        static_assert(MALUM_CAMERA_PICTURES == camera_service::kPictures);
+        constexpr uint32_t kAnywhere = 1u;
+        if (raw_map) return 16;
+        raw_map = kpi_IOMemoryDescriptor_createMappingInTask(reinterpret_cast<IOMemoryDescriptor *>(memory.desc), kpi_current_task(), 0u, kAnywhere, 0u, 0u);
+        bool good = raw_map != nullptr;
+        for (uint32_t i = 0; good && i < MALUM_CAMERA_PICTURES; ++i) {
+            IOMemoryDescriptor *m = camera_service::picture(i, a.picture_bytes);
+            picture_map[i] = m ? kpi_IOMemoryDescriptor_createMappingInTask(m, kpi_current_task(), 0u, kAnywhere, 0u, 0u) : nullptr;
+            good = picture_map[i] != nullptr;
+            if (good) a.picture[i] = kpi_IOMemoryMap_getVirtualAddress(picture_map[i]);
+        }
+        if (!good) return unmap(), 12;
+        a.raw = kpi_IOMemoryMap_getVirtualAddress(raw_map);
+        a.raw_bytes = kSlot;
+        return 0;
+    }
     int wait(malum_camera_frame &f) noexcept {
         if (f.ms > 1000u) return 22;
         const uint32_t before = held == kNone ? 0u : held_sequence;
@@ -454,11 +481,12 @@ struct Receiver {
         f.bytes = kFrame;
         f.period_us = period_us;
         f.time_us = newest_time;
+        f.slot = held == kNone ? 0u : held;
         return 0;
     }
 };
 Receiver *s_receiver = nullptr;
-constexpr int kEinval = 22, kEbusy = 16, kEio = 5, kEnotty = 25, kEnxio = 6;
+constexpr int kEinval = 22, kEbusy = 16, kEio = 5, kEnotty = 25, kEnxio = 6, kEagain = 35;
 
 int device_open(int, int, int, void *) {
     platform::ScopedIoLock held(s_receiver->lock);
@@ -470,6 +498,8 @@ int device_open(int, int, int, void *) {
 int device_close(int, int, int, void *) {
     platform::ScopedIoLock held(s_receiver->lock);
     s_receiver->stop();
+    s_receiver->unmap();
+    camera_service::forget();
     s_receiver->open = false;
     return 0;
 }
@@ -504,8 +534,28 @@ int take(Receiver &r, malum_camera_capture &c, bool one) noexcept {
 }
 int device_ioctl(int, unsigned long request, void *data, int, void *) {
     Receiver &r = *s_receiver;
+    if (static_cast<uint32_t>(request) == MALUM_CAMERA_DEMAND) { /* may sleep long; nothing of ours is needed */
+        auto &d = *static_cast<malum_camera_demand *>(data);
+        if (d.ms > 60000u) return kEinval;
+        d.wanted = camera_service::wanted(d.ms);
+        return 0;
+    }
     platform::ScopedIoLock held(r.lock);
     switch (static_cast<uint32_t>(request)) {
+    case MALUM_CAMERA_MAP: return r.map(*static_cast<malum_camera_map *>(data));
+    case MALUM_CAMERA_LEND: {
+        const int i = camera_service::lend();
+        if (i < 0) return kEagain;
+        static_cast<malum_camera_picture *>(data)->buffer = static_cast<uint32_t>(i);
+        return 0;
+    }
+    case MALUM_CAMERA_SEND: {
+        const auto &p = *static_cast<const malum_camera_picture *>(data);
+        const uint64_t now = now_usec(), ago = now > p.time_us ? now - p.time_us : 0u;
+        uint64_t ticks = 0u;
+        kpi_nanoseconds_to_absolutetime((ago < 1000000u ? ago : 0u) * 1000u, &ticks);
+        return camera_service::send(p.buffer, kpi_mach_absolute_time() - ticks, p.keep == 0u) ? 0 : kEinval;
+    }
     case MALUM_CAMERA_CAPTURE: return take(r, *static_cast<malum_camera_capture *>(data), true);
     case MALUM_CAMERA_START: return take(r, *static_cast<malum_camera_capture *>(data), false);
     case MALUM_CAMERA_WAIT: return r.wait(*static_cast<malum_camera_frame *>(data));
@@ -523,10 +573,13 @@ int device_ioctl(int, unsigned long request, void *data, int, void *) {
 } // namespace
 
 namespace ravyn::sc8180x_camera {
+bool wanted() noexcept {
+    int value = 1;
+    (void)kpi_PE_parse_boot_argn("malum_camera", &value, sizeof(value));
+    return value != 0;
+}
 bool publish() noexcept {
-    int wanted = 0;
-    (void)kpi_PE_parse_boot_argn("malum_camera", &wanted, sizeof(wanted));
-    if (wanted != 1 || s_receiver) return false;
+    if (s_receiver) return false;
     auto *r = static_cast<Receiver *>(kpi_IOMallocData(sizeof(Receiver)));
     if (!r) return false;
     mem_zero(r, sizeof(*r));

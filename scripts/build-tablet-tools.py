@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build prebuilt/bin: the programs for the tablet that need a compiler: malum-bluetool, malum-touch-aim and malum-videod.
+"""Build prebuilt/bin: the programs for the tablet that need a compiler: malum-bluetool, malum-camerad, malum-touch-aim and malum-videod.
 
 Needs clang and LLD with a macOS SDK (build/MacOSX.sdk by default). lld signs them ad hoc, which is enough for macOS.
 """
@@ -18,6 +18,9 @@ VIDEO_HEADERS = ["malum-video/bitstream.h", "malum-video/decoder.h", "malum-vide
                  "malum-kext/venus_device.h"]
 # name: sources, headers of ours, compiler flags, libraries
 TOOLS = {"malum-bluetool": (["malum-bluetooth/malum-bluetool.c"], [], ["-std=gnu11", "-Os", "-fblocks"], []),
+         "malum-camerad": (["malum-camera/malum-camerad.m", "malum-camera/develop.m"],
+                           ["malum-camera/develop.h", "malum-camera/light.h", "malum-kext/mibooks/camera_device.h"],
+                           ["-O2", "-fobjc-arc"], ["-framework", "Metal", "-framework", "Foundation", "-lobjc"]),
          "malum-touch-aim": (["malum-touch/aim.m"], [], ["-O2", "-fobjc-arc"], ["-framework", "ApplicationServices", "-framework", "Foundation", "-lobjc"]),
          "malum-videod": (VIDEO, VIDEO_HEADERS, ["-O2"],
                           [x for name in ("VideoToolbox", "CoreMedia", "CoreVideo", "CoreFoundation", "IOSurface") for x in ("-framework", name)] + ["-lobjc"])}

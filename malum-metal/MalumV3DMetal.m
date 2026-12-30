@@ -504,6 +504,7 @@ _Static_assert(sizeof(MalumVertex) == offsetof(MalumMeshVertex, u), "Compact ver
      * and samples return (mfcs_texture.swizzle); writes, blits, attachments and CPU access see the
      * stored channels, as in Metal. */
     uint32_t _rvSwizzle;
+    BOOL _isDrawable; /* made for a CAMetalLayer (the descriptor's flag; views have their root's) */
     /* texture type (METAL-GAPS 2o): RV_TEX_* (the MFCS_TEX_* values; 0 = 2D); its images per mip
      * level - _rvImgs (array length, 6 per cube) or, 3D, _rvDepth at level 0 halved per level -
      * stored one after the other, each _rvLvlPitch[l] x (level height) bytes (rv_tex_image); a
@@ -573,11 +574,14 @@ static uint32_t rv_desc_swizzle(id desc) {
     const RvSwizzleChannels c = ((RvSwizzleChannels(*)(id, SEL))objc_msgSend)(desc, @selector(swizzle));
     return (uint32_t)c.red | (uint32_t)c.green << 8 | (uint32_t)c.blue << 16 | (uint32_t)c.alpha << 24;
 }
-/* Apply the validated descriptor swizzle. */
+/* Apply the descriptor's validated swizzle and its drawable flag. */
 static id rv_tex_swizzled(id tex, id desc) {
     if (!tex) return tex;
     const uint32_t sw = rv_swz_norm(rv_desc_swizzle(desc));
     ((MalumV3DTexture *)tex)->_rvSwizzle = sw == 0xffffffffu ? 0 : sw;
+    ((MalumV3DTexture *)tex)->_isDrawable =
+        [desc respondsToSelector:@selector(isDrawable)] &&
+        ((BOOL(*)(id, SEL))objc_msgSend)(desc, @selector(isDrawable));
     return tex;
 }
 
@@ -5017,6 +5021,7 @@ static void rv_mirror_free(struct rv_mirror_set *ms) {
     v->_hasOffOrigin = root->_hasOffOrigin;
     v->_pixelFormat = pf;
     v->_rvSwizzle = rv_swz_norm(sw);
+    v->_isDrawable = root->_isDrawable;
     rv_ycc_describe(v);
     v->_rvBaseLevel = absBase;
     v->_rvViewBaseOff = baseOff;
@@ -5075,6 +5080,19 @@ static void rv_mirror_free(struct rv_mirror_set *ms) {
 - (NSUInteger)parentRelativeLevel {
     return _rvBaseLevel;
 }
+- (NSUInteger)parentRelativeSlice {
+    return _rvBaseSlice;
+}
+- (NSUInteger)numFaces {
+    return _rvKind == RV_TEX_CUBE || _rvKind == RV_TEX_CUBE_ARRAY ? 6 : 1;
+}
+- (BOOL)isDrawable { return _isDrawable; }
+/* Storage is always plain rows: never compressed, sparse, rotated or reordered for the GPU. */
+- (BOOL)isCompressed { return NO; }
+- (BOOL)isSparse { return NO; }
+- (BOOL)allowGPUOptimizedContents { return NO; }
+- (NSUInteger)compressionType { return 0; /* MTLTextureCompressionTypeLossless, the default */ }
+- (NSUInteger)rotation { return 0; }
 - (NSUInteger)sampleCount {
     return _rvKind == RV_TEX_2D_MS ? 4u : 1u;
 }

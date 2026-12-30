@@ -32,6 +32,7 @@ ACTIVE_DIRS = (
 PROJECT_MACHO = frozenset({
     "prebuilt/metal/MalumMetal.bundle/Contents/MacOS/MalumMetal",
     "prebuilt/bin/malum-bluetool",
+    "prebuilt/bin/malum-camerad",
     "prebuilt/bin/malum-touch-aim",
     "prebuilt/bin/malum-videod",
 })

@@ -1,7 +1,7 @@
 # Front camera of the Mi Book S: plan
 
-Raw frames can be taken on the device for bring-up; macOS's programs see a camera with a test picture. Only the front camera is wanted. The rear one (Samsung S5K3L6, I2C 0x10, CSI PHY 0) stays without power and
-without a driver, as no Mac has one.
+Photo Booth shows the front camera. Only that one is wanted. The rear one (Samsung S5K3L6, I2C 0x10, CSI PHY 0) stays without power and without a driver, as no
+Mac has one.
 
 ## Hardware (live device tree, GooglebookOS modules of kernel 6.18)
 
@@ -41,15 +41,15 @@ indicator. Only a program with that service's private entitlement may connect. R
 ## Order of work
 
 1. Done: the sensor answers with its chip id 0x5035 and is switched off again. [camera_sc8180x.cpp](../malum-kext/mibooks/camera_sc8180x.cpp),
-   boot argument `malum_camera=1`, off by default.
+   the boot argument `malum_camera=0` turns it off.
 2. Raw frames of 1280 x 720 reach memory through decoder 0 (0x0acb3000), raw path 0 and write client 0 of image writer 0 (0x0acaf000).
    `/dev/malum-camera` takes one, or one after the other through five buffers ([camera_device.h](../malum-kext/mibooks/camera_device.h)). The decoder's generator (bytes counting up, 0x55/0xaa)
    arrives complete, and the sensor's own colour pattern comes over the link with the right colours; the first pixel is blue (BGGR). A lit room is
    recognisable, with exposure and gain acting in proportion. The sensor's picture is upside down and has to be turned by 180 degrees, but not
    mirrored: macOS's programs mirror their own preview.
-3. Picture: black level, white balance, demosaicing and exposure control, on the GPU where possible. In room light at 16 times gain, signal to noise is 9.6 with
+3. Done: black level, white balance and demosaicing on the GPU, and exposure control ([malum-camera](../malum-camera/README.md)). In room light at 16 times gain, signal to noise is 9.6 with
    32 ms of exposure, 11.4 with 51 ms and 15.1 with 102 ms; the mean of four pictures of 51 ms reaches 20.2, but what moves leaves shadows, so it has to be
    left out.
-4. Service for macOS: Photo Booth finds the camera and takes 1280 x 720 at 30 pictures a second, so far of bars the kext draws. Still open: the sensor's
-   pictures, QuickTime, Safari and Teams.
-5. Sensor powered only while a program uses the camera.
+4. Service for macOS: Photo Booth shows the sensor's pictures. CoreImage asks its Metal textures whether they are drawables, so the Metal plug-in has to answer
+   that. Still open: QuickTime, Safari and Teams, each of which needs the user's permission first.
+5. Done: the sensor has power only while a program uses the camera.

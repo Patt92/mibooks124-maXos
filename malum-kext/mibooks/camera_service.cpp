@@ -1,7 +1,7 @@
 /* The front camera for macOS: a service that com.apple.cmio.videodriverkithostextension takes for a camera driver (../cmio_camera.hpp). That program checks
  * the permission of whoever wants pictures and shows the indicator, so nobody else may connect: it alone has the entitlement asked for here.
  *
- * So far the pictures are bars drawn here, to try the connection (docs/WEBCAM-PLAN.md). One connection at a time; its memory goes with it. */
+ * The pictures come from malum-camerad (malum-camera/). One connection at a time. Pictures stay for good, as that program has them mapped, too. */
 
 #include "camera_service.hpp"
 #include "cmio_camera.hpp"
@@ -14,7 +14,7 @@ using namespace ravyn;
 
 constexpr char kEntitlement[] = "com.apple.private.cmio.extension.configuration";
 constexpr uint32_t kClientType = 0x43566964u; /* 'CVid' */
-constexpr uint32_t kClientBytes = 0x400u, kNodeBytes = 0x400u, kBuffers = 4u, kReference = 8u, kPage = kHostPageSize;
+constexpr uint32_t kClientBytes = 0x400u, kNodeBytes = 0x400u, kBuffers = camera_service::kPictures, kReference = 8u, kPage = kHostPageSize;
 /* Names of the shared memory, for IOConnectMapMemory64(). */
 enum : uint32_t { kTimeMemory = 1u, kStatusMemory, kInputMemory, kOutputMemory, kFrameMemory = 0x10u, kControlMemory = 0x20u };
 enum : uint32_t {
@@ -38,7 +38,7 @@ struct Memory {
         bytes = nullptr;
     }
 };
-/* The lock guards everything. The thread holds it while it works on the memory, so the connection cannot go meanwhile. */
+/* The lock guards everything. */
 struct {
     svc::ServiceClass<kClientBytes> clients;
     svc::ServiceClass<kNodeBytes> node;
@@ -46,32 +46,32 @@ struct {
     IOLock *lock;
     Memory time, status, input, output, frame[kBuffers], control[kBuffers];
     uint64_t notice[kReference];
-    bool notices, running, thread;
-    uint32_t input_head, output_tail, free; /* bits: buffers nobody else has */
+    bool notices, running;
+    uint32_t input_head, output_tail;
+    uint32_t free, lent; /* bits: pictures nobody has, and the program's; the rest is macOS's */
     uint64_t sequence, dropped;
     uint32_t told; /* questions without an answer that went to the log */
 } c{};
 void (*s_base_dtor)(void *) = nullptr;
 
+/* What only the connection uses. */
 void drop_memory() noexcept {
     c.time.drop();
     c.status.drop();
     c.input.drop();
     c.output.drop();
-    for (uint32_t i = 0; i < kBuffers; ++i) {
-        c.frame[i].drop();
+    for (uint32_t i = 0; i < kBuffers; ++i)
         c.control[i].drop();
-    }
 }
 bool make_memory() noexcept {
     bool good = c.time.make(kPage) && c.status.make(kPage) && c.input.make(kPage) && c.output.make(kPage);
     for (uint32_t i = 0; good && i < kBuffers; ++i)
-        good = c.frame[i].make(cmio::kFrameBytes) && c.control[i].make(kPage);
+        good = c.control[i].make(kPage);
     if (!good) return false;
     reinterpret_cast<cmio::Queue *>(c.input.bytes)->entries = cmio::Queue::kEntries;
     reinterpret_cast<cmio::Queue *>(c.output.bytes)->entries = cmio::Queue::kEntries;
     c.input_head = c.output_tail = 0u;
-    c.free = (1u << kBuffers) - 1u;
+    c.free = ((1u << kBuffers) - 1u) & ~c.lent;
     return true;
 }
 void forget_notice() noexcept {
@@ -79,55 +79,25 @@ void forget_notice() noexcept {
     c.notices = false;
 }
 
-/* Eight bars, one of them darker, which moves on with every frame. */
-void draw(uint8_t *out, uint64_t sequence) noexcept {
-    static constexpr uint32_t kBars[] = {0xeb80eb80u, 0xd292d210u, 0xaa10aaa6u, 0x91229136u, 0x6adc6acau, 0x51f0515au, 0x296e29f0u, 0x10801080u};
-    auto *words = reinterpret_cast<uint32_t *>(out); /* Cb Y Cr Y */
-    constexpr uint32_t kPairs = cmio::kWidth / 2u;
-    const uint32_t at = static_cast<uint32_t>(sequence * 4u % kPairs);
-    for (uint32_t x = 0; x < kPairs; ++x)
-        words[x] = x >= at && x < at + 16u ? 0x40804080u : kBars[x * 8u / kPairs];
-    for (uint32_t y = 1; y < cmio::kHeight; ++y)
-        mem_copy(out + y * cmio::kWidth * 2u, out, cmio::kWidth * 2u);
-}
-void send_frame() noexcept {
+/* What macOS has given back. */
+void collect() noexcept {
+    if (!c.client) return;
     auto &input = *reinterpret_cast<volatile cmio::Queue *>(c.input.bytes);
     for (int back; (back = cmio::take(input, c.input_head)) >= 0;)
-        if (static_cast<uint32_t>(back) < kBuffers) c.free |= 1u << back;
+        if (static_cast<uint32_t>(back) < kBuffers && !(c.lent & 1u << back)) c.free |= 1u << back;
+}
+void show(uint32_t i, uint64_t time) noexcept {
     ++c.sequence;
-    if (c.free == 0u) {
-        ++c.dropped;
-        return;
-    }
-    const uint32_t i = static_cast<uint32_t>(__builtin_ctz(c.free));
-    draw(c.frame[i].bytes, c.sequence);
-    const uint64_t now = kpi_mach_absolute_time();
-    *reinterpret_cast<cmio::Control *>(c.control[i].bytes) = {now, now, 0u, c.sequence, c.dropped};
+    *reinterpret_cast<cmio::Control *>(c.control[i].bytes) = {time, time, 0u, c.sequence, c.dropped};
     if (!cmio::put(*reinterpret_cast<volatile cmio::Queue *>(c.output.bytes), c.output_tail, i, cmio::kFrameBytes)) {
         ++c.dropped;
+        c.free |= 1u << i;
         return;
     }
-    c.free &= ~(1u << i);
     if (c.notices) {
-        uint64_t args[] = {cmio::kDevice, now, cmio::kStream};
+        uint64_t args[] = {cmio::kDevice, time, cmio::kStream};
         (void)kpi_IOUserClient_sendAsyncResult64WithOptions(c.notice, kIOReturnSuccess, args, 3u, 0u);
     }
-}
-void frames(void *) {
-    uint64_t next = now_usec();
-    for (;;) {
-        kpi_IOLockLock(c.lock);
-        if (!c.running) break;
-        send_frame();
-        kpi_IOLockUnlock(c.lock);
-        next += 1000000u / cmio::kFramesPerSecond;
-        const uint64_t now = now_usec();
-        if (next > now) kpi_IOSleep(static_cast<uint32_t>((next - now) / 1000u));
-        else next = now;
-    }
-    c.thread = false;
-    kpi_IOLockUnlock(c.lock);
-    kpi_IOExitThread();
 }
 
 void unanswered(const char *what, const cmio::Address &q) noexcept {
@@ -182,7 +152,7 @@ IOReturn external(void *self, uint32_t call, IOExternalMethodArguments *a, IOExt
     case kQueueChanged:
     case kPropertiesChanged:
     case kAskChange:
-    case kInputNotice: return kIOReturnSuccess; /* nothing of it ever changes, and the thread looks at the queue itself */
+    case kInputNotice: return kIOReturnSuccess; /* nothing of it ever changes, and collect() looks at the queue itself */
     case kOutputNotice:
         if (!a->asyncReference || a->asyncReferenceCount < kReference) return kIOReturnBadArgument;
         forget_notice();
@@ -197,11 +167,11 @@ IOReturn external(void *self, uint32_t call, IOExternalMethodArguments *a, IOExt
     case kFrameName: return name(*a, kFrameMemory, true);
     case kControlName: return name(*a, kControlMemory, true);
     case kStart:
-        klog("[CAMERA] macOS: start\n");
         if (c.running) return kIOReturnSuccess;
-        if (c.thread) return kIOReturnBusy; /* the last one is about to end */
-        c.running = c.thread = kpi_IOCreateThread(frames, nullptr) != nullptr;
-        return c.running ? kIOReturnSuccess : kIOReturnNoMemory;
+        klog("[CAMERA] macOS: start\n");
+        c.running = true;
+        kpi_IOLockWakeup(c.lock, &c.running, false);
+        return kIOReturnSuccess;
     case kStop:
     case kClose:
         if (c.running) klog("[CAMERA] macOS: stop after %llu pictures, %llu dropped\n", c.sequence, c.dropped);
@@ -262,7 +232,7 @@ IOReturn open5(void *self, task_t task, void *security, uint32_t type, OSDiction
     return c.clients.open(c.service, reply, [&](IOService *client) {
         if (!kpi_IOUserClient_initWithTask4(client, task, security, type, properties)) return false;
         platform::ScopedIoLock held(c.lock);
-        if (c.client || c.thread) return false;
+        if (c.client) return false;
         if (!make_memory()) {
             drop_memory();
             return false;
@@ -295,6 +265,8 @@ bool describe(IOService *node) noexcept {
 namespace ravyn::camera_service {
 bool publish() noexcept {
     IOService *resources = kpi_IOService_getResourceService();
+    for (Memory &m : c.frame)
+        if (!m.make((cmio::kFrameBytes + kPage - 1u) & ~(kPage - 1u))) return false;
     c.lock = kpi_IOLockAlloc();
     if (!c.lock || !resources || kpi_OSMetaClass_getClassSize(&kpi_gMetaClass_IOUserClient) > kClientBytes ||
         kpi_OSMetaClass_getClassSize(&kpi_gMetaClass_IOService) > kNodeBytes)
@@ -327,5 +299,44 @@ bool publish() noexcept {
     c.service = node;
     kpi_IOService_registerService(node, 0u);
     return true;
+}
+IOMemoryDescriptor *picture(uint32_t index, uint32_t &bytes) noexcept {
+    bytes = (cmio::kFrameBytes + kPage - 1u) & ~(kPage - 1u);
+    return c.service && index < kBuffers ? reinterpret_cast<IOMemoryDescriptor *>(c.frame[index].descriptor) : nullptr;
+}
+bool wanted(uint32_t ms) noexcept {
+    if (!c.service) return false;
+    platform::ScopedIoLock held(c.lock);
+    if (!c.running && ms) {
+        uint64_t ticks = 0u;
+        kpi_nanoseconds_to_absolutetime(uint64_t{ms} * 1000000u, &ticks);
+        (void)kpi_IOLockSleepDeadline(c.lock, &c.running, kpi_mach_absolute_time() + ticks, kThreadInterruptible);
+    }
+    return c.running;
+}
+int lend() noexcept {
+    if (!c.service) return -1;
+    platform::ScopedIoLock held(c.lock);
+    collect();
+    if (!c.running || c.free == 0u) return -1;
+    const int i = __builtin_ctz(c.free);
+    c.free &= ~(1u << i);
+    c.lent |= 1u << i;
+    return i;
+}
+bool send(uint32_t index, uint64_t time, bool shown) noexcept {
+    if (!c.service || index >= kBuffers) return false;
+    platform::ScopedIoLock held(c.lock);
+    if (!(c.lent & 1u << index)) return false;
+    c.lent &= ~(1u << index);
+    if (shown && c.running && c.client) show(index, time);
+    else c.free |= 1u << index;
+    return true;
+}
+void forget() noexcept {
+    if (!c.service) return;
+    platform::ScopedIoLock held(c.lock);
+    c.free |= c.lent;
+    c.lent = 0u;
 }
 } // namespace ravyn::camera_service

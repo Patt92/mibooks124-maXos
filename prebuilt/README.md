@@ -8,8 +8,8 @@ its `SOURCE.txt` matches the checked-out sources ([metal_source.py](../scripts/m
 | | |
 |---|---|
 | Build | `scripts/build-metal-bundle.py` on Linux |
-| Executable SHA-256 | `c26dd53736d71a1ed3b2db607cd2aa7c800bc1510571d19c0d28a58de0863c59` |
-| CDHashes | arm64 `064343fe9129d2823df35ac57f9de1107e84fd8e`, arm64e `f51e171b261628c9d1b36c7677ddfdfd7c85bde6` |
+| Executable SHA-256 | `d96ba1f714041a9beac3323b7cc5941224a311f9c043d83fb7d5a0bfd9e4c86c` |
+| CDHashes | arm64 `da0a9dbd63f82f88dcaaae65cd51017fd2bb738e`, arm64e `a194e4d90093d3f7cc4c10be6c14bf0ed8d06b29` |
 | Run on a device | Mi Book S 12.4: WindowServer uses this file |
 
 It contains no Apple code. Parts of Mesa (MIT) and LLVM (Apache-2.0 WITH LLVM-exception) are linked in; their notices are in the bundle.
@@ -25,6 +25,7 @@ rm -r prebuilt/metal && cp -a build/metal prebuilt/metal
 
 ## Programs for the tablet
 
-`bin/` has `malum-bluetool` ([source](../malum-bluetooth/malum-bluetool.c)), `malum-touch-aim` ([source](../malum-touch/aim.m)) and
+`bin/` has `malum-bluetool` ([source](../malum-bluetooth/malum-bluetool.c)), `malum-camerad` ([source](../malum-camera/README.md)), `malum-touch-aim`
+([source](../malum-touch/aim.m)) and
 `malum-videod` ([source](../malum-video/README.md)), built with
 `python3 scripts/build-tablet-tools.py`. `SOURCES.txt` holds the SHA-256 of the sources; a test fails when they have changed since.

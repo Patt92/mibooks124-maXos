@@ -17,6 +17,11 @@ static int fails = 0;
 - (id)newSharedEventWithMachPort:(mach_port_t)p;
 - (id)newBufferWithIOSurface:(IOSurfaceRef)s;
 - (id)newTextureWithDescriptor:(id)d iosurface:(IOSurfaceRef)s plane:(NSUInteger)p slice:(NSUInteger)sl options:(NSUInteger)o;
+- (void)setIsDrawable:(BOOL)drawable;
+- (BOOL)isDrawable;
+- (BOOL)isCompressed;
+- (BOOL)isSparse;
+- (NSUInteger)numFaces;
 @end
 
 @interface TestDeviceWrapper : NSObject
@@ -135,6 +140,18 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   CHECK([dev newBufferWithIOSurface:NULL] == nil, "nil surface gives nil");
   MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:64 height:32 mipmapped:NO];
   CHECK([dev newTextureWithDescriptor:td iosurface:surf plane:0 slice:1 options:0] == nil, "IOSurface texture of slice 1 refused");
+
+  // --- what CoreImage asks a render destination (CIRenderDestination initWithMTLTexture:)
+  @autoreleasepool {
+    id plain = [dev newTextureWithDescriptor:td iosurface:surf plane:0 slice:0 options:0];
+    [(id)td setIsDrawable:YES];
+    id drawable = [dev newTextureWithDescriptor:td iosurface:surf plane:0 slice:0 options:0];
+    CHECK(plain && ![plain isDrawable], "a plain texture is no drawable");
+    CHECK(drawable && [drawable isDrawable], "the descriptor's drawable flag is kept");
+    id view = [(id<MTLTexture>)drawable newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
+    CHECK(view && [view isDrawable], "a view of a drawable is one");
+    CHECK(![plain isCompressed] && ![plain isSparse] && [plain numFaces] == 1, "plain rows, one face");
+  }
   CFRelease(surf);
 
   printf(fails ? "FAILED: %d\n" : "PASSED\n", fails);

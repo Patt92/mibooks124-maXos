@@ -1,5 +1,7 @@
 #pragma once
 namespace ravyn::sc8180x_camera {
-/* /dev/malum-camera (camera_device.h), if malum_camera=1. */
+/* not malum_camera=0 */
+bool wanted() noexcept;
+/* /dev/malum-camera (camera_device.h) */
 bool publish() noexcept;
 } // namespace ravyn::sc8180x_camera
