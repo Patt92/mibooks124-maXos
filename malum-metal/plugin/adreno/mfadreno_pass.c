@@ -4,6 +4,7 @@
 #include "mfcpu_internal.h"
 #include "mfcpu_mem.h"
 #include "mfcpu_render.h"
+#include "../../pixels.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,6 +44,7 @@ struct recorder {
     struct range flushed[MAX_RANGES], written[MAX_RANGES];
     unsigned nflushed, nwritten;
     unsigned sets;
+    bool table;  /* it was there when the recording looked for textures: programs may be made meanwhile */
     bool unseen; /* the targets hold something that functions reading them would not see yet */
     VkImage targets[MFRP_MAX_RTS];
     VkImageView target_views[MFRP_MAX_RTS];
@@ -56,7 +58,8 @@ static struct job {
     struct recorder rec;
     VkCommandPool command_pool;
     VkCommandBuffer command_buffer;
-    VkDescriptorPool pools[MAX_POOLS];
+    VkDescriptorPool pools[MAX_POOLS], table_pool;
+    VkDescriptorSet table; /* of all textures and samplers buffers may name; written again for every pass that uses it */
     struct mfcpu_recorded_draw *draws; /* of a pass that may run later: held until it has */
     uint32_t ndraws;
 } jobs[MFADRENO_JOBS];
@@ -169,11 +172,12 @@ static bool copied_image(struct recorder *r, const struct mfadreno_import *im, c
     for (uint32_t l = 0; l < levels; ++l) {
         const uint64_t offset = l ? t->level_offset[l] : t->offset;
         const uint32_t pitch = l ? t->level_pitch[l] : t->pitch, w = MAX(t->width >> l, 1u), h = MAX(t->height >> l, 1u), d = MAX(depth >> l, 1u);
-        const uint64_t bytes = (uint64_t)pitch * h * d * layers;
+        const uint32_t side = (uint32_t)malum_block_side(t->pixel_format), rows = (h + side - 1u) / side; /* compressed: rows of blocks */
+        const uint64_t bytes = (uint64_t)pitch * rows * d * layers;
         if (pitch % bpp || (im->skew + offset) % bpp || offset > im->bytes || bytes > im->bytes - offset)
             return refuse(r, "texture level %u: pitch %u at %llu", l, pitch, (unsigned long long)offset);
         flush(r, t->handle, im, offset, bytes);
-        copy[l] = (VkBufferImageCopy){.bufferOffset = im->skew + offset, .bufferRowLength = pitch / bpp, .bufferImageHeight = h,
+        copy[l] = (VkBufferImageCopy){.bufferOffset = im->skew + offset, .bufferRowLength = pitch / bpp * side, .bufferImageHeight = rows * side,
                                       .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, layers}, .imageExtent = {w, h, d}};
     }
     VkImageMemoryBarrier to = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -211,14 +215,15 @@ static bool texture_view(struct recorder *r, const struct mfcs_texture *given, V
             return true;
         }
     const VkFormat format = mfadreno_pixel_format(t->pixel_format);
-    const uint32_t bpp = mfcpu_format_bytes(t->pixel_format);
+    const uint32_t side = (uint32_t)malum_block_side(t->pixel_format), bpp = side > 1 ? (uint32_t)malum_block_bytes(t->pixel_format) : mfcpu_format_bytes(t->pixel_format);
     if (!format || !bpp || !kind_fits(t) || t->levels > MFCS_MAX_LEVELS)
         return refuse(r, "texture of format %u, kind %u, %ux%u, %u layers, %u levels", t->pixel_format, t->kind, t->width, t->height, t->layers, t->levels);
     if (r->nviews == MAX_VIEWS) return refuse(r, "more than %u textures in a pass", MAX_VIEWS);
-    const struct mfadreno_import *im = object(r, t->handle, t->offset, (uint64_t)t->pitch * (t->height - 1u) + t->width * bpp);
+    const uint32_t rows = (t->height + side - 1u) / side, columns = (t->width + side - 1u) / side;
+    const struct mfadreno_import *im = object(r, t->handle, t->offset, (uint64_t)t->pitch * (rows - 1u) + (uint64_t)columns * bpp);
     if (!im) return false;
     struct view v = {.t = *t};
-    if (t->levels <= 1 && t->kind == MFCS_TEX_2D && in_place(im, t->offset, t->pitch, bpp)) {
+    if (side == 1 && t->levels <= 1 && t->kind == MFCS_TEX_2D && in_place(im, t->offset, t->pitch, bpp)) {
         flush(r, t->handle, im, t->offset, (uint64_t)t->pitch * (t->height - 1u) + t->width * bpp);
         if (!linear_image(r, im, t->offset, format, t->width, t->height, t->pitch, VK_IMAGE_USAGE_SAMPLED_BIT, t->swizzle, &v.image, &v.view)) return false;
     } else if (!copied_image(r, im, t, format, bpp, &v.view)) {
@@ -437,6 +442,10 @@ static bool draw(struct recorder *r, const struct mfcpu_recorded_draw *rd) {
     VkDescriptorSet sets[2];
     if (!bind_stage(r, &p->vs, &st->vs, 0, &sets[0]) || !bind_stage(r, &p->fs, &st->fs, 1, &sets[1]) || !vertex_buffers(r, pl, st)) return false;
     vk.CmdBindDescriptorSets(r->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.layout, 0, 2, sets, 0, NULL);
+    if (p->vs.table || p->fs.table) {
+        if (!r->table) return refuse(r, "%s has only just been compiled", pl->name);
+        vk.CmdBindDescriptorSets(r->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.layout, TABLE_SET, 1, &job_of(r)->table, 0, NULL);
+    }
     /* Metal's clip space has y up over a window with y down: Vulkan does that with a negative height */
     const double *v = st->viewport;
     const VkViewport viewport = {(float)v[0], (float)(v[1] + v[3]), (float)v[2], (float)-v[3], (float)v[4], (float)v[5]};
@@ -736,11 +745,49 @@ static bool depth_targets(struct recorder *r, VkRect2D at, VkRenderingAttachment
     return true;
 }
 
+/* Any draw or kernel that finds textures by a number out of a buffer may use any of them. */
+static bool fill_table(struct recorder *r) {
+    struct job *const j = job_of(r);
+    if (!j->table) {
+        const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, TABLE_TEXTURES}, {VK_DESCRIPTOR_TYPE_SAMPLER, TABLE_SAMPLERS}};
+        const VkDescriptorPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1, .poolSizeCount = 2, .pPoolSizes = sizes};
+        if (!j->table_pool && vk.CreateDescriptorPool(vk.device, &pool, NULL, &j->table_pool) != VK_SUCCESS) return refuse(r, "no memory for the texture table");
+        const VkDescriptorSetAllocateInfo info = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = j->table_pool,
+                                                  .descriptorSetCount = 1, .pSetLayouts = &vk.table_layout};
+        if (vk.AllocateDescriptorSets(vk.device, &info, &j->table) != VK_SUCCESS) return refuse(r, "no memory for the texture table");
+    }
+#define WRITE(at, slot, type) vk.UpdateDescriptorSets(vk.device, 1, &(VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,         .dstSet = j->table, .dstBinding = (at), .dstArrayElement = (slot), .descriptorCount = 1, .descriptorType = (type), .pImageInfo = &image}, 0, NULL)
+    VkDescriptorImageInfo image = {.imageLayout = VK_IMAGE_LAYOUT_GENERAL};
+    WRITE(BIND_TABLE_TEXTURE, 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
+    struct mfcs_texture t;
+    for (uint32_t slot = 1; mfadreno_table_texture(&slot, &t); ++slot) {
+        image.imageView = VK_NULL_HANDLE; /* reads zero */
+        if (!texture_view(r, &t, &image.imageView)) {
+            static uint32_t told;
+            if (told++ < 8) mfcpu_log("%s; it reads zero where a shader finds it in a buffer", r->err);
+            r->err[0] = 0;
+            image.imageView = VK_NULL_HANDLE;
+        }
+        WRITE(BIND_TABLE_TEXTURE, slot, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
+    }
+    const struct mfcs_sampler *samplers;
+    const uint32_t count = mfadreno_table_samplers(&samplers);
+    for (uint32_t i = 0; i < count; ++i) {
+        image = (VkDescriptorImageInfo){.sampler = mfadreno_sampler(&samplers[i])};
+        if (!image.sampler) return refuse(r, "too many samplers");
+        WRITE(BIND_TABLE_SAMPLER, i, VK_DESCRIPTOR_TYPE_SAMPLER);
+    }
+#undef WRITE
+    return true;
+}
+
 /* Textures are looked at first: copies must be recorded before rendering begins. */
 static bool collect_textures(struct recorder *r) {
+    bool table = false;
     for (uint32_t i = 0; i < r->pass->rec_count; ++i) {
         const struct mfcpu_recorded_draw *d = &r->pass->rec[i];
         const struct mfadreno_program *p = __atomic_load_n(&d->st.pipeline->gpu, __ATOMIC_ACQUIRE);
+        table |= p && (p->vs.table || p->fs.table);
         for (unsigned stage = 0; p && stage < 2; ++stage) {
             const struct mfrp_stage_bindings *b = stage ? &d->st.fs : &d->st.vs;
             const uint32_t mask = stage ? p->fs.air.texture_mask : p->vs.air.texture_mask;
@@ -749,6 +796,8 @@ static bool collect_textures(struct recorder *r) {
                 if ((mask >> k & 1) && b->textures[k].handle && !texture_view(r, &b->textures[k], &view)) return false;
         }
     }
+    if (table && !fill_table(r)) return false;
+    r->table = table;
     return true;
 }
 
@@ -878,9 +927,11 @@ int mfadreno_kernel_run(const struct mfadreno_program *p, const struct mfcs_bind
     const VkCommandBufferBeginInfo info = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     VkDescriptorSet set;
     if (r && (vk.BeginCommandBuffer(r->cb, &info) == VK_SUCCESS || refuse(r, "no command buffer")) &&
-        bind_stage(r, &p->vs, (const struct mfrp_stage_bindings *)b, 0, &set)) {
+        (!p->vs.table || fill_table(r)) && bind_stage(r, &p->vs, (const struct mfrp_stage_bindings *)b, 0, &set)) {
         vk.CmdBindPipeline(r->cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pipeline);
         vk.CmdBindDescriptorSets(r->cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.kernel_layout, 0, 1, &set, 0, NULL);
+        if (p->vs.table)
+            vk.CmdBindDescriptorSets(r->cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.kernel_layout, TABLE_KERNEL_SET, 1, &job_of(r)->table, 0, NULL);
         const uint32_t all[3] = {UINT32_MAX, UINT32_MAX, UINT32_MAX};
         vk.CmdPushConstants(r->cb, vk.kernel_layout, VK_SHADER_STAGE_COMPUTE_BIT, PUSH_STAGE, sizeof(all), grid ? grid : all);
         vk.CmdDispatch(r->cb, groups[0], groups[1], groups[2]);

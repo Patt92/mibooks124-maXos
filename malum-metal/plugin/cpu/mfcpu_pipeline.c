@@ -4,6 +4,7 @@
  * A pipeline whose GPU program is in the user's program cache is drawable as soon as that is read. Its CPU
  * program (up to a second of AIR translation on a Cortex-A55) is then made only when a draw runs on the CPU
  * (mfcpu_pipeline_cpu), or in the background once the GPU path wants its vertices (mfcpu_draw_extent). */
+#include "mfcpu_gpu_kernel.h"
 #include "mfcpu_render.h"
 #include "mfcpu_internal.h"
 
@@ -298,16 +299,27 @@ void mfcpu_pipeline_want_cpu(struct mfrp_pipeline *pl) {
 }
 
 #ifdef MFCPU_WITH_GPU
-static bool has_linked(const struct mfrp_pipeline_desc *d) {
-    return d->vs_linked_count || d->fs_linked_count;
+static void drop_linked(struct mfrp_pipeline *pl) {
+    mfcpu_free_linked((struct mf_air_linked_function *)pl->d.vs_linked, pl->d.vs_linked_count);
+    mfcpu_free_linked((struct mf_air_linked_function *)pl->d.fs_linked, pl->d.fs_linked_count);
+    pl->d.vs_linked = pl->d.fs_linked = NULL;
+    pl->d.vs_linked_count = pl->d.fs_linked_count = 0;
+}
+static bool own_linked(struct mfrp_pipeline *pl, const struct mfrp_pipeline_desc *d) {
+    if (d->vs_linked_count && (pl->d.vs_linked = (const void *)mfcpu_copy_linked((const void *)d->vs_linked, d->vs_linked_count))) pl->d.vs_linked_count = d->vs_linked_count;
+    if (d->fs_linked_count && (pl->d.fs_linked = (const void *)mfcpu_copy_linked((const void *)d->fs_linked, d->fs_linked_count))) pl->d.fs_linked_count = d->fs_linked_count;
+    if (pl->d.vs_linked_count == d->vs_linked_count && pl->d.fs_linked_count == d->fs_linked_count) return true;
+    drop_linked(pl);
+    return false;
 }
 
 /* Keep what a later CPU translation reads: the caller's bitcode and names live only for the call. */
 static bool own_functions(struct mfrp_pipeline *pl, const struct mfrp_pipeline_desc *d) {
     const size_t vn = d->vs_name ? strlen(d->vs_name) + 1 : 0, fn = d->fs_name ? strlen(d->fs_name) + 1 : 0;
     const size_t fs_at = (d->vs_size + 15u) & ~(size_t)15u, names_at = fs_at + d->fs_size;
+    if (!own_linked(pl, d)) return false;
     uint8_t *p = malloc(names_at + vn + fn);
-    if (!p) return false;
+    if (!p) return drop_linked(pl), false;
     memcpy(p, d->vs_bitcode, d->vs_size);
     if (d->fs_bitcode) memcpy(p + fs_at, d->fs_bitcode, d->fs_size);
     if (vn) memcpy(p + names_at, d->vs_name, vn);
@@ -325,10 +337,10 @@ static bool own_functions(struct mfrp_pipeline *pl, const struct mfrp_pipeline_d
 static void translate(struct mfrp_pipeline *pl, const struct mfrp_pipeline_desc *d) {
 #ifdef MFCPU_WITH_GPU
     /* The GPU's program is made here, on the drawing thread (a few ms to some tens); the CPU's, which takes as long, only when a pass has to run there.
-     * Linked functions live only for this call, so with those both are made now. */
+     * It may turn out that only the GPU can run them: the CPU cannot follow addresses out of buffers. */
     if (mfgpu_dev_ready()) {
         if (!load_gpu(pl, d)) build_gpu(pl, d, false);
-        if (pl->gpu && !has_linked(d) && (pl->cached || own_functions(pl, d))) {
+        if (pl->gpu && ((pl->cached && !d->vs_linked_count && !d->fs_linked_count) || (!pl->cached && own_functions(pl, d)))) {
             __atomic_store_n(&pl->state, 1, __ATOMIC_RELEASE);
             return;
         }
@@ -426,6 +438,7 @@ void mfrp_pipeline_destroy(struct mfrp_pipeline *p) {
     mfcpu_prog_free(p->fs);
 #ifdef MFCPU_WITH_GPU
     mfgpu_program_free(p->gpu);
+    drop_linked(p);
 #endif
     pthread_mutex_destroy(&p->cpu_lock);
     free(p->own);

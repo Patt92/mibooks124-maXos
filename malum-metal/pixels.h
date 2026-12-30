@@ -5,9 +5,25 @@
 #include <stdint.h>
 #include <string.h>
 
-// MTLPixelFormatASTC_8x8_sRGB and MTLPixelFormatASTC_8x8_LDR.
+// Compressed formats with square blocks: BC1..BC7, EAC, ETC2 and ASTC (sRGB, LDR, HDR). 1 for all others.
 static inline size_t malum_block_side(size_t format) {
-    return format == 194 || format == 212 ? 8 : 1;
+    if ((format >= 130 && format <= 135) || (format >= 140 && format <= 143) || (format >= 150 && format <= 153) ||
+        format == 170 || format == 172 || format == 174 || format == 176 || (format >= 178 && format <= 183))
+        return 4;
+    switch (format >= 222 ? format - 36 : format >= 204 ? format - 18 : format) {
+    case 186: return 4;
+    case 188: return 5;
+    case 190: return 6;
+    case 194: return 8;
+    case 198: return 10;
+    case 200: return 12;
+    default: return 1;
+    }
+}
+// Bytes of a block of those formats.
+static inline size_t malum_block_bytes(size_t format) {
+    return format == 130 || format == 131 || format == 140 || format == 141 || format == 170 || format == 172 ||
+                   (format >= 180 && format <= 183) ? 8 : 16;
 }
 
 static inline size_t malum_blocks(size_t extent, size_t side) {
@@ -27,7 +43,7 @@ static inline size_t malum_bpp(size_t format) {
     if ((format >= 103 && format <= 105) || format == 110 || (format >= 112 && format <= 115) ||
         format == 260 || format == 552 || format == 553)
         return 8;
-    if (malum_block_side(format) > 1) return 16; // bytes per compressed block
+    if (malum_block_side(format) > 1) return malum_block_bytes(format);
     if (format >= 123 && format <= 125) return 16;
     return 4;
 }

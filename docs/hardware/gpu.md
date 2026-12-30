@@ -14,7 +14,11 @@
 | Layered targets (drawn by the CPU) | ❌ |
 | Kernels that read a texture they write | ✅ |
 | 1D textures, writing to sRGB textures, plain values in argument buffers | ✅ |
-| Textures and buffers a shader takes out of an argument buffer (such draws are left out, for one the particles in Weather) | ❌ |
+| Buffers, textures and samplers a shader takes out of a buffer (`gpuAddress`, `gpuResourceID`), compute functions with linked functions | ✅ |
+| Compressed textures with square blocks: BC1 to BC7, EAC, ETC2, ASTC | ✅ |
+| Argument encoders, made from a function or from descriptors | ✅ |
+| Writing to a texture out of a buffer | ❌ |
+| Indirect command buffers, function tables, mesh shaders, tessellation, ray tracing (refused with a reason) | ❌ |
 
 ## How it works
 
@@ -41,6 +45,7 @@
 - **A trap in Mesa's compiler** does not end the program, but nothing more is compiled for the GPU then, as a lock may be held. The log has the addresses in
   the bundle, for llvm-nm.
 - **4 samples:** the samples live in an image of the driver, and the average goes to the resolve texture. Samples and depth that a pass keeps stay in that image for the next pass, until the texture's memory is given back; they are never written to the memory itself. If the CPU has to draw a pass in between, the samples in the image are dropped.
+- **Addresses in buffers:** `gpuAddress` is the address at which the GPU sees the buffer; its import then stays until the buffer goes. A shader reads such an address like any other value and follows it (`AV_PTR_GLOBAL` in [air2nir.c](../../malum-metal/air/air2nir.c)). The low 12 bits of a `gpuResourceID` are the entry of one table of all textures or samplers whose number a program has asked for; the table is a descriptor set, written again for each pass whose functions use it. The CPU cannot follow either: these functions run on the GPU or not at all.
 - **Joined passes:** a pass of 4 samples that goes on with the samples and depth of the one before is drawn together with it, so they stay in tile memory
   ([mfcpu_join.c](../../malum-metal/plugin/cpu/mfcpu_join.c)). Maps draws its frames like that.
 - **WindowServer draws straight into memory:** it adds a few small things to the whole desktop some ten times a frame. Through tile memory each such pass
@@ -105,6 +110,6 @@ Letters in `/private/tmp/malum_gpu_knobs` switch on checks. With C every draw is
 that differs (`replay FILE probe`). With K the CPU computes every dispatch again and differences are logged.
 
 `scripts/build-turnip.py --sdk build/MacOSX.sdk --tests` builds Turnip and the programs `adreno-test` and `turnip-test` for the device.
-`tests/adreno/pass_test.m` draws masks, 4x MSAA, kept depth and combined depth and stencil on the device through a given bundle.
+`tests/adreno/pass_test.m` draws masks, 4x MSAA, kept depth and combined depth and stencil on the device; `argument_test.m` has shaders follow addresses and texture numbers out of buffers; `conformance_test.m` lists the methods of Metal's protocols that the driver's objects lack through a given bundle.
 `tests/adreno/shader_forms_test.m` checks forms of shader code that once kept a function off the GPU; with `MFCPU_LOG=-` it shows where each one ran.
 Host tests: `tests/test_adreno.py`, `tests/test_metal_raster.py`.

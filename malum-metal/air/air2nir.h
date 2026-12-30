@@ -22,6 +22,9 @@ struct nir_shader;
 #define MF_AIR_MAX_VARYINGS 32
 #define MF_AIR_INLINE_SAMPLER_BASE 16 /* Metal allows 16 argument samplers */
 #define MF_AIR_MAX_INLINE_SAMPLERS 8  /* distinct constexpr samplers per function */
+/* A texture or sampler the function takes out of a buffer: its instructions have this index and name their entry of the table of all
+ * such objects (MTLResourceID, low 12 bits) in a texture_offset or sampler_offset source. Entry 0 is the null texture. */
+#define MF_AIR_TABLE_SLOT 4096u
 #define MF_AIR_IB_PARAM_UBO 31        /* UBO slot holding runtime uvec2 imageblock size */
 #define MF_AIR_IB_PARAM_OFF 272       /* byte offset of uvec2(ib_w, ib_h) in MF_AIR_IB_PARAM_UBO */
 /* Threadgroup buffer arguments ([[threadgroup(n)]], AIR address space 3): their lengths come from
@@ -101,6 +104,7 @@ struct mf_air_info {
     * descriptor, still to be decoded into a V3D sampler state. */
     uint32_t inline_sampler_count;
     uint64_t inline_sampler_bits[MF_AIR_MAX_INLINE_SAMPLERS];
+    uint32_t shared_bytes; /* threadgroup memory of its own, known after the CPU back end has prepared it */
     uint32_t instructions; /* LLVM instructions translated */
     uint32_t blocks;       /* basic blocks (0 = straight-line) */
     uint32_t phis;         /* LLVM phis lowered through temporaries */

@@ -49,6 +49,7 @@ static bool renderer_matches(mach_port_t port) {
     (void)options;
     // No [self release] before [super init]: -[_MTLDevice dealloc] expects initialized ivars.
     if (!renderer_matches(port)) return nil;
+    malum_take_argument_encoders();
     const char *prog = getprogname();
     if (prog && !strcmp(prog, "WindowServer")) {
         if (access(kWindowServerOptIn, 0) != 0) return nil;

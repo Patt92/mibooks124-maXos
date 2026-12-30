@@ -33,6 +33,7 @@ enum aval_kind {
     AV_PTR_SSBO,
     AV_PTR_SHARED,
     AV_PTR_PRIV, /* thread-private memory (alloca): words of a function_temp array */
+    AV_PTR_GLOBAL, /* read out of a buffer: the GPU address the program wrote there */
     AV_NULL_PTR,
     AV_TEXTURE,
     AV_SAMPLER,
@@ -41,7 +42,7 @@ enum aval_kind {
 struct aval {
     enum aval_kind kind;
     nir_def *def; /* AV_VALUE */
-#define MAX_AGG 24
+#define MAX_AGG 32
 #define MAX_CLIP_DISTANCES 8 /* V3D ucp_enables, two varying slots */
     nir_def *m[MAX_AGG];     /* AV_AGG members */
     unsigned nm;
@@ -49,6 +50,8 @@ struct aval {
     nir_def *offset;    /* AV_PTR_* byte offset (32-bit) */
     nir_def *nn;        /* AV_PTR_* that may be null (a select / phi with a null side): 1-bit
                            * "not null"; loads through it read 0 when null. NULL = never null */
+    nir_def *entry;     /* AV_TEXTURE, AV_SAMPLER with res MF_AIR_TABLE_SLOT: the entry of the table */
+    nir_def *base;      /* AV_PTR_GLOBAL: 64-bit address, 0 for a null pointer */
     nir_variable *priv; /* AV_PTR_PRIV: the uint[] variable backing the alloca */
     uint64_t cand;      /* AV_PTR_SSBO: the buffers (bits) a run-time choice (select / phi of pointers
                            * into different buffers) can point into; 0 = always 'res' */
@@ -66,7 +69,17 @@ struct priv_ptrs {
 
 static bool is_mem_ptr(const struct aval *a) {
     return a && (a->kind == AV_PTR_UBO || a->kind == AV_PTR_SSBO || a->kind == AV_PTR_SHARED ||
-                 a->kind == AV_PTR_PRIV);
+                 a->kind == AV_PTR_PRIV || a->kind == AV_PTR_GLOBAL);
+}
+
+/* The 64-bit address of a global pointer; null pointers have address 0. */
+static nir_def *global_address(nir_builder *b, const struct aval *a) {
+    if (a->kind == AV_NULL_PTR) return nir_imm_int64(b, 0);
+    return nir_iadd(b, a->base, nir_i2i64(b, a->offset));
+}
+static bool is_global_or_null(const struct aval *a) { return a && (a->kind == AV_PTR_GLOBAL || a->kind == AV_NULL_PTR); }
+static bool either_global(const struct aval *x, const struct aval *y) {
+    return is_global_or_null(x) && is_global_or_null(y) && (x->kind == AV_PTR_GLOBAL || y->kind == AV_PTR_GLOBAL);
 }
 
 /* 1-bit "pointer is not null" of a memory or null pointer */
@@ -135,6 +148,7 @@ struct ctx {
     } s32_pub[16];
     nir_def *tile_pos, *tile_ti; /* tile_thread() */
     struct aval null_tex;        /* texture operand that is a null pointer (get_tex) */
+    struct aval table_tex, table_smp; /* of the call being translated */
 };
 
 static struct priv_ptrs *priv_ptrs_of(struct ctx *c, const struct aval *p) {
@@ -490,6 +504,7 @@ static struct aval *get(struct ctx *c, LLVMValueRef v) {
         struct aval *r = new_val(c, v, p->kind);
         r->res = p->res;
         r->priv = p->priv;
+        r->base = p->base;
         r->nn = p->nn;
         r->cand = p->cand;
         r->which = p->which;
@@ -575,7 +590,7 @@ static struct aval *get(struct ctx *c, LLVMValueRef v) {
 static const char *aval_kind_name(const struct aval *a) {
     static const char *const names[] = {
         "value",           "struct",       "UBO pointer", "SSBO pointer", "threadgroup pointer",
-        "private pointer", "null pointer", "texture",     "sampler"};
+        "private pointer", "pointer out of a buffer", "null pointer", "texture",     "sampler"};
     return a && (unsigned)a->kind < sizeof(names) / sizeof(names[0]) ? names[a->kind] : "?";
 }
 
@@ -597,6 +612,15 @@ static nir_def *getd(struct ctx *c, LLVMValueRef v) {
     return a->def;
 }
 
+/* What was read out of a buffer as a pointer is a resource ID where a texture or sampler is wanted. */
+static struct aval *out_of_buffer(struct ctx *c, struct aval *to, const struct aval *p, enum aval_kind kind) {
+    memset(to, 0, sizeof(*to));
+    to->kind = kind;
+    to->res = MF_AIR_TABLE_SLOT;
+    to->entry = nir_iand_imm(&c->b, nir_u2u32(&c->b, global_address(&c->b, p)), MF_AIR_TABLE_SLOT - 1u);
+    return to;
+}
+
 /* A texture operand. Null and undef pointer constants (texture and buffer
  * pointers are the same 'ptr addrspace(1)' type, so the constant itself is
  * AV_NULL_PTR) are a null texture here: reads and samples return zero and
@@ -608,7 +632,18 @@ static struct aval *get_tex(struct ctx *c, LLVMValueRef v) {
         c->null_tex.res = ~0u;
         return &c->null_tex;
     }
-    return a;
+    return a && a->kind == AV_PTR_GLOBAL ? out_of_buffer(c, &c->table_tex, a, AV_TEXTURE) : a;
+}
+static struct aval *get_smp(struct ctx *c, LLVMValueRef v) {
+    struct aval *a = get(c, v);
+    return a && a->kind == AV_PTR_GLOBAL ? out_of_buffer(c, &c->table_smp, a, AV_SAMPLER) : a;
+}
+
+/* Names the table's entries in a texture instruction that is in the shader already. */
+static void name_entries(struct ctx *c, nir_tex_instr *t, const struct aval *tex, const struct aval *smp) {
+    (void)c;
+    if (tex->entry) nir_tex_instr_add_src(t, nir_tex_src_texture_offset, tex->entry);
+    if (smp && smp->entry) nir_tex_instr_add_src(t, nir_tex_src_sampler_offset, smp->entry);
 }
 
 static void set_def(struct ctx *c, LLVMValueRef inst, nir_def *d) {
@@ -617,6 +652,13 @@ static void set_def(struct ctx *c, LLVMValueRef inst, nir_def *d) {
         return;
     }
     new_val(c, inst, AV_VALUE)->def = d;
+}
+
+/* A pointer that is an address in the GPU's memory. */
+static void set_global(struct ctx *c, LLVMValueRef inst, nir_def *address) {
+    struct aval *r = new_val(c, inst, AV_PTR_GLOBAL);
+    r->base = address;
+    r->offset = nir_imm_int(&c->b, 0);
 }
 
 /* ---- function signature ---------------------------------------------------- */
@@ -1190,12 +1232,13 @@ static void make_outputs(struct ctx *c, LLVMTypeRef ret, LLVMValueRef outs_md, s
         } else if (!strcmp(kind, "air.depth") && b->shader->info.stage == MESA_SHADER_FRAGMENT) {
             const int idx = md_find(ops, nops, "air.depth_qualifier");
             const char *qualifier = idx >= 0 && idx + 1 < nops ? md_str(ops[idx + 1]) : NULL;
-            if (LLVMGetTypeKind(ty) != LLVMFloatTypeKind || !qualifier || strcmp(qualifier, "air.any")) {
-                fail(c, "unsupported fragment depth type or qualifier");
+            const bool greater = qualifier && !strcmp(qualifier, "air.greater"), less = qualifier && !strcmp(qualifier, "air.less");
+            if (LLVMGetTypeKind(ty) != LLVMFloatTypeKind || !qualifier || (!greater && !less && strcmp(qualifier, "air.any"))) {
+                fail(c, "unsupported fragment depth type or qualifier (%s)", qualifier ? qualifier : "none");
                 return;
             }
             var->data.location = FRAG_RESULT_DEPTH;
-            b->shader->info.fs.depth_layout = FRAG_DEPTH_LAYOUT_ANY;
+            b->shader->info.fs.depth_layout = greater ? FRAG_DEPTH_LAYOUT_GREATER : less ? FRAG_DEPTH_LAYOUT_LESS : FRAG_DEPTH_LAYOUT_ANY;
         } else if (!strcmp(kind, "air.sample_mask") && c->b.shader->info.stage == MESA_SHADER_FRAGMENT) {
             /* [[sample_mask]]: ANDed with the coverage (nir_to_vir.c emit_frag_end: SETMSF) */
             var->data.location = FRAG_RESULT_SAMPLE_MASK;
@@ -1279,6 +1322,10 @@ static void store_ptr(struct ctx *c, struct aval *p, nir_def *val, unsigned alig
     } else if (p->kind == AV_PTR_SHARED) {
         nir_store_shared(b, val, p->offset, .write_mask = nir_component_mask(val->num_components),
                          .align_mul = align ? align : 4, .align_offset = 0);
+    } else if (p->kind == AV_PTR_GLOBAL) {
+        nir_store_global(b, val, global_address(b, p), .write_mask = nir_component_mask(val->num_components),
+                         .align_mul = align ? align : 4, .align_offset = 0);
+        b->shader->info.writes_memory = true;
     } else {
         nir_store_ssbo(b, val, nir_imm_int(b, p->res), p->offset,
                        .write_mask = nir_component_mask(val->num_components), .align_mul = align ? align : 4,
@@ -1295,6 +1342,8 @@ static nir_def *load_ptr(struct ctx *c, const struct aval *p, unsigned n, unsign
         ld = priv_load(c, p, n, bits);
     } else if (p->kind == AV_PTR_SHARED) {
         ld = nir_load_shared(b, n, bits, p->offset, .align_mul = align ? align : 4, .align_offset = 0);
+    } else if (p->kind == AV_PTR_GLOBAL) {
+        ld = nir_load_global(b, n, bits, global_address(b, p), .align_mul = align ? align : 4, .align_offset = 0);
     } else if (p->kind == AV_PTR_SSBO && p->cand) {
         /* read every buffer it can be (the ones it is not at offset 0) and keep the right value */
         ld = NULL;
@@ -1357,7 +1406,7 @@ static bool emit_mem_intrinsic(struct ctx *c, LLVMValueRef inst, const char *nam
     if (c->failed) return true;
     /* nothing to write, or writes through a null pointer (dropped, as a store is) */
     if (!len || (dst && dst->kind == AV_NULL_PTR)) return true;
-    if (!dst || (dst->kind != AV_PTR_SSBO && dst->kind != AV_PTR_SHARED && dst->kind != AV_PTR_PRIV)) {
+    if (!dst || (dst->kind != AV_PTR_SSBO && dst->kind != AV_PTR_SHARED && dst->kind != AV_PTR_PRIV && dst->kind != AV_PTR_GLOBAL)) {
         fail(c, "%s to an unsupported pointer", what);
         return true;
     }
@@ -1588,6 +1637,12 @@ static int ptr_root(struct ctx *c, LLVMValueRef v, struct aval *out, struct hash
     case LLVMAddrSpaceCast:
         ops[nops++] = LLVMGetOperand(v, 0);
         break;
+    case LLVMLoad: { /* not translated yet: a pointer out of a buffer, unless it was kept in thread memory */
+        const unsigned space = LLVMGetPointerAddressSpace(LLVMTypeOf(LLVMGetOperand(v, 0)));
+        if (space != 1 && space != 2) return -1;
+        out->kind = AV_PTR_GLOBAL;
+        return 1;
+    }
     case LLVMSelect:
         ops[nops++] = LLVMGetOperand(v, 1);
         ops[nops++] = LLVMGetOperand(v, 2);
@@ -1886,7 +1941,7 @@ static nir_def *sample_tex(struct ctx *c, LLVMValueRef call, const char *name, i
     const struct tex_dim_info di = tex_dim_props(dim);
     const unsigned nargs = LLVMGetNumArgOperands(call);
     struct aval *tex = get_tex(c, LLVMGetOperand(call, 0));
-    struct aval *smp = get(c, LLVMGetOperand(call, 1));
+    struct aval *smp = get_smp(c, LLVMGetOperand(call, 1));
     /* Depth sample/compare intrinsics have an i32 mode operand at index 2 before coord */
     unsigned idx = di.is_depth ? 3 : 2;
     nir_def *coord = getd(c, LLVMGetOperand(call, idx++));
@@ -1972,6 +2027,7 @@ static nir_def *sample_tex(struct ctx *c, LLVMValueRef call, const char *name, i
     if (c->failed) return NULL;
     nir_def_init(&t->instr, &t->def, is_compare ? 1 : 4, 32);
     nir_builder_instr_insert(b, &t->instr);
+    name_entries(c, t, tex, smp);
     nir_def *res = &t->def;
     if (di.is_depth && !is_compare && rn == 1) res = nir_channel(b, res, 0);
     if (rbits == 16)
@@ -1987,7 +2043,7 @@ static nir_def *gather_tex(struct ctx *c, LLVMValueRef call, const char *name, i
     const struct tex_dim_info di = tex_dim_props(dim);
     const unsigned nargs = LLVMGetNumArgOperands(call);
     struct aval *tex = get_tex(c, LLVMGetOperand(call, 0));
-    struct aval *smp = get(c, LLVMGetOperand(call, 1));
+    struct aval *smp = get_smp(c, LLVMGetOperand(call, 1));
     unsigned idx = di.is_depth ? 3 : 2;
     nir_def *coord = getd(c, LLVMGetOperand(call, idx++));
     nir_def *layer = di.is_array ? getd(c, LLVMGetOperand(call, idx++)) : NULL;
@@ -2046,6 +2102,7 @@ static nir_def *gather_tex(struct ctx *c, LLVMValueRef call, const char *name, i
     if (c->failed) return NULL;
     nir_def_init(&t->instr, &t->def, 4, 32);
     nir_builder_instr_insert(b, &t->instr);
+    name_entries(c, t, tex, smp);
     nir_def *res = &t->def;
     if (rbits == 16)
         res =
@@ -2095,6 +2152,7 @@ static nir_def *read_tex(struct ctx *c, LLVMValueRef call, const char *name, int
         t->src[1] = nir_tex_src_for_ssa(nir_tex_src_ms_index, nir_u2u32(b, sample));
         nir_def_init(&t->instr, &t->def, 4, 32);
         nir_builder_instr_insert(b, &t->instr);
+        name_entries(c, t, tex, NULL);
         nir_def *res = &t->def;
         if (di.is_depth && rn == 1) res = nir_channel(b, res, 0);
         if (rbits == 16)
@@ -2142,6 +2200,7 @@ static nir_def *read_tex(struct ctx *c, LLVMValueRef call, const char *name, int
     t->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, lod ? nir_u2u32(b, lod) : nir_imm_int(b, 0));
     nir_def_init(&t->instr, &t->def, 4, 32);
     nir_builder_instr_insert(b, &t->instr);
+    name_entries(c, t, tex, NULL);
     nir_def *res = &t->def;
     if (di.is_depth && rn == 1) res = nir_channel(b, res, 0);
     if (rbits == 16)
@@ -2171,6 +2230,10 @@ static void write_tex(struct ctx *c, LLVMValueRef call, const char *name, int di
         return;
     }
     if (tex->res == ~0u) return;
+    if (tex->entry) {
+        fail(c, "writes to a texture out of a buffer");
+        return;
+    }
     nir_builder *b = &c->b;
     if (tex->res < 16) c->info->texture_dim[tex->res] = (uint8_t)dim;
     if (coord->bit_size != 32) coord = nir_u2u32(b, coord);
@@ -2222,6 +2285,7 @@ static nir_def *query_tex_size(struct ctx *c, LLVMValueRef call, int dim, unsign
     t->src[0] = nir_tex_src_for_ssa(nir_tex_src_lod, lod ? nir_i2i32(b, lod) : nir_imm_int(b, 0));
     nir_def_init(&t->instr, &t->def, nres, 32);
     nir_builder_instr_insert(b, &t->instr);
+    name_entries(c, t, tex, NULL);
     return nres > 1 ? nir_channel(b, &t->def, comp) : &t->def;
 }
 
@@ -3179,6 +3243,27 @@ static nir_def *deriv(nir_builder *b, nir_def *v, bool y) {
     return nir_f2f16(b, y ? nir_ddy(b, w) : nir_ddx(b, w));
 }
 
+/* 32-bit accesses of atomics to device memory: a bound buffer or an address. */
+static nir_def *device_load(nir_builder *b, const struct aval *p) {
+    if (p->kind == AV_PTR_GLOBAL) return nir_load_global(b, 1, 32, global_address(b, p), .align_mul = 4, .align_offset = 0);
+    return nir_load_ssbo(b, 1, 32, nir_imm_int(b, p->res), p->offset, .align_mul = 4, .align_offset = 0);
+}
+static void device_store(nir_builder *b, const struct aval *p, nir_def *val) {
+    if (p->kind == AV_PTR_GLOBAL)
+        nir_store_global(b, val, global_address(b, p), .write_mask = 1, .align_mul = 4, .align_offset = 0);
+    else
+        nir_store_ssbo(b, val, nir_imm_int(b, p->res), p->offset, .write_mask = 1, .align_mul = 4, .align_offset = 0);
+}
+static nir_def *device_atomic(nir_builder *b, const struct aval *p, nir_def *val, nir_atomic_op op) {
+    if (p->kind == AV_PTR_GLOBAL) return nir_global_atomic(b, 32, global_address(b, p), val, .atomic_op = op);
+    return nir_ssbo_atomic(b, 32, nir_imm_int(b, p->res), p->offset, val, .atomic_op = op);
+}
+static nir_def *device_swap(nir_builder *b, const struct aval *p, nir_def *expected, nir_def *desired) {
+    if (p->kind == AV_PTR_GLOBAL)
+        return nir_global_atomic_swap(b, 32, global_address(b, p), expected, desired, .atomic_op = nir_atomic_op_cmpxchg);
+    return nir_ssbo_atomic_swap(b, 32, nir_imm_int(b, p->res), p->offset, expected, desired, .atomic_op = nir_atomic_op_cmpxchg);
+}
+
 /* Lower air.atomic.{global,local}.* intrinsics to V3D 7.1 TMU atomics
  * (ssbo_atomic / shared_atomic). Float atomic add is lowered via a CAS loop
  * over cmpxchg because V3D TMU atomics are integer-only. */
@@ -3201,7 +3286,7 @@ static bool emit_atomic_call(struct ctx *c, LLVMValueRef inst, const char *name,
     if (c->failed) return true;
     if (!ptr ||
         (is_local ? ptr->kind != AV_PTR_SHARED
-                  : (ptr->kind != AV_PTR_SSBO && ptr->kind != AV_PTR_UBO && ptr->kind != AV_NULL_PTR))) {
+                  : (ptr->kind != AV_PTR_SSBO && ptr->kind != AV_PTR_UBO && ptr->kind != AV_PTR_GLOBAL && ptr->kind != AV_NULL_PTR))) {
         fail(c, "atomic %s on unsupported pointer", name);
         return true;
     }
@@ -3232,8 +3317,7 @@ static bool emit_atomic_call(struct ctx *c, LLVMValueRef inst, const char *name,
             return true;
         }
         nir_def *d = is_local ? nir_load_shared(b, 1, 32, ptr->offset, .align_mul = 4, .align_offset = 0)
-                              : nir_load_ssbo(b, 1, 32, nir_imm_int(b, ptr->res), ptr->offset, .align_mul = 4,
-                                              .align_offset = 0);
+                              : device_load(b, ptr);
         set_def(c, inst, d);
         return true;
     }
@@ -3248,8 +3332,7 @@ static bool emit_atomic_call(struct ctx *c, LLVMValueRef inst, const char *name,
         if (is_local) {
             nir_store_shared(b, val, ptr->offset, .write_mask = 1, .align_mul = 4, .align_offset = 0);
         } else {
-            nir_store_ssbo(b, val, nir_imm_int(b, ptr->res), ptr->offset, .write_mask = 1, .align_mul = 4,
-                           .align_offset = 0);
+            device_store(b, ptr, val);
             b->shader->info.writes_memory = true;
         }
         return true;
@@ -3271,12 +3354,10 @@ static bool emit_atomic_call(struct ctx *c, LLVMValueRef inst, const char *name,
         nir_def *exp_val = exp_ptr->kind == AV_PTR_PRIV ? priv_load(c, exp_ptr, 1, 32)
                            : exp_ptr->kind == AV_PTR_SHARED
                                ? nir_load_shared(b, 1, 32, exp_ptr->offset, .align_mul = 4, .align_offset = 0)
-                               : nir_load_ssbo(b, 1, 32, nir_imm_int(b, exp_ptr->res), exp_ptr->offset,
-                                               .align_mul = 4, .align_offset = 0);
+                               : device_load(b, exp_ptr);
         nir_def *old = is_local ? nir_shared_atomic_swap(b, 32, ptr->offset, exp_val, desired,
                                                          .atomic_op = nir_atomic_op_cmpxchg)
-                                : nir_ssbo_atomic_swap(b, 32, nir_imm_int(b, ptr->res), ptr->offset, exp_val,
-                                                       desired, .atomic_op = nir_atomic_op_cmpxchg);
+                                : device_swap(b, ptr, exp_val, desired);
         if (!is_local) b->shader->info.writes_memory = true;
         nir_def *ok = nir_ieq(b, old, exp_val);
         /* On failure Metal writes the observed value back to *expected_ptr */
@@ -3298,8 +3379,7 @@ static bool emit_atomic_call(struct ctx *c, LLVMValueRef inst, const char *name,
         nir_def *delta = starts(p, "sub.") ? nir_fneg(b, val) : val;
         nir_variable *v_old = nir_local_variable_create(b->impl, glsl_uint_type(), "fatom_old");
         nir_def *init = is_local ? nir_load_shared(b, 1, 32, ptr->offset, .align_mul = 4, .align_offset = 0)
-                                 : nir_load_ssbo(b, 1, 32, nir_imm_int(b, ptr->res), ptr->offset,
-                                                 .align_mul = 4, .align_offset = 0);
+                                 : device_load(b, ptr);
         nir_store_var(b, v_old, init, 1);
         if (b->impl->structured) {
             nir_push_loop(b);
@@ -3308,8 +3388,7 @@ static bool emit_atomic_call(struct ctx *c, LLVMValueRef inst, const char *name,
                 nir_def *next = nir_fadd(b, cur, delta);
                 nir_def *obs = is_local ? nir_shared_atomic_swap(b, 32, ptr->offset, cur, next,
                                                                  .atomic_op = nir_atomic_op_cmpxchg)
-                                        : nir_ssbo_atomic_swap(b, 32, nir_imm_int(b, ptr->res), ptr->offset,
-                                                               cur, next, .atomic_op = nir_atomic_op_cmpxchg);
+                                        : device_swap(b, ptr, cur, next);
                 nir_store_var(b, v_old, obs, 1);
                 nir_push_if(b, nir_ieq(b, obs, cur));
                 nir_jump(b, nir_jump_break);
@@ -3331,8 +3410,7 @@ static bool emit_atomic_call(struct ctx *c, LLVMValueRef inst, const char *name,
             nir_def *next = nir_fadd(b, cur, delta);
             nir_def *obs = is_local ? nir_shared_atomic_swap(b, 32, ptr->offset, cur, next,
                                                              .atomic_op = nir_atomic_op_cmpxchg)
-                                    : nir_ssbo_atomic_swap(b, 32, nir_imm_int(b, ptr->res), ptr->offset, cur,
-                                                           next, .atomic_op = nir_atomic_op_cmpxchg);
+                                    : device_swap(b, ptr, cur, next);
             nir_store_var(b, v_old, obs, 1);
             nir_goto_if(b, exit_blk, nir_ieq(b, obs, cur), hdr);
             b->cursor = nir_after_block(exit_blk);
@@ -3371,7 +3449,7 @@ static bool emit_atomic_call(struct ctx *c, LLVMValueRef inst, const char *name,
 
     nir_def *old = is_local
                        ? nir_shared_atomic(b, 32, ptr->offset, val, .atomic_op = aop)
-                       : nir_ssbo_atomic(b, 32, nir_imm_int(b, ptr->res), ptr->offset, val, .atomic_op = aop);
+                       : device_atomic(b, ptr, val, aop);
     if (!is_local) b->shader->info.writes_memory = true;
     set_def(c, inst, old);
     return true;
@@ -3554,6 +3632,7 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
             t->sampler_index = tex->res;
             nir_def_init(&t->instr, &t->def, 1, 32);
             nir_builder_instr_insert(b, &t->instr);
+            name_entries(c, t, tex, NULL);
             set_def(c, inst, &t->def);
             return;
         }
@@ -3570,6 +3649,10 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
     }
     if (starts(name, "air.is_null_texture_") || starts(name, "air.is_null_depth_")) {
         struct aval *tex = get(c, LLVMGetOperand(inst, 0));
+        if (tex && tex->kind == AV_PTR_GLOBAL) {
+            set_def(c, inst, nir_ieq_imm(b, global_address(b, tex), 0));
+            return;
+        }
         set_def(
             c, inst,
             nir_imm_bool(b, !tex || tex->kind == AV_NULL_PTR || tex->kind != AV_TEXTURE || tex->res == ~0u));
@@ -4170,6 +4253,10 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         struct aval *a0 = get(c, LLVMGetOperand(inst, 0));
         struct aval *a1 = get(c, LLVMGetOperand(inst, 1));
         if (c->failed) break;
+        if (either_global(a0, a1)) {
+            set_def(c, inst, icmp(b, LLVMGetICmpPredicate(inst), global_address(b, a0), global_address(b, a1)));
+            break;
+        }
         if (a0 && a1 && a0->kind == AV_PTR_SSBO && a1->kind == AV_PTR_SSBO && (a0->cand || a1->cand)) {
             const LLVMIntPredicate pred = LLVMGetICmpPredicate(inst);
             if (pred != LLVMIntEQ && pred != LLVMIntNE) {
@@ -4246,6 +4333,10 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
             struct aval *x = get(c, LLVMGetOperand(inst, 1)), *y = get(c, LLVMGetOperand(inst, 2));
             nir_def *cond = OPD(0);
             if (c->failed) break;
+            if (either_global(x, y)) {
+                set_global(c, inst, nir_bcsel(b, cond, global_address(b, x), global_address(b, y)));
+                break;
+            }
             const bool xn = x->kind == AV_NULL_PTR, yn = y->kind == AV_NULL_PTR;
             if (xn && yn) {
                 /* e.g. two absent (function-constant) buffer arguments */
@@ -4392,6 +4483,7 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         struct aval *r = new_val(c, inst, p->kind);
         r->res = p->res;
         r->priv = p->priv;
+        r->base = p->base;
         r->nn = p->nn;
         r->cand = p->cand;
         r->which = p->which;
@@ -4415,12 +4507,13 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         if (p && p->kind == AV_PTR_PRIV && LLVMGetTypeKind(LLVMTypeOf(inst)) == LLVMPointerTypeKind) {
             /* a buffer pointer kept in thread memory (see LLVMStore) */
             struct priv_ptrs *pp = priv_ptrs_of(c, p);
-            if (pp->kind == AV_VALUE) {
-                fail(c, "a pointer loaded from thread memory before any is stored there");
-                break;
-            }
+            if (pp->kind == AV_VALUE) pp->kind = AV_PTR_GLOBAL; /* a struct copied here from a buffer, addresses and all */
             nir_def *w = load_ptr(c, p, 2, 32, 4);
             if (!w) break;
+            if (pp->kind == AV_PTR_GLOBAL) {
+                set_global(c, inst, nir_pack_64_2x32(b, w));
+                break;
+            }
             struct aval *r = new_val(c, inst, pp->kind);
             r->offset = nir_channel(b, w, 0);
             nir_def *w1 = nir_channel(b, w, 1);
@@ -4437,8 +4530,16 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
             if (pp->nn) r->nn = nir_ine_imm(b, nir_iand_imm(b, w1, PRIV_PTR_NOT_NULL), 0);
             break;
         }
+        if (p && (p->kind == AV_PTR_UBO || p->kind == AV_PTR_SSBO || p->kind == AV_PTR_GLOBAL) &&
+            LLVMGetTypeKind(LLVMTypeOf(inst)) == LLVMPointerTypeKind) {
+            nir_def *w = load_ptr(c, p, 2, 32, 8);
+            if (w) set_global(c, inst, nir_pack_64_2x32(b, w));
+            break;
+        }
         if (!is_mem_ptr(p) || !type_shape(LLVMTypeOf(inst), &n, &bits, &f) || bits < 8) {
-            fail(c, "load from an unsupported pointer or of an unsupported type");
+            char *what = LLVMPrintValueToString(inst);
+            fail(c, "load from an unsupported pointer or of an unsupported type (%s): %.140s", aval_kind_name(p), what);
+            LLVMDisposeMessage(what);
             break;
         }
         if (bits == 64) {
@@ -4478,6 +4579,11 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
                      aval_kind_name(&(struct aval){.kind = pp->kind}), aval_kind_name(pv));
                 break;
             }
+            if (pv->kind == AV_PTR_GLOBAL) {
+                pp->kind = AV_PTR_GLOBAL;
+                store_ptr(c, pd, nir_unpack_64_2x32(b, global_address(b, pv)), 4);
+                break;
+            }
             if (pv->kind == AV_PTR_UBO && pv->cand) {
                 fail(c, "a pointer into one of several constant buffers stored in thread memory");
                 break;
@@ -4496,7 +4602,7 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         struct aval *p = get(c, LLVMGetOperand(inst, 1));
         if (c->failed) break;
         if (p && p->kind == AV_NULL_PTR) break;
-        if (!p || (p->kind != AV_PTR_SSBO && p->kind != AV_PTR_SHARED && p->kind != AV_PTR_PRIV) || !val ||
+        if (!p || (p->kind != AV_PTR_SSBO && p->kind != AV_PTR_SHARED && p->kind != AV_PTR_PRIV && p->kind != AV_PTR_GLOBAL) || !val ||
             val->bit_size < 8) {
             fail(c, "store to an unsupported pointer or type");
             break;
@@ -4650,6 +4756,13 @@ static void emit_cfg(struct ctx *c, LLVMValueRef fn, struct outputs *outs) {
                     root.kind = AV_PTR_SSBO;
                     root.res = (unsigned)u_bit_scan64(&(uint64_t){many});
                 }
+                if (root.kind == AV_PTR_GLOBAL && !many) {
+                    nir_variable *address = nir_local_variable_create(impl, glsl_uint64_t_type(), "pphi");
+                    util_dynarray_append(&c->phis, ((struct phi_var){.phi = inst, .var = address}));
+                    set_global(c, inst, nir_load_var(b, address));
+                    c->info->phis++;
+                    continue;
+                }
                 nir_variable *v = nir_local_variable_create(impl, glsl_uint_type(), "pphi");
                 nir_variable *nnv = ptr_may_null(c, inst)
                                         ? nir_local_variable_create(impl, glsl_bool_type(), "pphi_nn")
@@ -4762,6 +4875,10 @@ static void emit_cfg(struct ctx *c, LLVMValueRef fn, struct outputs *outs) {
                 struct aval *pa = get(c, LLVMGetIncomingValue(phi, i));
                 struct aval *self = get(c, phi);
                 if (!pa) break;
+                if (either_global(self, pa)) {
+                    nir_store_var(b, v, global_address(b, pa), 1);
+                    continue;
+                }
                 if (pa->kind == AV_NULL_PTR) {
                     nir_store_var(b, v, nir_imm_int(b, 0), 1);
                     if (pv->which) nir_store_var(b, pv->which, nir_imm_int(b, self->res), 1);
@@ -4915,12 +5032,14 @@ static bool specialize(struct ctx *c, const struct mf_air_constants *fc) {
             return false;
         }
         const int64_t idx = md_int(ops[3], -1);
-        if (idx < 0 || idx >= MF_AIR_MAX_FUNCTION_CONSTANTS) {
+        /* an application's function comes specialised: what it still declares has no value, whatever its number */
+        const bool numbered = idx >= 0 && idx < MF_AIR_MAX_FUNCTION_CONSTANTS;
+        if (idx < 0 || idx > UINT16_MAX || (fc && !numbered)) {
             fail(c, "function constant index %lld out of range", (long long)idx);
             return false;
         }
-        c->info->function_constants[idx / 64] |= 1ull << (idx % 64);
-        const bool defined = mf_air_constant_is_set(fc, (unsigned)idx);
+        if (numbered) c->info->function_constants[idx / 64] |= 1ull << (idx % 64);
+        const bool defined = numbered && mf_air_constant_is_set(fc, (unsigned)idx);
         static const uint8_t zero[MF_AIR_FC_BYTES];
         const uint8_t *raw = defined ? fc->value[idx] : zero;
         LLVMValueRef g = ops[0];

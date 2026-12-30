@@ -34,4 +34,10 @@ void cpu_bo_disown(unsigned handle, const void *host);
 #define MALUM_HOST_BUFFER_ADOPT cpu_bo_adopt
 #define MALUM_HOST_BUFFER_DISOWN cpu_bo_disown
 
+/* What shaders follow when a program writes it into a buffer (mfcpu_mem.h). */
+#include "mfcpu_mem.h"
+#define MALUM_HOST_BUFFER_ADDRESS mfcpu_mem_gpu_address
+#define MALUM_HOST_TABLE_TEXTURE mfcpu_table_texture
+#define MALUM_HOST_TABLE_SAMPLER mfcpu_table_sampler
+
 #endif

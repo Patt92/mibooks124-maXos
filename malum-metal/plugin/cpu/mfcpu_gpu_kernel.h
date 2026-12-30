@@ -14,7 +14,11 @@ struct mfcpu_gpu_check;
 
 /* Copies what it needs. NULL: the function stays on the CPU. */
 struct mfcpu_gpu_kernel *mfcpu_gpu_kernel_new(const void *bitcode, size_t size, const char *name, const struct mf_air_constants *constants,
-                                              unsigned linked_count);
+                                              const struct mf_air_linked_function *linked, unsigned linked_count);
+/* Copies of linked functions, which callers have for the call only (mfcpu_api.c). NULL: no memory. */
+struct mf_air_linked_function *mfcpu_copy_linked(const struct mf_air_linked_function *from, unsigned count);
+void mfcpu_free_linked(struct mf_air_linked_function *linked, unsigned count);
+bool mfcpu_gpu_kernel_possible(void); /* there is a GPU, and it runs */
 void mfcpu_gpu_kernel_free(struct mfcpu_gpu_kernel *k);
 /* 1: done. 0: nothing changed, the CPU's turn. -1: failed half way; the CPU computes it again. */
 int mfcpu_gpu_kernel_run(struct mfcpu_gpu_kernel *k, const struct mfcs_bindings *b, const uint32_t groups[3], const uint32_t threads[3],

@@ -8,6 +8,9 @@
 #define mfgpu_program mfadreno_program
 #define mfgpu_dev_ready mfadreno_dev_ready
 #define mfgpu_dev_forget mfadreno_dev_forget
+#define mfgpu_dev_address mfadreno_dev_address
+#define mfgpu_table_set mfadreno_table_set
+#define mfgpu_table_sampler mfadreno_table_sampler
 #define mfgpu_program_build mfadreno_program_build
 #define mfgpu_program_cached mfadreno_program_cached
 #define mfgpu_program_free mfadreno_program_free
@@ -19,6 +22,9 @@
 #define mfgpu_program mfmali_program
 #define mfgpu_dev_ready mfmali_dev_ready
 #define mfgpu_dev_forget mfmali_dev_forget
+#define mfgpu_dev_address(handle) ((void)(handle), 0ull) /* shaders cannot follow addresses out of buffers here */
+#define mfgpu_table_set(slot, t, gen) ((void)(slot), (void)(t), (void)(gen))
+#define mfgpu_table_sampler(s) ((void)(s), 0u)
 #define mfgpu_program_build mfmali_program_build
 #define mfgpu_program_cached mfmali_program_cached
 #define mfgpu_program_free mfmali_program_free

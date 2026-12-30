@@ -2,6 +2,7 @@
  * Everything but mfadreno_dev_forget wants mfadreno_lock held. */
 #include "mfadreno_vk.h"
 
+#include "mfcpu.h"
 #include "mfcpu_mem.h"
 #include "mfcpu_render.h"
 
@@ -29,6 +30,7 @@ void mfadreno_cache_flush(const void *p, size_t bytes) {
 /* ---- the plug-in's objects ---- */
 struct entry {
     uint32_t handle, serial;
+    bool fixed; /* a program knows its address */
     struct mfadreno_import im;
 };
 static struct entry imports[MAX_IMPORTS];
@@ -45,7 +47,7 @@ static void drop_import(struct entry *e) {
 static struct entry *oldest(uint32_t serial) {
     struct entry *best = NULL;
     for (unsigned i = 0; i < MAX_IMPORTS; ++i)
-        if (imports[i].handle && imports[i].serial != serial && (!best || imports[i].serial < best->serial)) best = &imports[i];
+        if (imports[i].handle && !imports[i].fixed && imports[i].serial != serial && (!best || imports[i].serial < best->serial)) best = &imports[i];
     return best;
 }
 
@@ -117,6 +119,61 @@ void mfadreno_dev_forget(uint32_t handle) {
         if (imports[i].handle == handle) drop_import(&imports[i]);
     drop_kept(handle);
     mfadreno_unlock();
+}
+
+uint64_t mfadreno_dev_address(uint32_t handle) {
+    char why[160];
+    uint64_t address = 0;
+    if (!handle || !mfadreno_dev_ready()) return 0;
+    mfadreno_lock();
+    const struct mfadreno_import *im = mfadreno_object(handle, 0, why, sizeof(why));
+    for (unsigned i = 0; im && i < MAX_IMPORTS; ++i)
+        if (&imports[i].im == im) imports[i].fixed = true, address = im->address;
+    mfadreno_unlock();
+    if (!im) mfcpu_log("%s", why);
+    return address;
+}
+
+/* ---- textures and samplers that buffers name ---- */
+static struct {
+    struct mfcs_texture t;
+    const uint64_t *gen;
+} *table;
+static uint32_t table_end; /* no texture from here on */
+static struct mfcs_sampler table_samplers[TABLE_SAMPLERS] = {{.valid = 1, .normalized = 1}};
+static uint32_t table_sampler_count = 1;
+
+void mfadreno_table_set(uint32_t slot, const struct mfcs_texture *t, const uint64_t *gen) {
+    if (!slot || slot >= TABLE_TEXTURES) return;
+    mfadreno_lock();
+    if (t && !table) table = calloc(TABLE_TEXTURES, sizeof(*table));
+    if (table) {
+        memset(&table[slot], 0, sizeof(table[slot]));
+        if (t) table[slot].t = *t, table[slot].gen = gen, table_end = slot >= table_end ? slot + 1u : table_end;
+    }
+    mfadreno_unlock();
+}
+bool mfadreno_table_texture(uint32_t *slot, struct mfcs_texture *out) {
+    for (; *slot < table_end; ++*slot) {
+        if (!table[*slot].t.handle) continue;
+        *out = table[*slot].t;
+        if (out->gen && table[*slot].gen) out->gen = __atomic_load_n(table[*slot].gen, __ATOMIC_ACQUIRE);
+        return true;
+    }
+    return false;
+}
+uint32_t mfadreno_table_sampler(const struct mfcs_sampler *s) {
+    uint32_t i = 0;
+    mfadreno_lock();
+    while (i < table_sampler_count && memcmp(&table_samplers[i], s, sizeof(*s))) ++i;
+    if (i == TABLE_SAMPLERS) i = 0;
+    else if (i == table_sampler_count) table_samplers[table_sampler_count++] = *s;
+    mfadreno_unlock();
+    return i;
+}
+uint32_t mfadreno_table_samplers(const struct mfcs_sampler **all) {
+    *all = table_samplers;
+    return table_sampler_count;
 }
 
 /* ---- upload memory ---- */

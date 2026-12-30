@@ -118,3 +118,13 @@ uint8_t *mfcpu_mem_host(uint32_t handle, uint64_t offset, uint64_t need, uint64_
     pthread_mutex_unlock(&lock);
     return p;
 }
+
+#ifdef MFCPU_WITH_GPU
+uint64_t mfcpu_mem_gpu_address(uint32_t handle) { return mfgpu_dev_address(handle); }
+void mfcpu_table_texture(uint32_t slot, const struct mfcs_texture *t, const uint64_t *gen) { mfgpu_table_set(slot, t, gen); }
+uint32_t mfcpu_table_sampler(const struct mfcs_sampler *s) { return mfgpu_table_sampler(s); }
+#else
+uint64_t mfcpu_mem_gpu_address(uint32_t handle) { return (void)handle, 0; }
+void mfcpu_table_texture(uint32_t slot, const struct mfcs_texture *t, const uint64_t *gen) { (void)slot, (void)t, (void)gen; }
+uint32_t mfcpu_table_sampler(const struct mfcs_sampler *s) { return (void)s, 0; }
+#endif

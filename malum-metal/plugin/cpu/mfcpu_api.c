@@ -200,6 +200,7 @@ struct mfcpu_prog *mfcpu_translate(const void *bitcode, size_t size, const char 
                                          err, err_size);
     if (!s) return NULL;
     mfcpu_prepare(s);
+    info->shared_bytes = s->info.shared_size;
     p = mfcpu_compile(s, err, err_size);
     ralloc_free(s);
     if (!p) return NULL;
@@ -217,10 +218,27 @@ struct mfcpu_prog *mfcpu_translate(const void *bitcode, size_t size, const char 
     return p;
 }
 
+/* ---- linked functions ---- */
+void mfcpu_free_linked(struct mf_air_linked_function *linked, unsigned count) {
+    for (unsigned i = 0; linked && i < count; ++i) free((void *)linked[i].name), free((void *)linked[i].bitcode);
+    free(linked);
+}
+struct mf_air_linked_function *mfcpu_copy_linked(const struct mf_air_linked_function *from, unsigned count) {
+    struct mf_air_linked_function *to = calloc(count, sizeof(*to));
+    for (unsigned i = 0; to && i < count; ++i) {
+        void *code = malloc(from[i].size);
+        to[i] = (struct mf_air_linked_function){strdup(from[i].name ? from[i].name : ""), code, from[i].size};
+        if (!code || !to[i].name) return mfcpu_free_linked(to, count), NULL;
+        memcpy(code, from[i].bitcode, from[i].size);
+    }
+    return to;
+}
+
 /* ---- compute ------------------------------------------------------------------------ */
 
 struct mfcs_pipeline {
-    struct mfcpu_prog *prog;
+    char name[128];
+    struct mfcpu_prog *prog;      /* NULL: only the GPU can run it, as it follows addresses out of buffers */
     struct mfcpu_gpu_kernel *gpu; /* NULL: only the CPU can run it */
     struct mf_air_info info;
     struct mfcs_sampler inline_samplers[MFCPU_INLINE_SAMPLERS];
@@ -254,12 +272,19 @@ struct mfcs_pipeline *mfcs_pipeline_create_linked(const void *bitcode, size_t si
     const uint64_t t0 = mfcpu_now_us();
     p->prog = mfcpu_translate(bitcode, size, name, constants, (const struct mf_air_linked_function *)linked,
                               linked_count, &varyings, &p->info, p->inline_samplers, err, err_size);
-    if (!p->prog) {
-        mfcpu_log("CPU: kernel %s not translated: %s", name ? name : "?", err);
+    snprintf(p->name, sizeof(p->name), "%s", name ? name : "?");
+    const bool for_gpu = p->prog || (p->info.instructions && mfcpu_gpu_kernel_possible());
+    if (for_gpu) p->gpu = mfcpu_gpu_kernel_new(bitcode, size, name, constants, (const struct mf_air_linked_function *)linked, linked_count);
+    if (!p->prog && !p->gpu) {
+        mfcpu_log("CPU: kernel %s not translated: %s", p->name, err);
         free(p);
         return NULL;
     }
-    p->gpu = mfcpu_gpu_kernel_new(bitcode, size, name, constants, linked_count);
+    if (!p->prog) {
+        mfcpu_log("GPU: kernel %s is for the GPU alone (%s)", p->name, err);
+        err[0] = 0;
+        return p;
+    }
     mfcpu_log("CPU: kernel %s ready (%u instructions, %u slots, %llu us)", p->prog->name, p->prog->count,
               p->prog->slots, (unsigned long long)(mfcpu_now_us() - t0));
     return p;
@@ -314,7 +339,7 @@ uint32_t mfcs_pipeline_max_threads(const struct mfcs_pipeline *p) {
     return p ? MFCPU_MAX_LANES : 0;
 }
 uint32_t mfcs_pipeline_static_shared(const struct mfcs_pipeline *p) {
-    return p ? p->prog->shared_bytes : 0;
+    return p ? p->prog ? p->prog->shared_bytes : p->info.shared_bytes : 0;
 }
 uint32_t mfcs_pipeline_tg_buffer_mask(const struct mfcs_pipeline *p) {
     return p ? p->info.tg_buffer_mask : 0;
@@ -465,18 +490,25 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
     int ok = 1;
     bool on_gpu = false;
     if (lanes > MFCPU_MAX_LANES) {
-        snprintf(err, err_size, "CPU: %s: threadgroup of %llu threads (at most %u)", p->prog->name,
+        snprintf(err, err_size, "CPU: %s: threadgroup of %llu threads (at most %u)", p->name,
                  (unsigned long long)lanes, MFCPU_MAX_LANES);
         ok = 0;
     }
     struct mfcpu_gpu_check *check = NULL;
     if (ok && total && total <= UINT32_MAX) {
-        check = mfcpu_gpu_check_begin(p->gpu, bind);
+        check = p->prog ? mfcpu_gpu_check_begin(p->gpu, bind) : NULL;
         const int r = mfcpu_gpu_kernel_run(p->gpu, bind, d->groups, d->tpg, grid ? d->grid : NULL);
         if (r > 0 && !check) {
             pthread_mutex_destroy(&d->lock);
             free(d);
             return 1;
+        }
+        if (!p->prog) {
+            snprintf(err, err_size, "GPU: %s did not run, and the CPU cannot follow the addresses in its buffers", p->name);
+            mfcpu_log("%s", err);
+            pthread_mutex_destroy(&d->lock);
+            free(d);
+            return 0;
         }
         mfcpu_gpu_check_middle(check);
         on_gpu = r > 0;
@@ -522,7 +554,7 @@ int mfcs_dispatch(struct mfcs_pipeline *p, const struct mfcs_bindings *bind, con
     mfcpu_gpu_check_end(p->gpu, check, ok && on_gpu);
     const uint64_t us = mfcpu_now_us() - t0;
     if (us > 50000)
-        mfcpu_log("CPU: slow dispatch %s %ux%ux%u x %ux%ux%u: %llu us", p->prog->name, d->groups[0], d->groups[1],
+        mfcpu_log("CPU: slow dispatch %s %ux%ux%u x %ux%ux%u: %llu us", p->name, d->groups[0], d->groups[1],
                   d->groups[2], d->tpg[0], d->tpg[1], d->tpg[2], (unsigned long long)us);
     pthread_mutex_destroy(&d->lock);
     free(d);

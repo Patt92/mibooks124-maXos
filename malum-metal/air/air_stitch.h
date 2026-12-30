@@ -66,6 +66,18 @@ int mf_air_resolve_constants(const void *bitcode, size_t size, const struct mf_a
                              int count, uint64_t set[4], unsigned char bytes[256][16], char *err,
                              size_t err_size);
 
+/* The fields of an argument buffer, as the shader's own metadata places them (MTLArgumentEncoder). A field takes 'count' numbers from
+ * 'index' on, 'stride' bytes apart. */
+enum mf_air_field_kind { MF_AIR_FIELD_CONSTANT, MF_AIR_FIELD_BUFFER, MF_AIR_FIELD_TEXTURE, MF_AIR_FIELD_SAMPLER, MF_AIR_FIELD_OTHER };
+struct mf_air_field {
+    uint32_t index, count, offset, stride;
+    enum mf_air_field_kind kind;
+};
+/* Of function 'name' (or the module's only one) the buffer argument 'buffer', then along 'path' the buffers its fields point to. Returns the
+ * number of fields and them in *out (free() it), the size and alignment of the whole; -1 with a reason. */
+int mf_air_argument_fields(const void *bitcode, size_t size, const char *name, uint32_t buffer, const uint32_t *path, unsigned depth,
+                           struct mf_air_field **out, uint32_t *bytes, uint32_t *align, char *err, size_t err_size);
+
 #ifdef __cplusplus
 }
 #endif

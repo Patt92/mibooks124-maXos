@@ -26,6 +26,7 @@ static inline void malum_encode(uint8_t *field, uint64_t value) {
 // the treatment of zero in either field are part of the existing ABI.
 enum { MALUM_TEXTURE_SLOTS = 4096 };
 static const uint64_t malum_texture_tag = 0x5241565900000000ULL;
+static const uint64_t malum_sampler_tag = 0x5241565a00000000ULL;
 
 typedef struct {
     uint64_t id;
@@ -44,9 +45,12 @@ static inline unsigned malum_texture_slot(uint64_t id) {
 // The device holds its lock until lookup has also retained the result.
 // Entries themselves do not own a retain on textures.
 static inline uint64_t malum_publish_texture(MalumTextureTable *table, void *object) {
-    const uint32_t number = 1u + ++table->issued; // first token is 2
+    uint32_t number = 1u + ++table->issued; // first token is 2
+    // A slot in use is passed over, as shaders find the texture by the slot alone; with all in use one of them is given up.
+    for (unsigned tries = 1; tries < MALUM_TEXTURE_SLOTS && (!malum_texture_slot(number) || table->slots[malum_texture_slot(number)].object); ++tries)
+        number = 1u + ++table->issued;
     const unsigned slot = malum_texture_slot(number);
-    const uint32_t generation = number / MALUM_TEXTURE_SLOTS;
+    const uint32_t generation = (number / MALUM_TEXTURE_SLOTS + 1u) & 0xfffffu; // 0 is not used, so a slot's next number differs from its last
     const unsigned index = slot ? slot : 1;
     const uint64_t id = malum_texture_tag | (generation ? generation : 1) * MALUM_TEXTURE_SLOTS | index;
     table->slots[index] = (MalumTextureEntry){id, object};

@@ -24,6 +24,7 @@
 
 #include <stdarg.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -691,4 +692,162 @@ int mf_air_resolve_constants(const void *bitcode, size_t size, const struct mf_a
     free(d);
     if (rc) memset(set, 0, 4 * sizeof(uint64_t));
     return rc;
+}
+
+/* ---- argument buffers ---- */
+struct fields {
+    struct wr *w;
+    struct mf_air_field *all;
+    unsigned count, cap;
+};
+/* All operands of a node, free() them. */
+static LLVMValueRef *node_ops(LLVMValueRef node, unsigned *n) {
+    *n = node && LLVMIsAMDNode(node) ? LLVMGetMDNodeNumOperands(node) : 0;
+    LLVMValueRef *ops = *n ? malloc(*n * sizeof(*ops)) : NULL;
+    if (ops) LLVMGetMDNodeOperands(node, ops);
+    else *n = 0;
+    return ops;
+}
+static int after(LLVMValueRef *ops, unsigned n, const char *key) {
+    for (unsigned i = 0; i + 1 < n; ++i)
+        if (md_is(ops[i], key)) return (int)i + 1;
+    return -1;
+}
+static uint32_t number_after(LLVMValueRef *ops, unsigned n, const char *key, unsigned skip) {
+    const int at = after(ops, n, key);
+    return at >= 0 && at + skip < n ? (uint32_t)md_int(ops[at + skip], 0) : 0;
+}
+static void add_field(struct fields *f, struct mf_air_field x) {
+    if (f->count == f->cap) {
+        const unsigned cap = f->cap ? 2 * f->cap : 32;
+        struct mf_air_field *all = cap <= 65536 ? realloc(f->all, cap * sizeof(*all)) : NULL;
+        if (!all) {
+            fail(f->w, "argument buffer: too many fields");
+            return;
+        }
+        f->all = all, f->cap = cap;
+    }
+    f->all[f->count++] = x;
+}
+/* A struct's members: [struct_type_info, node,] offset, size, array length, type, name, indirect_argument, its node or - for a struct held by
+ * value - the number of its first member. */
+static void struct_fields(struct fields *f, LLVMValueRef node, uint32_t offset, uint32_t first, int depth) {
+    unsigned n;
+    LLVMValueRef *ops = node_ops(node, &n);
+    if (depth > 8) fail(f->w, "argument buffer: structs nested too deeply");
+    for (unsigned p = 0; p < n && !f->w->failed;) {
+        LLVMValueRef inner = NULL;
+        if (p + 1 < n && md_is(ops[p], "air.struct_type_info")) inner = ops[p + 1], p += 2;
+        if (p + 5 > n) {
+            fail(f->w, "argument buffer: malformed struct metadata");
+            break;
+        }
+        const uint32_t at = offset + (uint32_t)md_int(ops[p], 0), size = (uint32_t)md_int(ops[p + 1], 0), length = (uint32_t)md_int(ops[p + 2], 0);
+        p += 5;
+        if (p + 1 >= n || !md_is(ops[p], "air.indirect_argument")) continue;
+        LLVMValueRef argument = ops[p + 1];
+        p += 2;
+        const int64_t start = md_int(argument, -1);
+        if (start >= 0) { /* a struct, or an array of them, whose members go on counting */
+            const unsigned before = f->count;
+            struct_fields(f, inner, at, first + (uint32_t)start, depth + 1);
+            uint32_t span = 0;
+            for (unsigned i = before; i < f->count; ++i) {
+                const uint32_t end = f->all[i].index + f->all[i].count - first - (uint32_t)start;
+                span = end > span ? end : span;
+            }
+            for (uint32_t e = 1; e < length && !f->w->failed; ++e) struct_fields(f, inner, at + e * size, first + (uint32_t)start + e * span, depth + 1);
+            continue;
+        }
+        unsigned an;
+        LLVMValueRef *a = node_ops(argument, &an);
+        const unsigned k = an > 3 && md_is(a[1], "air.function_constant") ? 3 : 1;
+        const char *kind = an > k ? md_str(a[k]) : NULL;
+        const uint32_t count = number_after(a, an, "air.location_index", 1);
+        if (!kind || !count) fail(f->w, "argument buffer: malformed field metadata");
+        else
+            add_field(f, (struct mf_air_field){first + number_after(a, an, "air.location_index", 0), count * (length ? length : 1), at,
+                                               length ? size : size / count,
+                                               !strcmp(kind, "air.indirect_constant")                               ? MF_AIR_FIELD_CONSTANT
+                                               : !strcmp(kind, "air.buffer") || !strcmp(kind, "air.indirect_buffer") ? MF_AIR_FIELD_BUFFER
+                                               : !strcmp(kind, "air.texture")                                       ? MF_AIR_FIELD_TEXTURE
+                                               : !strcmp(kind, "air.sampler")                                       ? MF_AIR_FIELD_SAMPLER
+                                                                                                                      : MF_AIR_FIELD_OTHER});
+        free(a);
+    }
+    free(ops);
+}
+/* The buffer of that number among a function's arguments or a struct's members: its struct, size and alignment. */
+static LLVMValueRef buffer_struct(LLVMValueRef node, bool members, uint32_t number, uint32_t *bytes, uint32_t *align) {
+    unsigned n;
+    LLVMValueRef *ops = node_ops(node, &n), found = NULL;
+    for (unsigned i = 0; i < n && !found; ++i) {
+        if (members && (!i || !md_is(ops[i - 1], "air.indirect_argument"))) continue;
+        unsigned an;
+        LLVMValueRef *a = node_ops(ops[i], &an);
+        const unsigned k = an > 3 && md_is(a[1], "air.function_constant") ? 3 : 1;
+        const bool buffer = an > k && (md_is(a[k], "air.buffer") || md_is(a[k], "air.indirect_buffer"));
+        const int info = after(a, an, "air.struct_type_info");
+        if (buffer && info >= 0 && after(a, an, "air.location_index") >= 0 && number_after(a, an, "air.location_index", 0) == number) {
+            found = a[info];
+            *bytes = number_after(a, an, "air.arg_type_size", 0);
+            *align = number_after(a, an, "air.arg_type_align_size", 0);
+        }
+        free(a);
+    }
+    free(ops);
+    return found;
+}
+static LLVMValueRef function_arguments(LLVMModuleRef mod, const char *name) {
+    static const char *const stages[] = {"air.kernel", "air.vertex", "air.fragment"};
+    LLVMValueRef only = NULL;
+    unsigned seen = 0;
+    for (unsigned s = 0; s < 3; ++s) {
+        const unsigned n = LLVMGetNamedMetadataNumOperands(mod, stages[s]);
+        LLVMValueRef *nodes = n ? malloc(n * sizeof(*nodes)) : NULL;
+        if (nodes) LLVMGetNamedMetadataOperands(mod, stages[s], nodes);
+        for (unsigned i = 0; nodes && i < n; ++i) {
+            unsigned on;
+            LLVMValueRef *ops = node_ops(nodes[i], &on);
+            size_t len = 0;
+            const char *fn = on > 2 ? function_name(ops[0], &len) : NULL;
+            LLVMValueRef arguments = on > 2 ? ops[2] : NULL;
+            free(ops);
+            if (fn && name && strlen(name) == len && !memcmp(name, fn, len)) {
+                free(nodes);
+                return arguments;
+            }
+            only = arguments, ++seen;
+        }
+        free(nodes);
+    }
+    return seen == 1 ? only : NULL; /* a specialised function has a name of its own */
+}
+
+int mf_air_argument_fields(const void *bitcode, size_t size, const char *name, uint32_t buffer, const uint32_t *path, unsigned depth,
+                           struct mf_air_field **out, uint32_t *bytes, uint32_t *align, char *err, size_t err_size) {
+    struct wr w = {.err = err, .err_size = err_size};
+    struct fields f = {.w = &w};
+    *out = NULL, *bytes = *align = 0;
+    LLVMContextRef lctx = LLVMContextCreate();
+    LLVMMemoryBufferRef mb = LLVMCreateMemoryBufferWithMemoryRangeCopy(bitcode, size, "air");
+    LLVMModuleRef mod = NULL;
+    if (!mb || LLVMParseBitcodeInContext2(lctx, mb, &mod)) {
+        fail(&w, "argument buffer: the AIR is not readable bitcode");
+    } else {
+        LLVMValueRef node = buffer_struct(function_arguments(mod, name), false, buffer, bytes, align);
+        for (unsigned i = 0; i < depth && node; ++i) node = buffer_struct(node, true, path[i], bytes, align);
+        if (node) struct_fields(&f, node, 0, 0, 0);
+        else fail(&w, "argument buffer: %s has no buffer %u with a struct in it", name ? name : "the function", depth ? path[depth - 1] : buffer);
+    }
+    if (mod) LLVMDisposeModule(mod);
+    if (mb) LLVMDisposeMemoryBuffer(mb);
+    LLVMContextDispose(lctx);
+    if (w.failed || !f.count) {
+        if (!w.failed) fail(&w, "argument buffer: %s has nothing in it an encoder could set", name ? name : "the function");
+        free(f.all);
+        return -1;
+    }
+    *out = f.all;
+    return (int)f.count;
 }

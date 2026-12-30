@@ -26,7 +26,7 @@ struct mfadreno_vk {
     VkPhysicalDevice physical;
     VkDevice device;
     VkQueue queue;
-    VkDescriptorSetLayout set_layout, kernel_set_layout;
+    VkDescriptorSetLayout set_layout, kernel_set_layout, table_layout;
     VkPipelineLayout layout, kernel_layout;
     uint32_t shared_type, local_type; /* memory types: mapped uncached; any */
 };
@@ -41,6 +41,9 @@ enum {
     BIND_COUNT = 75,
     BIND_STORE = 71,    /* compute functions have one set, with the textures they write in place of the render targets */
     BIND_KERNEL_COUNT = 87,
+    TABLE_SET = 2, TABLE_KERNEL_SET = 1, /* the set of all textures and samplers that buffers may name */
+    BIND_TABLE_TEXTURE = 0, BIND_TABLE_SAMPLER = 1,
+    TABLE_TEXTURES = MF_AIR_TABLE_SLOT, TABLE_SAMPLERS = 256,
     MAX_SAMPLERS = 24,
     MAX_POINTERS = 16,  /* other buffers: their addresses are pushed, 128 bytes per stage */
     PUSH_STAGE = 128,
@@ -56,6 +59,7 @@ struct mfadreno_stage {
     uint32_t written;         /* buffer slots the function writes */
     uint32_t stored;          /* texture slots a compute function writes */
     bool barriers;            /* its threads wait for each other */
+    bool table;               /* takes textures or samplers out of buffers */
     uint32_t reread;          /* textures of those written that the function reads too */
 };
 struct mfadreno_program {
@@ -114,6 +118,9 @@ struct mfadreno_import {
 };
 /* The object behind a plug-in handle. serial: the pass that uses it; imports of older passes may be dropped for room. */
 const struct mfadreno_import *mfadreno_object(uint32_t handle, uint32_t serial, char *err, size_t err_size);
+/* The next texture of the table from *slot on, as it is now; false: no more. */
+bool mfadreno_table_texture(uint32_t *slot, struct mfcs_texture *out);
+uint32_t mfadreno_table_samplers(const struct mfcs_sampler **all); /* their number */
 /* Memory of one pass that the CPU writes and the GPU reads. */
 struct mfadreno_upload {
     void *host;

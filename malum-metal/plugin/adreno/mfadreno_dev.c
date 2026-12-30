@@ -65,6 +65,42 @@ VkFormat mfadreno_pixel_format(uint32_t mtl) {
     case 123: return VK_FORMAT_R32G32B32A32_UINT;
     case 124: return VK_FORMAT_R32G32B32A32_SINT;
     case 125: return VK_FORMAT_R32G32B32A32_SFLOAT;
+    case 130: return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+    case 131: return VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
+    case 132: return VK_FORMAT_BC2_UNORM_BLOCK;
+    case 133: return VK_FORMAT_BC2_SRGB_BLOCK;
+    case 134: return VK_FORMAT_BC3_UNORM_BLOCK;
+    case 135: return VK_FORMAT_BC3_SRGB_BLOCK;
+    case 140: return VK_FORMAT_BC4_UNORM_BLOCK;
+    case 141: return VK_FORMAT_BC4_SNORM_BLOCK;
+    case 142: return VK_FORMAT_BC5_UNORM_BLOCK;
+    case 143: return VK_FORMAT_BC5_SNORM_BLOCK;
+    case 150: return VK_FORMAT_BC6H_SFLOAT_BLOCK;
+    case 151: return VK_FORMAT_BC6H_UFLOAT_BLOCK;
+    case 152: return VK_FORMAT_BC7_UNORM_BLOCK;
+    case 153: return VK_FORMAT_BC7_SRGB_BLOCK;
+    case 170: return VK_FORMAT_EAC_R11_UNORM_BLOCK;
+    case 172: return VK_FORMAT_EAC_R11_SNORM_BLOCK;
+    case 174: return VK_FORMAT_EAC_R11G11_UNORM_BLOCK;
+    case 176: return VK_FORMAT_EAC_R11G11_SNORM_BLOCK;
+    case 178: return VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK;
+    case 179: return VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK;
+    case 180: return VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK;
+    case 181: return VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK;
+    case 182: return VK_FORMAT_ETC2_R8G8B8A1_UNORM_BLOCK;
+    case 183: return VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK;
+    case 186: return VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
+    case 188: return VK_FORMAT_ASTC_5x5_SRGB_BLOCK;
+    case 190: return VK_FORMAT_ASTC_6x6_SRGB_BLOCK;
+    case 194: return VK_FORMAT_ASTC_8x8_SRGB_BLOCK;
+    case 198: return VK_FORMAT_ASTC_10x10_SRGB_BLOCK;
+    case 200: return VK_FORMAT_ASTC_12x12_SRGB_BLOCK;
+    case 204: return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+    case 206: return VK_FORMAT_ASTC_5x5_UNORM_BLOCK;
+    case 208: return VK_FORMAT_ASTC_6x6_UNORM_BLOCK;
+    case 212: return VK_FORMAT_ASTC_8x8_UNORM_BLOCK;
+    case 216: return VK_FORMAT_ASTC_10x10_UNORM_BLOCK;
+    case 218: return VK_FORMAT_ASTC_12x12_UNORM_BLOCK;
     default: return VK_FORMAT_UNDEFINED;
     }
 }
@@ -126,7 +162,20 @@ static VkResult create_device(void) {
     return vk.CreateDevice(vk.physical, &info, NULL, &vk.device);
 }
 
+static VkResult create_table_layout(void) {
+    const VkShaderStageFlags all = VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT;
+    const VkDescriptorSetLayoutBinding b[2] = {{BIND_TABLE_TEXTURE, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, TABLE_TEXTURES, all, NULL},
+                                               {BIND_TABLE_SAMPLER, VK_DESCRIPTOR_TYPE_SAMPLER, TABLE_SAMPLERS, all, NULL}};
+    const VkDescriptorBindingFlags flags[2] = {VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT, VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT};
+    const VkDescriptorSetLayoutBindingFlagsCreateInfo extra = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
+                                                               .bindingCount = 2, .pBindingFlags = flags};
+    const VkDescriptorSetLayoutCreateInfo set = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .pNext = &extra, .bindingCount = 2,
+                                                 .pBindings = b};
+    return vk.CreateDescriptorSetLayout(vk.device, &set, NULL, &vk.table_layout);
+}
 static VkResult create_layout(void) {
+    const VkResult table = create_table_layout();
+    if (table != VK_SUCCESS) return table;
     VkDescriptorSetLayoutBinding b[BIND_COUNT];
     VkDescriptorBindingFlags flags[BIND_COUNT];
     for (uint32_t i = 0; i < BIND_COUNT; ++i) {
@@ -145,9 +194,9 @@ static VkResult create_layout(void) {
                                                  .pBindings = b};
     const VkResult r = vk.CreateDescriptorSetLayout(vk.device, &set, NULL, &vk.set_layout);
     if (r != VK_SUCCESS) return r;
-    const VkDescriptorSetLayout sets[2] = {vk.set_layout, vk.set_layout};
+    const VkDescriptorSetLayout sets[3] = {vk.set_layout, vk.set_layout, vk.table_layout};
     const VkPushConstantRange push = {VK_SHADER_STAGE_ALL_GRAPHICS, 0, 2 * PUSH_STAGE};
-    const VkPipelineLayoutCreateInfo layout = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 2, .pSetLayouts = sets,
+    const VkPipelineLayoutCreateInfo layout = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 3, .pSetLayouts = sets,
                                                .pushConstantRangeCount = 1, .pPushConstantRanges = &push};
     return vk.CreatePipelineLayout(vk.device, &layout, NULL, &vk.layout);
 }
@@ -168,9 +217,10 @@ static VkResult create_kernel_layout(void) {
                                                  .bindingCount = BIND_KERNEL_COUNT, .pBindings = b};
     const VkResult r = vk.CreateDescriptorSetLayout(vk.device, &set, NULL, &vk.kernel_set_layout);
     if (r != VK_SUCCESS) return r;
+    const VkDescriptorSetLayout sets[2] = {vk.kernel_set_layout, vk.table_layout};
     const VkPushConstantRange push = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 2 * PUSH_STAGE};
-    const VkPipelineLayoutCreateInfo layout = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
-                                               .pSetLayouts = &vk.kernel_set_layout, .pushConstantRangeCount = 1, .pPushConstantRanges = &push};
+    const VkPipelineLayoutCreateInfo layout = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 2,
+                                               .pSetLayouts = sets, .pushConstantRangeCount = 1, .pPushConstantRanges = &push};
     return vk.CreatePipelineLayout(vk.device, &layout, NULL, &vk.kernel_layout);
 }
 

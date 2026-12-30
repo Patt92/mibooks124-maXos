@@ -29,17 +29,23 @@ struct mfcpu_gpu_kernel {
     char name[128];
     bool has_constants;
     struct mf_air_constants constants;
+    struct mf_air_linked_function *linked; /* copies */
+    unsigned linked_count;
     struct variant variant[VARIANTS];
 };
 
+bool mfcpu_gpu_kernel_possible(void) { return mfadreno_dev_ready(); }
+
 struct mfcpu_gpu_kernel *mfcpu_gpu_kernel_new(const void *bitcode, size_t size, const char *name, const struct mf_air_constants *constants,
-                                              unsigned linked_count) {
-    if (linked_count || !name || strlen(name) >= sizeof(((struct mfcpu_gpu_kernel *)0)->name)) return NULL; /* linked functions live only for the call */
+                                              const struct mf_air_linked_function *linked, unsigned linked_count) {
+    if (!name || strlen(name) >= sizeof(((struct mfcpu_gpu_kernel *)0)->name)) return NULL;
     struct mfcpu_gpu_kernel *k = calloc(1, sizeof(*k));
-    if (!k || !(k->bitcode = malloc(size))) {
+    if (!k || !(k->bitcode = malloc(size)) || (linked_count && !(k->linked = mfcpu_copy_linked(linked, linked_count)))) {
+        if (k) free(k->bitcode);
         free(k);
         return NULL;
     }
+    k->linked_count = linked_count;
     memcpy(k->bitcode, bitcode, size);
     k->size = size;
     snprintf(k->name, sizeof(k->name), "%s", name);
@@ -54,6 +60,7 @@ void mfcpu_gpu_kernel_free(struct mfcpu_gpu_kernel *k) {
     for (unsigned i = 0; i < VARIANTS; ++i) mfadreno_program_free(k->variant[i].program);
     pthread_mutex_destroy(&k->lock);
     free(k->bitcode);
+    mfcpu_free_linked(k->linked, k->linked_count);
     free(k);
 }
 
@@ -108,7 +115,7 @@ int mfcpu_gpu_kernel_run(struct mfcpu_gpu_kernel *k, const struct mfcs_bindings 
     static bool stopped;
     if (!k || __atomic_load_n(&stopped, __ATOMIC_RELAXED)) return 0;
     struct mfadreno_kernel_desc d = {.bitcode = k->bitcode, .size = k->size, .name = k->name, .constants = k->has_constants ? &k->constants : NULL,
-                                     .srgb = srgb_textures(b)};
+                                     .linked = (const struct mfrp_linked_function *)k->linked, .linked_count = k->linked_count, .srgb = srgb_textures(b)};
     for (unsigned i = 0; i < 3; ++i) {
         d.threads[i] = threads[i] ? threads[i] : 1u;
         if (grid && grid[i] < groups[i] * d.threads[i]) d.clip = true;
@@ -243,10 +250,11 @@ void mfcpu_gpu_check_end(struct mfcpu_gpu_kernel *k, struct mfcpu_gpu_check *c, 
 }
 #else
 struct mfcpu_gpu_kernel *mfcpu_gpu_kernel_new(const void *bitcode, size_t size, const char *name, const struct mf_air_constants *constants,
-                                              unsigned linked_count) {
-    (void)bitcode, (void)size, (void)name, (void)constants, (void)linked_count;
+                                              const struct mf_air_linked_function *linked, unsigned linked_count) {
+    (void)bitcode, (void)size, (void)name, (void)constants, (void)linked, (void)linked_count;
     return NULL;
 }
+bool mfcpu_gpu_kernel_possible(void) { return false; }
 void mfcpu_gpu_kernel_free(struct mfcpu_gpu_kernel *k) { (void)k; }
 int mfcpu_gpu_kernel_run(struct mfcpu_gpu_kernel *k, const struct mfcs_bindings *b, const uint32_t groups[3], const uint32_t threads[3],
                          const uint32_t *grid) {

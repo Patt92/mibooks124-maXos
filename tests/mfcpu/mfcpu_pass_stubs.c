@@ -19,6 +19,9 @@ uint32_t mfadreno_picture_begun(void) { return 1; }
 void mfadreno_picture_ended(uint32_t number) { (void)number; }
 uint64_t mfadreno_picture_queued(uint32_t number) { return number; }
 void mfadreno_picture_shown(void) {}
+uint64_t mfadreno_dev_address(uint32_t handle) { (void)handle; return 0; }
+void mfadreno_table_set(uint32_t slot, const struct mfcs_texture *t, const uint64_t *gen) { (void)slot, (void)t, (void)gen; }
+uint32_t mfadreno_table_sampler(const struct mfcs_sampler *s) { (void)s; return 0; }
 unsigned mfcpu_workers(void) { return 1; }
 void mfcpu_parallel(unsigned jobs, void *ctx, void (*job)(unsigned, void *)) {
     for (unsigned i = 0; i < jobs; i++) job(i, ctx);

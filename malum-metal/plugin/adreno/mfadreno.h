@@ -34,6 +34,12 @@ struct mfadreno_kernel_desc {
 bool mfadreno_dev_ready(void);
 /* The object's memory goes away: ends its import. */
 void mfadreno_dev_forget(uint32_t handle);
+/* The address at which the GPU sees the object, for programs that write addresses into buffers. It stays until mfadreno_dev_forget. 0: none. */
+uint64_t mfadreno_dev_address(uint32_t handle);
+/* Entries of the table of textures and samplers that shaders find by a number out of a buffer. t NULL: gone. gen: where the texture's count of
+ * changes is kept while the entry is there, may be NULL. A sampler's number stays for good; 0: a plain one, or no room. */
+void mfadreno_table_set(uint32_t slot, const struct mfcs_texture *t, const uint64_t *gen);
+uint32_t mfadreno_table_sampler(const struct mfcs_sampler *s);
 /* Both functions of a render pipeline as a Vulkan pipeline; NULL and a reason if it cannot run on the GPU. Constants may be NULL. Any thread. */
 struct mfadreno_program *mfadreno_program_build(const struct mfrp_pipeline_desc *d, const struct mf_air_constants *vs_fc,
                                                 const struct mf_air_constants *fs_fc, char *err, size_t err_size);

@@ -128,7 +128,7 @@ static bool lower_intrinsic(nir_builder *b, nir_intrinsic_instr *in, void *data)
 }
 static bool see_texture(nir_builder *b, nir_tex_instr *tex, void *data) {
     (void)b;
-    ((struct lowering *)data)->sampled |= 1u << (tex->texture_index & 31u);
+    if (tex->texture_index < 32) ((struct lowering *)data)->sampled |= 1u << tex->texture_index;
     return false;
 }
 

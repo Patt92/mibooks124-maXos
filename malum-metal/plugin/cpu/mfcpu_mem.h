@@ -16,6 +16,13 @@ void mfcpu_mem_unregister(uint32_t handle);
  * it (NULL otherwise); *avail = bytes from there to the end. */
 uint8_t *mfcpu_mem_host(uint32_t handle, uint64_t offset, uint64_t need, uint64_t *avail);
 
+/* For programs that write addresses and resource numbers into buffers (mfadreno.h); without a GPU nothing follows them. */
+struct mfcs_texture;
+struct mfcs_sampler;
+uint64_t mfcpu_mem_gpu_address(uint32_t handle);
+void mfcpu_table_texture(uint32_t slot, const struct mfcs_texture *t, const uint64_t *gen);
+uint32_t mfcpu_table_sampler(const struct mfcs_sampler *s);
+
 #ifdef __cplusplus
 }
 #endif

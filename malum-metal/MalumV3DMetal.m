@@ -453,6 +453,7 @@ _Static_assert(sizeof(MalumVertex) == offsetof(MalumMeshVertex, u), "Compact ver
     int _uifDirty;
     uint32_t _resSlot;
     uint64_t _resId;
+    BOOL _rvInTable; /* shaders may find it by its gpuResourceID */
     uint32_t _ioLockOpts;
     NSUInteger _width, _height, _pitch, _pixelFormat, _bytesLen;
     void *_contents;
@@ -728,6 +729,14 @@ static inline uint64_t rv_tex_gen(MalumV3DTexture *t) {
     NSUInteger _argOff;
     NSString *_label;
     uint8_t _scratch[256];
+    /* where the fields lie (mf_air_argument_fields, or packed from MTLArgumentDescriptors); none: 8 bytes each, by number */
+    struct mf_air_field *_fields;
+    int _fieldCount;
+    uint32_t _fieldBytes, _fieldAlign;
+    id _function; /* whose buffer it fills, then the way to it through other buffers */
+    NSUInteger _bufferIndex;
+    uint32_t _path[4];
+    unsigned _depth;
 }
 - (id)device;
 - (NSUInteger)encodedLength;
@@ -856,6 +865,7 @@ struct RvFcVal {
 @interface MalumV3DDepthStencilState : NSObject {
   @public
     RavynV3DMTLDevice *_device;
+    NSString *_label;
     BOOL _depthWrite;
     /* MTLDepthStencilDescriptor (application render pipelines) */
     uint8_t _depthCompare; /* MTLCompareFunction */
@@ -868,6 +878,7 @@ struct RvFcVal {
 @interface MalumV3DSamplerState : NSObject {
   @public
     RavynV3DMTLDevice *_device;
+    NSString *_label;
     int _rvValid, _rvNormalized, _rvLinear;
     /* full descriptor (compute kernels sample through mfcs): MTLSamplerMinMagFilter,
      * MTLSamplerAddressMode, MTLSamplerBorderColor, MTLSamplerMipFilter */
@@ -879,6 +890,7 @@ struct RvFcVal {
     uint8_t _rvAniso;
 }
 - (id)device;
+- (uint64_t)gpuResourceID;
 @end
 
 @interface MalumV3DHeap : NSObject {
@@ -1760,6 +1772,10 @@ static inline void malum_assign_retained(id *slot, id obj, const char *clsName) 
     if (old) [old release];
 }
 
+struct rv_mirror_set;
+static void rv_app_sampler(struct mfcs_sampler *ms, id so);
+static void rv_app_shader_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mir);
+static BOOL rv_buf_gpu(MalumV3DBuffer *b, uint32_t *handle, uint32_t *va);
 static uint64_t texture_resource_id(MalumV3DTexture *texture) {
     if (!texture) return 0;
     malum_tex_lock();
@@ -1774,6 +1790,10 @@ static uint64_t texture_resource_id(MalumV3DTexture *texture) {
 
 static void retire_texture(MalumV3DTexture *texture) {
     if (!texture) return;
+#ifdef MALUM_HOST_TABLE_TEXTURE
+    if (texture->_rvInTable) MALUM_HOST_TABLE_TEXTURE(malum_texture_slot(texture->_resId), NULL, NULL);
+    texture->_rvInTable = NO;
+#endif
     malum_tex_lock();
     malum_retire_texture(&textures, texture->_resId, texture);
     texture->_resId = texture->_resSlot = 0;
@@ -4567,7 +4587,16 @@ static void *rv_buf_null_getter(id self, SEL cmd) {
     return rv_buf_cpu(self);
 }
 - (NSUInteger)length { return _length; }
-- (uint64_t)gpuAddress { return _gpuVa ? (uint64_t)_gpuVa : (uint64_t)(uintptr_t)_contents; }
+- (uint64_t)gpuAddress {
+#ifdef MALUM_HOST_BUFFER_ADDRESS
+    uint32_t handle = 0, va = 0;
+    if (rv_buf_gpu(self, &handle, &va) && handle != _mirHandle) {
+        const uint64_t address = MALUM_HOST_BUFFER_ADDRESS(handle);
+        if (address) return address + (_rvHeap ? _rvHeapOff : 0);
+    }
+#endif
+    return _gpuVa ? (uint64_t)_gpuVa : (uint64_t)(uintptr_t)_contents;
+}
 /* MPSGraphTensorData asks buffers for their surface (Geekbench GPU crashed on the missing
  * selector). Only newBufferWithIOSurface: buffers have one; the rest answer NULL, like Apple's. */
 - (void *)iosurface {
@@ -4892,7 +4921,18 @@ static void rv_mirror_free(struct rv_mirror_set *ms) {
     [super dealloc];
 }
 - (uint64_t)gpuResourceID {
-    return texture_resource_id(self);
+    const uint64_t number = texture_resource_id(self);
+#ifdef MALUM_HOST_TABLE_TEXTURE
+    if (!__atomic_exchange_n(&_rvInTable, YES, __ATOMIC_ACQ_REL)) {
+        struct rv_mirror_set mirrors;
+        struct mfcs_texture t;
+        memset(&mirrors, 0, sizeof(mirrors));
+        rv_app_shader_tex(&t, self, &mirrors);
+        MalumV3DTexture *root = rv_tex_root(self);
+        MALUM_HOST_TABLE_TEXTURE(malum_texture_slot(number), &t, root ? &root->_contentGen : NULL);
+    }
+#endif
+    return number;
 }
 - (void)didModifyData { }
 - (void *)iosurface { return _iosurface; }
@@ -5261,6 +5301,22 @@ static unsigned malum_fc_size(NSUInteger type) {
         if (type >= k[i].dt && type < k[i].dt + 4u) return k[i].esz * (unsigned)(type - k[i].dt + 1u);
     return 0;
 }
+/* Bytes of a constant in an argument buffer, where vectors of three are as large as those of four; 0: not known. */
+static uint32_t malum_argument_constant(NSUInteger type, uint32_t *align) {
+    const bool half = type >= 20 && type <= 28;
+    if ((type >= 7 && type <= 15) || half) { /* matrices: columns 2 to 4, rows 2 to 4 */
+        const uint32_t k = (uint32_t)(type - (half ? 20 : 7)), columns = k / 3 + 2, rows = k % 3 + 2;
+        *align = (rows == 2 ? 2u : 4u) * (half ? 2u : 4u);
+        return columns * *align;
+    }
+    static const uint8_t first[] = {3, 16, 29, 33, 37, 41, 45, 49, 53, 81, 85, 121};
+    const uint32_t size = malum_fc_size(type);
+    uint32_t lanes = 1;
+    for (size_t i = 0; i < sizeof(first); ++i)
+        if (type >= first[i] && type < first[i] + 4u) lanes = (uint32_t)type - first[i] + 1;
+    *align = lanes == 3 ? size / 3 * 4 : size;
+    return *align;
+}
 static uint32_t malum_fc_raw(const void *data, NSUInteger type) {
     uint32_t v = 0;
     if (!data) return 0;
@@ -5464,8 +5520,80 @@ static int rv_cs_selftest(const char *fn) {
 }
 @end
 
+/* nil and a line in the log if the function has no such buffer. */
+static id malum_argument_encoder(id device, id function, NSUInteger buffer, const uint32_t *path, unsigned depth) {
+    id air = [function respondsToSelector:@selector(bitcodeData)] ? [function bitcodeData] : nil;
+    char why[240] = "the function has no AIR";
+    MalumV3DArgumentEncoder *e = [[MalumV3DArgumentEncoder alloc] init];
+    e->_device = device;
+    e->_fieldCount = [air length] ? mf_air_argument_fields([air bytes], [air length], [[function name] UTF8String], (uint32_t)buffer, path, depth, &e->_fields,
+                                                           &e->_fieldBytes, &e->_fieldAlign, why, sizeof(why))
+                                  : 0;
+    if (e->_fieldCount <= 0) {
+        malum_public_log(why);
+        e->_fieldCount = 0;
+        [e release];
+        return nil;
+    }
+    e->_function = [function retain];
+    e->_bufferIndex = buffer;
+    e->_depth = depth;
+    for (unsigned i = 0; i < depth; ++i) e->_path[i] = path[i];
+    return e;
+}
+
+/* An application's functions are Metal's own objects. For an argument encoder they ask the device's compiler for a record in a private format; the
+ * layout is in the function's AIR as well, so for functions of this device these methods answer themselves. */
+extern void *class_replaceMethod(id cls, SEL name, void *imp, const char *types);
+extern const char *method_getTypeEncoding(void *method);
+extern SEL sel_registerName(const char *name);
+@interface NSObject (MalumArgumentHints)
+- (id)newArgumentEncoderWithBufferIndex:(NSUInteger)index;
+- (NSUInteger)index;
+- (NSUInteger)constantBlockAlignment;
+@end
+static struct {
+    const char *name;
+    BOOL reflects; /* the argument after the index is where a reflection goes */
+    void *before;
+} malum_encoder_methods[] = {{"newArgumentEncoderWithBufferIndex:", NO, NULL},
+                             {"newArgumentEncoderWithBufferIndex:pipelineLibrary:", NO, NULL},
+                             {"newArgumentEncoderWithBufferIndex:reflection:", YES, NULL},
+                             {"newArgumentEncoderWithBufferIndex:reflection:binaryArchives:", YES, NULL},
+                             {"newArgumentEncoderWithBufferIndex:reflection:pipelineLibrary:", YES, NULL},
+                             {"newArgumentEncoderWithBufferIndex:reflection:functionReflection:", YES, NULL}};
+static id malum_new_argument_encoder(id self, SEL cmd, NSUInteger index, void *a, void *b) {
+    for (size_t i = 0; i < sizeof(malum_encoder_methods) / sizeof(malum_encoder_methods[0]); ++i) {
+        if (strcmp(sel_getName(cmd), malum_encoder_methods[i].name)) continue;
+        if (![[self device] isKindOfClass:[RavynV3DMTLDevice class]])
+            return ((id (*)(id, SEL, NSUInteger, void *, void *))malum_encoder_methods[i].before)(self, cmd, index, a, b);
+        if (malum_encoder_methods[i].reflects && a) *(id *)a = nil;
+        return malum_argument_encoder([self device], self, index, NULL, 0);
+    }
+    return nil;
+}
+static void malum_take_argument_encoders(void) {
+    static int taken;
+    id cls = objc_getClass("_MTLFunction");
+    if (!cls || __sync_lock_test_and_set(&taken, 1)) return;
+    for (size_t i = 0; i < sizeof(malum_encoder_methods) / sizeof(malum_encoder_methods[0]); ++i) {
+        const SEL sel = sel_registerName(malum_encoder_methods[i].name);
+        void *method = class_getInstanceMethod(cls, sel);
+        if (!method) continue;
+        malum_encoder_methods[i].before = method_getImplementation(method);
+        class_replaceMethod(cls, sel, (void *)malum_new_argument_encoder, method_getTypeEncoding(method));
+    }
+}
+
 static uint8_t *argument_field(MalumV3DArgumentEncoder *encoder, NSUInteger index) {
     MalumV3DBuffer *buffer = encoder->_argBuf;
+    for (int i = 0; buffer && i < encoder->_fieldCount; ++i) {
+        const struct mf_air_field *f = &encoder->_fields[i];
+        if (index < f->index || index - f->index >= f->count) continue;
+        const NSUInteger at = encoder->_argOff + f->offset + (index - f->index) * f->stride;
+        return at < buffer->_length && buffer->_length - at >= f->stride ? (uint8_t *)buffer->_contents + at : NULL;
+    }
+    if (encoder->_fieldCount) return NULL;
     return buffer ? malum_argument_slot(buffer->_contents, buffer->_length, encoder->_argOff, index) : NULL;
 }
 
@@ -5476,14 +5604,23 @@ static uint8_t *argument_field(MalumV3DArgumentEncoder *encoder, NSUInteger inde
 - (void)dealloc {
     if (_argBuf) [_argBuf release];
     if (_label) [_label release];
+    if (_function) [_function release];
+    free(_fields);
     [super dealloc];
 }
 - (id)device { return _device; }
 - (NSUInteger)encodedLength {
-    return MALUM_ARGUMENT_BYTES;
+    return _fieldCount ? _fieldBytes : MALUM_ARGUMENT_BYTES;
 }
 - (NSUInteger)alignment {
-    return MALUM_ARGUMENT_ALIGN;
+    return _fieldCount && _fieldAlign > MALUM_ARGUMENT_ALIGN ? _fieldAlign : MALUM_ARGUMENT_ALIGN;
+}
+- (id)newArgumentEncoderForBufferAtIndex:(NSUInteger)index {
+    if (!_function || _depth == 4) return nil;
+    uint32_t path[4];
+    memcpy(path, _path, sizeof(path));
+    path[_depth] = (uint32_t)index;
+    return malum_argument_encoder(_device, _function, _bufferIndex, path, _depth + 1);
 }
 - (void)setArgumentBuffer:(id)buf offset:(NSUInteger)off {
     malum_assign_retained((id *)&_argBuf, buf, "MalumV3DBuffer");
@@ -5491,7 +5628,7 @@ static uint8_t *argument_field(MalumV3DArgumentEncoder *encoder, NSUInteger inde
     _argOff = off;
 }
 - (void)setArgumentBuffer:(id)buf startOffset:(NSUInteger)off arrayElement:(NSUInteger)el {
-    [self setArgumentBuffer:buf offset:malum_argument_offset(off, el)];
+    [self setArgumentBuffer:buf offset:_fieldCount ? off + el * [self encodedLength] : malum_argument_offset(off, el)];
 }
 - (void)setBuffer:(id)buf offset:(NSUInteger)off atIndex:(NSUInteger)idx {
     uint8_t *field = argument_field(self, idx);
@@ -5511,7 +5648,7 @@ static uint8_t *argument_field(MalumV3DArgumentEncoder *encoder, NSUInteger inde
 }
 - (void)setSamplerState:(id)s atIndex:(NSUInteger)idx {
     uint8_t *field = argument_field(self, idx);
-    if (field) malum_encode(field, s != nil);
+    if (field) malum_encode(field, s ? [(MalumV3DSamplerState *)s gpuResourceID] : 0);
 }
 - (void)setSamplerStates:(const id *)s withRange:(NSRange)r {
     for (NSUInteger i = 0; i < r.length; ++i)
@@ -5555,6 +5692,11 @@ static uint8_t *argument_field(MalumV3DArgumentEncoder *encoder, NSUInteger inde
 @end
 
 @implementation MalumV3DDepthStencilState
+- (void)dealloc {
+    if (_label) [_label release];
+    [super dealloc];
+}
+- (NSString *)label { return _label; }
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
 }
@@ -5562,10 +5704,24 @@ static uint8_t *argument_field(MalumV3DArgumentEncoder *encoder, NSUInteger inde
 @end
 
 @implementation MalumV3DSamplerState
+- (void)dealloc {
+    if (_label) [_label release];
+    [super dealloc];
+}
+- (NSString *)label { return _label; }
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
 }
 - (id)device { return _device; }
+- (uint64_t)gpuResourceID {
+#ifdef MALUM_HOST_TABLE_SAMPLER
+    struct mfcs_sampler s;
+    rv_app_sampler(&s, self);
+    return malum_sampler_tag | MALUM_HOST_TABLE_SAMPLER(&s);
+#else
+    return malum_sampler_tag;
+#endif
+}
 @end
 
 /* a heap is one BO and its buffers are ranges of it, as on Apple's GPUs. Before, every buffer of a
@@ -5987,7 +6143,6 @@ static void rv_event_when(MalumV3DEvent *e, uint64_t at, void (*fn)(void *, uint
 
 /* the blit copies' GPU work (defined with the built-in kernels, MalumBuiltinKernels) */
 static void rv_blit_fail(MalumV3DCommandBuffer *cb, const char *what, const char *why);
-static void rv_app_sampler(struct mfcs_sampler *ms, id so);
 static void rv_app_sampler_lod(struct mfcs_sampler *ms, id so, float lo, float hi);
 static int rv_tex_region_why(MalumV3DTexture *t, NSUInteger slice, NSUInteger level, MTLOrigin o, MTLSize sz,
                              const char *side, char *why, size_t whyLen);
@@ -13631,6 +13786,14 @@ typedef struct {
                 data ? nil : [NSString stringWithUTF8String:err[0] ? err : "out of memory"]);
     if (data) [data release];
 }
+- (void)reflectionWithFunction:(id)fn
+                       options:(NSUInteger)opts
+                          sync:(BOOL)sync
+                binaryArchives:(id)archives
+             completionHandler:(void (^)(NSUInteger, id, id))handler {
+    (void)archives; /* nothing of ours is in them */
+    [self reflectionWithFunction:fn options:opts sync:sync completionHandler:handler];
+}
 @end
 
 @implementation RavynV3DMTLDevice
@@ -15751,6 +15914,7 @@ static void malum_warn_stub_library(void) {
 }
 - (id)newDepthStencilStateWithDescriptor:(id)desc {
     MalumV3DDepthStencilState *dss = [[MalumV3DDepthStencilState alloc] init];
+    dss->_label = [desc respondsToSelector:@selector(label)] ? [[desc label] copy] : nil;
     dss->_device = self; dss->_depthWrite = YES;
     dss->_depthCompare = 7; /* always */
     for (int f = 0; f < 2; ++f) {
@@ -15778,6 +15942,7 @@ static void malum_warn_stub_library(void) {
 }
 - (id)newSamplerStateWithDescriptor:(id)desc {
     MalumV3DSamplerState *s = [[MalumV3DSamplerState alloc] init];
+    s->_label = [desc respondsToSelector:@selector(label)] ? [[desc label] copy] : nil;
     s->_device = self;
     s->_rvNormalized = 1;
     s->_rvLinear = 0;
@@ -16473,10 +16638,45 @@ static const char *rv_cs_desc_refusal(id desc) {
 - (id)newComputePipelineWithDescriptor:(id)desc variant:(void *)v errorMessage:(id *)em {
     (void)desc; (void)v; if (em) *em = nil; return [self newComputePipelineStateWithFunction:nil error:NULL];
 }
+/* Packed as the shader's struct is: in the order of the numbers, each field at its natural alignment. */
 - (id)newArgumentEncoderWithArguments:(id)args {
-    (void)args;
+    const NSUInteger n = args ? [args count] : 0;
     MalumV3DArgumentEncoder *ae = [[MalumV3DArgumentEncoder alloc] init];
     ae->_device = self;
+    ae->_fields = n ? calloc(n, sizeof(*ae->_fields)) : NULL;
+    if (!ae->_fields) {
+        [ae release];
+        return nil;
+    }
+    uint32_t end = 0;
+    ae->_fieldAlign = 8;
+    for (NSUInteger done = 0, last = 0; done < n; ++done) {
+        id next = nil;
+        for (NSUInteger i = 0; i < n; ++i) {
+            id d = [args objectAtIndex:i];
+            if ((!done || (NSUInteger)[d index] > last) && (!next || (NSUInteger)[d index] < (NSUInteger)[next index])) next = d;
+        }
+        const NSUInteger type = next ? [next dataType] : 0, length = next ? [next arrayLength] : 0;
+        const bool resource = type >= 58 && type <= 60; /* MTLDataTypeTexture, Sampler, Pointer */
+        uint32_t align = 8, size = resource ? 8 : malum_argument_constant(type, &align);
+        if (!next || !size) {
+            char why[120];
+            snprintf(why, sizeof(why), next ? "argument encoder: constants of MTLDataType %lu are not known here" : "argument encoder: number used twice", (unsigned long)type);
+            malum_public_log(why);
+            [ae release];
+            return nil;
+        }
+        if (!resource && [next constantBlockAlignment] > align) align = (uint32_t)[next constantBlockAlignment];
+        end = (end + align - 1) / align * align;
+        const uint32_t count = length ? (uint32_t)length : 1;
+        ae->_fields[done] = (struct mf_air_field){(uint32_t)[next index], count, end, size,
+                                                  type == 58 ? MF_AIR_FIELD_TEXTURE : type == 59 ? MF_AIR_FIELD_SAMPLER : type == 60 ? MF_AIR_FIELD_BUFFER : MF_AIR_FIELD_CONSTANT};
+        end += count * size;
+        if (align > ae->_fieldAlign) ae->_fieldAlign = align;
+        last = [next index];
+    }
+    ae->_fieldCount = (int)n;
+    ae->_fieldBytes = (end + ae->_fieldAlign - 1) / ae->_fieldAlign * ae->_fieldAlign;
     return ae;
 }
 - (id)newFunctionWithGLIR:(void *)ir functionType:(NSUInteger)ft { (void)ir; (void)ft; return [[self newDefaultLibrary] newFunctionWithName:nil]; }

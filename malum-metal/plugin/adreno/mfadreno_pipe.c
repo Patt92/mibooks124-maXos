@@ -115,27 +115,43 @@ static bool lower_buffer(nir_builder *b, nir_intrinsic_instr *in, void *data) {
 /* ---- textures and samplers ---- */
 static nir_variable *resource(nir_shader *s, const struct glsl_type *type, unsigned set, unsigned binding, const char *name) {
     nir_foreach_variable_with_modes(v, s, nir_var_uniform)
-        if (v->type == type && v->data.binding == binding) return v;
+        if (v->type == type && v->data.binding == binding && v->data.descriptor_set == set) return v;
     nir_variable *v = nir_variable_create(s, nir_var_uniform, type, name);
     v->data.descriptor_set = set;
     v->data.binding = binding;
     return v;
 }
 
+/* An entry of the table of textures or samplers (mfadreno_table_set), taken from the instruction's offset source. */
+static nir_def *table_entry(nir_builder *b, nir_tex_instr *tex, nir_tex_src_type source, const struct glsl_type *type, unsigned binding, unsigned count) {
+    const int at = nir_tex_instr_src_index(tex, source);
+    if (at < 0) return NULL;
+    nir_def *entry = tex->src[at].src.ssa;
+    if (binding == BIND_TABLE_SAMPLER) entry = nir_iand_imm(b, entry, count - 1u);
+    nir_tex_instr_remove_src(tex, (unsigned)at);
+    const unsigned set = b->shader->info.stage == MESA_SHADER_COMPUTE ? TABLE_KERNEL_SET : TABLE_SET;
+    return &nir_build_deref_array(b, nir_build_deref_var(b, resource(b->shader, glsl_array_type(type, count, 0), set, binding, "table")), entry)->def;
+}
+
 static bool lower_texture(nir_builder *b, nir_tex_instr *tex, void *data) {
-    const unsigned set = *(const unsigned *)data;
+    struct buffers *const s = data;
+    const unsigned set = s->set;
     const nir_alu_type base = nir_alu_type_get_base_type(tex->dest_type);
     b->cursor = nir_before_instr(&tex->instr);
     const struct glsl_type *type = glsl_texture_type(tex->sampler_dim, tex->is_array,
                                                      base == nir_type_int ? GLSL_TYPE_INT : base == nir_type_uint ? GLSL_TYPE_UINT : GLSL_TYPE_FLOAT);
-    nir_deref_instr *t = nir_build_deref_var(b, resource(b->shader, type, set, BIND_TEXTURE + tex->texture_index, "texture"));
+    nir_def *t = table_entry(b, tex, nir_tex_src_texture_offset, type, BIND_TABLE_TEXTURE, TABLE_TEXTURES);
+    if (t) s->st->table = tex->texture_non_uniform = true; /* every thread may name another; undone below where they cannot */
+    else t = &nir_build_deref_var(b, resource(b->shader, type, set, BIND_TEXTURE + tex->texture_index, "texture"))->def;
     const unsigned sampler = tex->sampler_index;
+    const struct glsl_type *const plain = tex->is_shadow ? glsl_bare_shadow_sampler_type() : glsl_bare_sampler_type();
+    nir_def *p = table_entry(b, tex, nir_tex_src_sampler_offset, plain, BIND_TABLE_SAMPLER, TABLE_SAMPLERS);
+    if (p) s->st->table = tex->sampler_non_uniform = true;
     if (nir_tex_instr_need_sampler(tex)) {
-        nir_deref_instr *p = nir_build_deref_var(b, resource(b->shader, tex->is_shadow ? glsl_bare_shadow_sampler_type() : glsl_bare_sampler_type(), set,
-                                                              BIND_SAMPLER + sampler, "sampler"));
-        nir_tex_instr_add_src(tex, nir_tex_src_sampler_deref, &p->def);
+        if (!p) p = &nir_build_deref_var(b, resource(b->shader, plain, set, BIND_SAMPLER + sampler, "sampler"))->def;
+        nir_tex_instr_add_src(tex, nir_tex_src_sampler_deref, p);
     }
-    nir_tex_instr_add_src(tex, nir_tex_src_texture_deref, &t->def);
+    nir_tex_instr_add_src(tex, nir_tex_src_texture_deref, t);
     tex->texture_index = tex->sampler_index = 0;
     return true;
 }
@@ -239,7 +255,8 @@ nir_shader *mfadreno_from_air(const void *bitcode, size_t size, const char *name
     nir_shader_intrinsics_pass(s, lower_buffer, nir_metadata_control_flow, &buffers);
     const nir_lower_tex_options flat = {.lower_1d = true};
     NIR_PASS(_, s, nir_lower_tex, &flat);
-    nir_shader_tex_pass(s, lower_texture, nir_metadata_control_flow, &buffers.set);
+    nir_shader_tex_pass(s, lower_texture, nir_metadata_control_flow, &buffers);
+    if (st->table) NIR_PASS(_, s, nir_opt_non_uniform_access);
     for (unsigned i = 0; i < air->inline_sampler_count; ++i) mfcpu_inline_sampler(air->inline_sampler_bits[i], &st->inline_samplers[i]);
     nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
     return s;

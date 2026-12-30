@@ -37,6 +37,14 @@ int mf_air_resolve_constants(const void *bitcode, size_t size, const struct mf_a
     return -1;
 }
 
+int mf_air_argument_fields(const void *bitcode, size_t size, const char *name, uint32_t buffer, const uint32_t *path, unsigned depth,
+                           struct mf_air_field **out, uint32_t *bytes, uint32_t *align, char *err, size_t err_size) {
+    (void)bitcode, (void)size, (void)name, (void)buffer, (void)path, (void)depth;
+    *out = NULL, *bytes = *align = 0;
+    reason(err, err_size);
+    return -1;
+}
+
 // --- memory registry (cpu_bo.c): nothing to register for, so nothing is accepted ---
 uint32_t mfcpu_mem_register(void *host, uint64_t length, uint32_t *va) {
     (void)host, (void)length;
