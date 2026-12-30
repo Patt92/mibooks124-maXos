@@ -248,6 +248,9 @@ B26C62 = KernelBuild(
         _patch("xart_gated_load", 0xFFFFFE0008ACC218, 0x97FFFCD0, 0xD503201F),
         _patch("xart_gated_save", 0xFFFFFE0008ACC2B8, 0x97FFFD7D, 0xD503201F),
         _patch("image4", 0xFFFFFE000845E2CC, 0x94003509, 0xD503201F),
+        # AppleImage4 has no crypto accelerator here and says EAGAIN for ever: mobileassetd then kept a core busy, asking again and again
+        # for the nonce of a Siri asset. ENOTSUP instead: the request still fails, but once.
+        _patch("image4_no_accelerator", 0xFFFFFE000846CAC4, 0x52800473, 0x528005B3),
     ),
     gicv3_group0=((0xFFFFFE0007FCA12C, 0xD518C87F), (0xFFFFFE0007FCA14C, 0xD518CCC8)),
     reset_vector=(0xFFFFFE0009F08414, 0x92401DE0, 0x92781DE0),
