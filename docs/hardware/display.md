@@ -9,8 +9,12 @@
 | Dimming with Fn+F4 and Fn+F5 in 17 steps | ✅ |
 | Brightness kept over a restart | ✅ |
 | External display over USB-C, also through a dock, up to 3440 × 1440 at 100 Hz | ✅ |
-| Rates that need compression or all four lanes (3440 × 1440 at 165 Hz) | ❌ |
-| More than one external display, sound over DisplayPort | ❌ |
+| Plugged and pulled at any time, either way round | ✅ |
+| Arrange dialog in System Settings | ⚠️ works, but can stay empty for up to two minutes |
+| 1920 × 1080 at 120 Hz | ⚠️ offered to macOS, untested |
+| 3440 × 1440 above 100 Hz | ❌ needs compression (DSC) or all four lanes |
+| Sound over DisplayPort | ❌ not built yet |
+| More than one external display | ❌ not built yet, untested |
 
 ## How it works
 
@@ -51,6 +55,11 @@
 - **Switching off:** the link goes idle before the picture stops; one whose picture breaks off sends nothing any more. Its registers are touched only while its
   clock runs, otherwise the machine stops with a system error.
 - **Start:** the Apple logo comes from the IPSW ([bootlogo.py](../../malum-xlate/bootlogo.py)). A panic takes the panel back and shows its text.
+
+## Known issues
+
+- **Arrange dialog:** right after opening, its area can be small and empty, and the log says "No main display found" (DisplaysExt). The displays appear by
+  themselves within about two minutes; an arrangement made before stays in effect. The cause is not known.
 
 ## Settings
 
