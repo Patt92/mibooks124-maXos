@@ -49,7 +49,7 @@ display at 100 Hz.
 - **1D textures** are 2D ones of height 1. **sRGB textures** cannot be written by the GPU, so a compute function encodes the values itself and writes plain ones.
 - **A trap in Mesa's compiler** does not end the program, but nothing more is compiled for the GPU then, as a lock may be held. The log has the addresses in
   the bundle, for llvm-nm.
-- **4 samples:** the samples live in an image of the driver, and the average goes to the resolve texture. Samples and depth that a pass keeps stay in that image for the next pass, until the texture's memory is given back; they are never written to the memory itself. If the CPU has to draw a pass in between, the samples in the image are dropped.
+- **4 samples:** the samples live in an image of the driver, and the average goes to the resolve texture. Samples and depth that a pass keeps stay in that image for the next pass, until the texture's memory is given back; they are never written to the memory itself. If the CPU has to draw a pass in between, the samples in the image are dropped, and a pass that wants them is refused. A new texture holds zeros, so a first pass that loads it starts with those.
 - **Addresses in buffers:** `gpuAddress` is the address at which the GPU sees the buffer; its import then stays until the buffer goes. A shader reads such an address like any other value and follows it (`AV_PTR_GLOBAL` in [air2nir.c](../../malum-metal/air/air2nir.c)). The low 12 bits of a `gpuResourceID` are the entry of one table of all textures or samplers whose number a program has asked for; the table is a descriptor set, written again for each pass whose functions use it. Textures to write have entries of their own there, only for what the encoder declared with `useResource:usage:`, 16 at most; of textures inside a heap declared as a whole nothing is known, so writes to them are lost. The CPU cannot follow any of this: these functions run on the GPU or not at all.
 - **Joined passes:** a pass of 4 samples that goes on with the samples and depth of the one before is drawn together with it, so they stay in tile memory
   ([mfcpu_join.c](../../malum-metal/plugin/cpu/mfcpu_join.c)). Maps draws its frames like that.
@@ -117,6 +117,9 @@ While it is resized, the program's own layout takes most of the time.
 Letters in `/private/tmp/malum_gpu_knobs` switch on checks. With C every draw is made on GPU and CPU, and one that differs is written to
 `/private/tmp/mfdraw-PID-N.bin`; the program built by [build-adreno-replay.py](../../scripts/build-adreno-replay.py) repeats it and names the first shader value
 that differs (`replay FILE probe`). With K the CPU computes every dispatch again and differences are logged.
+With X the AIR of pipelines and kernels is written to `/private/tmp/mfair`, under the numbers and addresses the log gives. With N the log says how many pixels every
+large pass has lit, and the first 80 pictures go to `/private/tmp/mfpass`. After a hang the log names the submission and its draws. The system log takes only the
+first few hundred lines of a program; `MFCPU_LOG=FILE` in its environment has up to 1 MB.
 
 `scripts/build-turnip.py --sdk build/MacOSX.sdk --tests` builds Turnip and the programs `adreno-test` and `turnip-test` for the device.
 `tests/adreno/pass_test.m` draws masks, 4x MSAA, kept depth and combined depth and stencil on the device; `argument_table_test.m` fills argument buffers by hand, with arrays and empty entries; `argument_test.m` has shaders follow addresses and texture numbers out of buffers; `conformance_test.m` lists the methods of Metal's protocols that the driver's objects lack through a given bundle.

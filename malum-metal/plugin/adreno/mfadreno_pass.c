@@ -6,7 +6,9 @@
 #include "mfcpu_render.h"
 #include "../../pixels.h"
 
+#include <mach/mach.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -62,6 +64,9 @@ static struct job {
     VkDescriptorSet table; /* of all textures and samplers buffers may name; written again for every pass that uses it */
     struct mfcpu_recorded_draw *draws; /* of a pass that may run later: held until it has */
     uint32_t ndraws;
+    const struct mfcpu_recorded_draw *shown; /* for mfadreno_report_failed: what the job is */
+    uint32_t nshown;
+    char what[160];
 } jobs[MFADRENO_JOBS];
 static uint64_t cleaned; /* jobs whose objects are gone */
 static bool failed;      /* since mfadreno_finish */
@@ -507,7 +512,8 @@ static VkRect2D area(const struct mfrp_pass *pass) {
     const uint32_t w = pass->d.width, h = pass->d.height;
     uint32_t x0 = w, y0 = h, x1 = 0, y1 = 0;
     for (unsigned i = 0; i < MFRP_MAX_RTS; ++i)
-        if (pass->color[i].p && (pass->d.color[i].load == 2 || pass->d.samples == 4)) return (VkRect2D){{0, 0}, {w, h}}; /* 4 samples: resolves all */
+        if (pass->color[i].p && pass->d.color[i].load == 2) return (VkRect2D){{0, 0}, {w, h}};
+    if (pass->d.samples == 4) return (VkRect2D){{0, 0}, {w, h}}; /* resolves all, and may start with zeros */
     if ((kept(&pass->d.depth) && pass->d.depth.load == 2) || (kept(&pass->d.stencil) && pass->d.stencil.load == 2)) return (VkRect2D){{0, 0}, {w, h}};
     for (uint32_t i = 0; i < pass->rec_count; ++i) {
         const struct mfrp_draw_state *st = &pass->rec[i].st;
@@ -605,12 +611,16 @@ static bool target_4x(struct recorder *r, unsigned i, VkFormat format, uint32_t 
     const struct mfrp_pass *pass = r->pass;
     const struct mfrp_attachment *c = &pass->d.color[i];
     struct mfadreno_image image;
-    bool known = false;
-    if (c->load == 1 || c->store ? !mfadreno_kept_image(format, pass->d.width, pass->d.height, c->handle, c->offset, r->serial, &known, &image)
+    enum mfadreno_kept held = KEPT_LOST;
+    if (c->load == 1 || c->store ? !mfadreno_kept_image(format, pass->d.width, pass->d.height, c->handle, c->offset, c->load == 1, r->serial, &held, &image)
                                  : !mfadreno_scratch_image(format, pass->d.width, pass->d.height, MFCS_TEX_2D, 1, 1, 0, USE_ATTACHMENT_4X, r->serial, &image))
         return refuse(r, "no memory for a target of 4 samples");
-    if (c->load == 1 && !known) return refuse(r, "loads 4 samples per pixel that no pass on the GPU left");
-    if (known)
+    if (c->load == 1 && held == KEPT_LOST) return refuse(r, "loads 4 samples per pixel that no pass on the GPU left");
+    if (c->load == 1 && held == KEPT_FRESH) {
+        a->loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        memset(&a->clearValue, 0, sizeof(a->clearValue));
+    }
+    if (held == KEPT_KNOWN)
         image_barrier(r, image.image, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                       VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
     r->target_views[i] = image.view;
@@ -716,13 +726,13 @@ static bool depth_targets(struct recorder *r, VkRect2D at, VkRenderingAttachment
     const struct mfrp_attachment *const memory = d->pixel_format ? d : t;
     const bool ms = r->pass->d.samples == 4, loaded = (*has_z && d->load == 1) || (*has_s && t->load == 1);
     const bool stays = ms && memory->handle && (loaded || kept(d) || kept(t));
-    bool known = false;
-    if (stays ? !mfadreno_kept_image(zs_format(r->pass), r->pass->d.width, r->pass->d.height, memory->handle, memory->offset, r->serial, &known, &image)
+    enum mfadreno_kept held = KEPT_LOST;
+    if (stays ? !mfadreno_kept_image(zs_format(r->pass), r->pass->d.width, r->pass->d.height, memory->handle, memory->offset, loaded, r->serial, &held, &image)
               : !mfadreno_scratch_image(zs_format(r->pass), r->pass->d.width, r->pass->d.height, MFCS_TEX_2D, 1, 1, 0, ms ? USE_ATTACHMENT_4X : USE_ATTACHMENT, r->serial,
                                         &image))
         return refuse(r, "no memory for depth");
-    if (ms && loaded && !known) return refuse(r, "loads depth of 4 samples that no pass on the GPU left");
-    if (known)
+    if (ms && loaded && held == KEPT_LOST) return refuse(r, "loads depth of 4 samples that no pass on the GPU left");
+    if (held == KEPT_KNOWN)
         zs_barrier(r, image.image, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                    VK_ACCESS_TRANSFER_WRITE_BIT);
     else
@@ -738,9 +748,11 @@ static bool depth_targets(struct recorder *r, VkRect2D at, VkRenderingAttachment
     *s = *z;
     if (d->load == 1) z->loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
     if (t->load == 1) s->loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    const bool fresh = ms && loaded && held == KEPT_FRESH;
+    if (fresh) z->loadOp = s->loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     if (r->zs[0].image || (stays && kept(d))) z->storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     if (r->zs[1].image || (stays && kept(t))) s->storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    z->clearValue.depthStencil.depth = d->load == 2 ? (float)d->clear[0] : 1.0f;
+    z->clearValue.depthStencil.depth = d->load == 2 ? (float)d->clear[0] : fresh && d->load == 1 ? 0.0f : 1.0f;
     s->clearValue.depthStencil.stencil = t->load == 2 ? (uint32_t)t->clear[1] : 0;
     return true;
 }
@@ -844,6 +856,22 @@ static bool record(struct recorder *r, VkRect2D at) {
     return end_commands(r);
 }
 
+/* What the GPU did not get through. Their jobs are not cleaned before their numbers have ended. */
+void mfadreno_report_failed(uint64_t first, uint32_t count) {
+    for (uint32_t k = 0; k < count; ++k) {
+        const struct job *const j = &jobs[(first + k) % MFADRENO_JOBS];
+        mfcpu_log("GPU: failed submission, part %u of %u: %s", k + 1u, count, j->what);
+        for (uint32_t i = 0; i < j->nshown && i < 48; ++i) {
+            const struct mfrp_draw_state *st = &j->shown[i].st;
+            const struct mfrp_draw *dr = &j->shown[i].dr;
+            mfcpu_log("GPU:   draw %u: %s (%p), primitive %u, %u %s from %u, %u instances from %u, base vertex %d, scissor %u %ux%u+%u+%u", i,
+                      st->pipeline->name, (const void *)st->pipeline, dr->primitive, dr->vertex_count, dr->indexed ? "indices" : "vertices",
+                      dr->vertex_start, dr->instance_count, dr->base_instance, dr->base_vertex, st->has_scissor, st->scissor[2], st->scissor[3],
+                      st->scissor[0], st->scissor[1]);
+        }
+    }
+}
+
 static void clean(struct job *j);
 /* Clears up after the first n jobs, which have ended. */
 static void clean_to(uint64_t n) {
@@ -930,6 +958,78 @@ static void clean(struct job *j) {
     for (unsigned i = 0; i < MAX_POOLS && j->pools[i]; ++i) (void)vk.ResetDescriptorPool(vk.device, j->pools[i], 0);
 }
 
+/* For diagnostics: another thread may give the memory back meanwhile. */
+static bool peek(uint32_t handle, uint64_t offset, void *to, size_t bytes) {
+    const uint8_t *p = mfcpu_mem_host(handle, offset, bytes, NULL);
+    vm_size_t got = 0;
+    return p && vm_read_overwrite(mach_task_self(), (vm_address_t)p, bytes, (vm_address_t)to, &got) == KERN_SUCCESS && got == bytes;
+}
+/* Knob N: what a pass left in its first target. The first 80 large ones are written to /private/tmp/mfpass. */
+static void tell_pass(const struct mfrp_pass *pass) {
+    static uint32_t told, kept_files;
+    const struct mfrp_attachment *c = &pass->d.color[0];
+    const bool ms = pass->d.samples == 4;
+    const uint32_t handle = ms ? c->resolve_handle : c->handle, pitch = ms ? c->resolve_pitch : c->pitch, bpp = mfcpu_format_bytes(c->pixel_format);
+    const uint64_t offset = ms ? c->resolve_offset : c->offset, bytes = (uint64_t)pitch * pass->d.height;
+    if (pass->d.width < 256 || !handle || !bpp || told++ >= 2000) return;
+    uint8_t *copy = malloc(bytes);
+    uint64_t lit = 0;
+    if (copy && peek(handle, offset, copy, bytes))
+        for (uint32_t y = 0; y < pass->d.height; ++y)
+            for (uint32_t x = 0; x < pass->d.width; ++x) {
+                const uint8_t *at = copy + (uint64_t)y * pitch + (uint64_t)x * bpp;
+                lit += at[0] || (bpp > 1 && at[1]) || (bpp > 2 && at[2]);
+            }
+    const uint32_t n = lit && kept_files < 80 ? ++kept_files : 0;
+    mfcpu_log("GPU: pass into %u+%llu: %ux%u format %u, %u samples, load %u, %u draws, %llu pixels lit, file %u", handle, (unsigned long long)offset,
+              pass->d.width, pass->d.height, c->pixel_format, pass->d.samples, c->load, pass->rec_count, (unsigned long long)lit, n);
+    for (uint32_t i = 0; i < pass->rec_count && i < 6; ++i) {
+        const struct mfrp_draw *dr = &pass->rec[i].dr;
+        const struct mfrp_draw_state *st = &pass->rec[i].st;
+        const struct mfadreno_program *p = st->pipeline->gpu;
+        mfcpu_log("GPU:   %p: %u %s, %u instances, primitive %u, scissor %u %ux%u+%u+%u, viewport %g %g %g %g, blend %u mask %u, table %u", (const void *)st->pipeline, dr->vertex_count,
+                  dr->indexed ? "indices" : "vertices", dr->instance_count, dr->primitive, st->has_scissor, st->scissor[2], st->scissor[3], st->scissor[0],
+                  st->scissor[1], (double)st->viewport[0], (double)st->viewport[1], (double)st->viewport[2], (double)st->viewport[3], st->pipeline->d.color[0].blend,
+                  st->pipeline->d.color[0].write_mask, p ? p->fs.table : 9);
+    }
+    if (n) {
+        char path[128];
+        mkdir("/private/tmp/mfpass", 0777);
+        snprintf(path, sizeof(path), "/private/tmp/mfpass/%03u-%ux%u-%u-%u.raw", n, pass->d.width, pass->d.height, c->pixel_format, pitch);
+        FILE *f = fopen(path, "wb");
+        if (f) {
+            fwrite(copy, 1, bytes, f);
+            fclose(f);
+        }
+    }
+    free(copy);
+}
+/* Diagnostics (knob N): whether anything but zero is in the textures a kernel can find by their number, and which ones it may write. */
+static void tell_textures(const struct mfadreno_program *p, const struct mfcs_bindings *b, const uint32_t groups[3]) {
+    static uint32_t told;
+    if (!p->vs.table || told++ >= 300) return;
+    mfcpu_log("GPU: kernel %p, %ux%u groups, writes out of buffers %u, %u declared", (const void *)p, groups[0], groups[1], p->vs.table_stored,
+              b->table_stored_count);
+    struct mfcs_texture t;
+    for (uint32_t slot = 1; mfadreno_table_texture(&slot, &t); ++slot) {
+        const uint32_t bpp = mfcpu_format_bytes(t.pixel_format);
+        bool stored = false;
+        for (uint32_t i = 0; i < b->table_stored_count && i < MFCS_MAX_TABLE_STORED; ++i) stored |= b->table_stored[i] == slot;
+        uint32_t lit = 0;
+        for (uint32_t i = 0; i < 256 && bpp; ++i) {
+            const uint32_t x = (i % 16u) * t.width / 16u + t.width / 32u, y = (i / 16u) * t.height / 16u + t.height / 32u;
+            uint8_t at[16] = {0};
+            peek(t.handle, t.offset + (uint64_t)y * t.pitch + (uint64_t)x * bpp, at, bpp);
+            for (uint32_t k = 0; k < MIN(bpp, 3u); ++k)
+                if (at[k]) {
+                    ++lit;
+                    break;
+                }
+        }
+        if (stored || t.width >= 256) mfcpu_log("GPU:   texture %u%s: %ux%u format %u kind %u, %u of 256 points lit", slot, stored ? " (written)" : "", t.width, t.height, t.pixel_format, t.kind, lit);
+    }
+}
+
 int mfadreno_kernel_run(const struct mfadreno_program *p, const struct mfcs_bindings *b, const uint32_t groups[3], const uint32_t grid[3], char *why,
                         size_t why_size) {
     /* bind_stage takes a render stage's bindings, with which a compute function's begin */
@@ -960,11 +1060,15 @@ int mfadreno_kernel_run(const struct mfadreno_program *p, const struct mfcs_bind
         for (unsigned i = 0; i < r->nstored; ++i)
             vk.CmdCopyImageToBuffer(r->cb, r->stored[i].image, VK_IMAGE_LAYOUT_GENERAL, r->stored[i].buffer, 1, &r->stored[i].copy);
         if (end_commands(r)) {
+            struct job *const j = job_of(r);
+            snprintf(j->what, sizeof(j->what), "compute program %p, %ux%ux%u threadgroups", (const void *)p, groups[0], groups[1], groups[2]);
+            j->nshown = 0;
             mfadreno_line_add(r->cb, false);
             uint64_t us = 0;
             const VkResult v = mfadreno_line_result(mfadreno_line_queued() - 1u, &us);
             result = v == VK_SUCCESS ? 1 : -1;
             if (result < 0) snprintf(why, why_size, "GPU: %d", v);
+            if (mfadreno_knob('N')) tell_textures(p, b, groups);
         }
     }
     if (r) mfadreno_images_done(r->serial, result == 1);
@@ -979,8 +1083,8 @@ void mfadreno_kernel_writes(const struct mfadreno_program *p, uint32_t *textures
 
 /* The CPU draws the pass: the samples in the images are not what its memory holds after that. */
 static void kept_lost(const struct mfrp_pass_desc *d) {
-    for (unsigned i = 0; d->samples == 4 && i < MFRP_MAX_RTS; ++i) mfadreno_kept_lost(d->color[i].handle);
-    if (d->samples == 4) mfadreno_kept_lost(d->depth.handle), mfadreno_kept_lost(d->stencil.handle);
+    for (unsigned i = 0; d->samples == 4 && i < MFRP_MAX_RTS; ++i) mfadreno_kept_lost(d->color[i].handle, d->color[i].offset);
+    if (d->samples == 4) mfadreno_kept_lost(d->depth.handle, d->depth.offset), mfadreno_kept_lost(d->stencil.handle, d->stencil.offset);
 }
 
 int mfadreno_pass_run(struct mfrp_pass *pass, char *why, size_t why_size) {
@@ -995,6 +1099,8 @@ int mfadreno_pass_run(struct mfrp_pass *pass, char *why, size_t why_size) {
     const VkRect2D at = area(pass);
     if (!at.extent.width) return 1; /* changes nothing */
     int result = 0;
+    const bool telling = mfadreno_knob('N');
+    if (telling) pass->later = false;
     mfadreno_lock();
     struct recorder *const r = begin(pass, why, why_size);
     const uint64_t t0 = mfcpu_now_us();
@@ -1010,9 +1116,14 @@ int mfadreno_pass_run(struct mfrp_pass *pass, char *why, size_t why_size) {
             pass->rec_count = pass->rec_cap = 0;
             r->pass = NULL;
         }
+        snprintf(j->what, sizeof(j->what), "pass %ux%u, format %u, %u samples, %u draws", pass->d.width, pass->d.height, pass->d.color[0].pixel_format,
+                 pass->d.samples, pass->later ? j->ndraws : pass->rec_count);
+        j->shown = pass->later ? j->draws : pass->rec;
+        j->nshown = pass->later ? j->ndraws : pass->rec_count;
         mfadreno_line_add(r->cb, pass->later);
         uint64_t us = 0;
         const VkResult v = pass->later ? VK_SUCCESS : mfadreno_line_result(mfadreno_line_queued() - 1u, &us);
+        if (telling && v == VK_SUCCESS) tell_pass(pass);
         result = v == VK_SUCCESS ? 1 : -1;
         if (result < 0)
             snprintf(why, why_size, "GPU: pass %ux%u with %u draws failed (%d), first %s", pass->d.width, pass->d.height, pass->rec_count, v,

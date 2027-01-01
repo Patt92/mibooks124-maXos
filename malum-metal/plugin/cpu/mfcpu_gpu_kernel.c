@@ -9,6 +9,7 @@
 
 #include <pthread.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -70,10 +71,20 @@ static void make(const struct mfcpu_gpu_kernel *k, struct variant *v) {
     const uint32_t *t = v->d.threads;
     const bool cached = (v->program = mfadreno_kernel_cached(&v->d)) != NULL;
     if (!cached) v->program = mfadreno_kernel_build(&v->d, err, sizeof(err));
-    if (v->program)
-        mfcpu_log("GPU: kernel %s, %ux%ux%u, %s (%llu us)", k->name, t[0], t[1], t[2], cached ? "from the program cache" : "compiled for the GPU",
+    if (v->program) {
+        mfcpu_log("GPU: kernel %s (%p), %ux%ux%u, %s (%llu us)", k->name, (void *)v->program, t[0], t[1], t[2], cached ? "from the program cache" : "compiled for the GPU",
                   (unsigned long long)(mfcpu_now_us() - t0));
-    else mfcpu_log("CPU: kernel %s, %ux%ux%u, stays on the CPU: %s", k->name, t[0], t[1], t[2], err);
+        if (mfadreno_knob('X')) { /* its AIR, under the address mfadreno_report_failed names */
+            char path[96];
+            mkdir("/private/tmp/mfair", 0777);
+            snprintf(path, sizeof(path), "/private/tmp/mfair/kernel.%p.bc", (void *)v->program);
+            FILE *f = fopen(path, "wb");
+            if (f) {
+                fwrite(k->bitcode, k->size, 1, f);
+                fclose(f);
+            }
+        }
+    } else mfcpu_log("CPU: kernel %s, %ux%ux%u, stays on the CPU: %s", k->name, t[0], t[1], t[2], err);
     __atomic_store_n(&v->state, v->program ? 2 : 3, __ATOMIC_RELEASE);
 }
 

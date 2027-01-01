@@ -104,6 +104,26 @@ static void four_samples(NSUInteger w, NSUInteger h) {
     CHECK(mixed >= h / 4 && mixed <= 4 * (w + h), "%u pixels between the colours", mixed);
     printf("4 samples %lux%lu: %u pixels on the edge\n", (unsigned long)w, (unsigned long)h, mixed);
 }
+/* A new texture of 4 samples whose first pass loads it, as Steam's browser does: it holds zeros, and the second pass finds what the first has drawn. */
+static void fresh_samples(NSUInteger w, NSUInteger h) {
+    id<MTLTexture> ms = texture(MTLPixelFormatBGRA8Unorm, w, h, 4), out = texture(MTLPixelFormatBGRA8Unorm, w, h, 1);
+    id<MTLRenderPipelineState> g = pipeline(@"corner", @"green", MTLPixelFormatBGRA8Unorm, 0, 0, 4), r = pipeline(@"corner", @"red", MTLPixelFormatBGRA8Unorm, 0, 0, 4);
+    if (!g || !r) return;
+    for (int i = 0; i < 2; ++i) {
+        MTLRenderPassDescriptor *d = pass(ms, MTLLoadActionLoad);
+        d.colorAttachments[0].resolveTexture = out;
+        d.colorAttachments[0].storeAction = MTLStoreActionStoreAndMultisampleResolve;
+        run(d, ^(id<MTLRenderCommandEncoder> e) {
+            [e setRenderPipelineState:i ? r : g];
+            if (i) box(e, 0, 0, 1, 1);
+            else box(e, -1, -1, 0, 1);
+        });
+    }
+    const uint32_t left = at(out, 2, h / 2), upper = at(out, w - 3, 2), lower = at(out, w - 3, h - 3);
+    CHECK(left == GREEN && upper == RED && lower == 0, "%08x %08x %08x", left, upper, lower);
+    printf("new texture of 4 samples, loaded, %lux%lu: %08x %08x %08x\n", (unsigned long)w, (unsigned long)h, left, upper, lower);
+}
+
 /* Samples and their depth kept by one pass for the next, as Maps does: a red slope, then a box behind it and one in front. */
 static void kept_samples(NSUInteger w, NSUInteger h, BOOL together) {
     id<MTLTexture> ms = texture(MTLPixelFormatBGRA8Unorm, w, h, 4), out = texture(MTLPixelFormatBGRA8Unorm, w, h, 1), z = texture(MTLPixelFormatDepth32Float, w, h, 4);
@@ -480,6 +500,7 @@ int main(int argc, char **argv) {
             return bad != 0;
         }
         four_samples(256, 200); four_samples(70, 45);
+        fresh_samples(256, 200); fresh_samples(90, 61);
         kept_samples(256, 200, NO); kept_samples(90, 61, NO); kept_samples(256, 200, YES); kept_samples(1024, 700, YES);
         mask(NO, 64, 64, 1); mask(NO, 200, 120, 1); mask(YES, 64, 64, 1); mask(YES, 200, 120, 1); mask(NO, 128, 128, 4);
         depth();

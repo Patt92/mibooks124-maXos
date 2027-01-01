@@ -112,12 +112,14 @@ const struct mfadreno_import *mfadreno_object(uint32_t handle, uint32_t serial, 
 }
 
 static void drop_kept(uint32_t handle);
+static void forget_lost(uint32_t handle, const uint64_t *offset);
 void mfadreno_dev_forget(uint32_t handle) {
     if (!handle || !vk.device) return;
     mfadreno_lock();
     for (unsigned i = 0; i < MAX_IMPORTS; ++i)
         if (imports[i].handle == handle) drop_import(&imports[i]);
     drop_kept(handle);
+    forget_lost(handle, NULL);
     mfadreno_unlock();
 }
 
@@ -344,6 +346,29 @@ static void drop_kept(uint32_t handle) {
         if (images[i].format && images[i].owner == handle) drop_image(&images[i]);
 }
 
+/* Memory whose 4x samples are gone: the CPU has drawn there, or an image with them was dropped. With more than fit, all counts as lost. */
+static struct {
+    uint32_t handle;
+    uint64_t offset;
+} lost[64];
+static unsigned lost_count;
+static bool lost_all;
+static bool is_lost(uint32_t handle, uint64_t offset) {
+    for (unsigned i = 0; i < lost_count; ++i)
+        if (lost[i].handle == handle && lost[i].offset == offset) return true;
+    return lost_all;
+}
+static void set_lost(uint32_t handle, uint64_t offset) {
+    if (is_lost(handle, offset)) return;
+    if (lost_count == sizeof(lost) / sizeof(lost[0])) lost_all = true;
+    else lost[lost_count].handle = handle, lost[lost_count++].offset = offset;
+}
+static void forget_lost(uint32_t handle, const uint64_t *offset) { /* NULL: at every offset */
+    for (unsigned i = 0; i < lost_count;)
+        if (lost[i].handle == handle && (!offset || lost[i].offset == *offset)) lost[i] = lost[--lost_count];
+        else ++i;
+}
+
 void mfadreno_images_done(uint32_t serial, bool drawn) {
     for (unsigned i = 0; i < MAX_IMAGES; ++i)
         if (images[i].format && images[i].serial == serial) images[i].filled = drawn;
@@ -377,21 +402,26 @@ bool mfadreno_copy_image(VkFormat format, const struct mfcs_texture *t, uint32_t
     return true;
 }
 
-void mfadreno_kept_lost(uint32_t handle) {
-    if (handle) drop_kept(handle);
+void mfadreno_kept_lost(uint32_t handle, uint64_t offset) {
+    if (!handle) return;
+    drop_kept(handle);
+    set_lost(handle, offset);
 }
 
-bool mfadreno_kept_image(VkFormat format, uint32_t w, uint32_t h, uint32_t handle, uint64_t offset, uint32_t serial, bool *known, struct mfadreno_image *out) {
-    *known = false;
+bool mfadreno_kept_image(VkFormat format, uint32_t w, uint32_t h, uint32_t handle, uint64_t offset, bool loads, uint32_t serial, enum mfadreno_kept *held,
+                         struct mfadreno_image *out) {
+    if (!loads) forget_lost(handle, &offset); /* all of it is written anew */
+    *held = is_lost(handle, offset) ? KEPT_LOST : KEPT_FRESH;
     for (unsigned i = 0; i < MAX_IMAGES; ++i) {
         struct scratch *s = &images[i];
         if (!s->format || s->gen || s->owner != handle || s->owner_offset != offset) continue;
         if (s->format == format && s->w == w && s->h == h) {
             s->serial = serial;
-            *known = s->filled;
+            if (s->filled) *held = KEPT_KNOWN;
             *out = s->im;
             return true;
         }
+        if (s->filled && loads) *held = KEPT_LOST;
         drop_image(s); /* the memory is another texture's now */
     }
     if (!mfadreno_scratch_image(format, w, h, MFCS_TEX_2D, 1, 1, 0, USE_ATTACHMENT_4X, serial, out)) return false;

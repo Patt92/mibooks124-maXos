@@ -106,6 +106,7 @@ uint64_t mfadreno_line_queued(void), mfadreno_line_ended(void); /* ever */
 void mfadreno_line_wait(uint64_t n);                             /* until n have ended */
 VkResult mfadreno_line_result(uint64_t n, uint64_t *us);         /* of number n, which has ended; adds its time */
 bool mfadreno_line_lost(void);
+void mfadreno_report_failed(uint64_t n, uint32_t count); /* mfadreno_pass.c: what numbers n to n + count - 1 were */
 void mfadreno_idle(void); /* returns when the GPU has nothing left to do; before anything it may use is destroyed */
 /* Before the GPU reads and after it has written; costs nothing where the GPU looks into the CPU's caches. */
 void mfadreno_cache_flush(const void *p, size_t bytes);
@@ -146,9 +147,15 @@ void mfadreno_copies_stale(uint32_t handle); /* the GPU writes to the memory */
 /* After every pass and kernel, when it is on its way: whether the images it filled hold what was meant for them. */
 void mfadreno_images_done(uint32_t serial, bool drawn);
 /* The same for the 4x samples a pass keeps for a later one: they stay in the image, not in the program's memory, until the memory at handle is given
- * back (mfadreno_dev_forget). known: an earlier pass left something there. */
-bool mfadreno_kept_image(VkFormat format, uint32_t w, uint32_t h, uint32_t handle, uint64_t offset, uint32_t serial, bool *known, struct mfadreno_image *out);
-void mfadreno_kept_lost(uint32_t handle); /* the CPU draws a pass with them */
+ * back (mfadreno_dev_forget). loads: the pass goes on with what is there. */
+enum mfadreno_kept {
+    KEPT_KNOWN, /* an earlier pass left something in the image */
+    KEPT_FRESH, /* nothing was ever drawn there: it holds zeros, as new memory does, but the image does not yet */
+    KEPT_LOST,  /* something was drawn that the image does not have */
+};
+bool mfadreno_kept_image(VkFormat format, uint32_t w, uint32_t h, uint32_t handle, uint64_t offset, bool loads, uint32_t serial, enum mfadreno_kept *held,
+                         struct mfadreno_image *out);
+void mfadreno_kept_lost(uint32_t handle, uint64_t offset); /* the CPU draws a pass with them */
 VkSampler mfadreno_sampler(const struct mfcs_sampler *s);
 VkComponentMapping mfadreno_swizzle(uint32_t swizzle);
 

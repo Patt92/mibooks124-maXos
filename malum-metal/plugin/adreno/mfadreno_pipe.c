@@ -234,7 +234,7 @@ nir_shader *mfadreno_from_air(const void *bitcode, size_t size, const char *name
     }
     for (unsigned i = 0; i < 16; ++i)
         if ((air->texture_mask >> i & 1) && !readable(air->texture_dim[i])) buffers.why = "has a texture of a kind not known here";
-    if (air->writes_layer || air->reads_layer) buffers.why = "uses layers";
+    if (air->reads_layer) buffers.why = "reads its layer"; /* writing it is fine: passes with more than one do not come here */
     if (air->stores_table && !kernel) buffers.why = "writes to a texture out of a buffer";
     if (air->texture_mask >> 16 || air->inline_sampler_count > MAX_SAMPLERS - 16) buffers.why = "has too many textures or samplers";
     nir_shader_intrinsics_pass(s, survey_buffer, nir_metadata_all, &buffers);

@@ -74,12 +74,14 @@ static void dump_constants(const struct mfrp_pipeline *pl) {
     dump_constants_to(pl, path);
 }
 
-/* Diagnostics (knob X): the AIR and constants of the pipelines a process builds (its first 64), as
+/* Diagnostics (knob X): the AIR and constants of the pipelines a process builds (its first 1024), as
  * the host survey reads them: /private/tmp/mfair/<function>.bc and <vertex>-<fragment>.pipe. Functions an
- * application stitches at run time exist nowhere else. */
+ * application stitches at run time exist nowhere else. Functions of one name (MoltenVK calls all main0) get a number; the log has the
+ * pipeline's address, as the report of a failed pass does. */
 static void dump_air(const struct mfrp_pipeline *pl, const struct mfrp_pipeline_desc *d) {
     static uint32_t dumped;
-    if (!mfgpu_knob('X') || __atomic_fetch_add(&dumped, 1, __ATOMIC_RELAXED) >= 64) return;
+    uint32_t number;
+    if (!mfgpu_knob('X') || (number = __atomic_fetch_add(&dumped, 1, __ATOMIC_RELAXED)) >= 1024) return;
     mkdir("/private/tmp/mfair", 0777);
     const char *names[2] = {d->vs_name, d->fs_name};
     const void *code[2] = {d->vs_bitcode, d->fs_bitcode};
@@ -88,14 +90,15 @@ static void dump_air(const struct mfrp_pipeline *pl, const struct mfrp_pipeline_
     for (unsigned i = 0; i < 2; i++) {
         if (!names[i] || !code[i] || strchr(names[i], '/')) continue;
         snprintf(path, sizeof(path), "/private/tmp/mfair/%.80s.bc", names[i]);
-        FILE *f = access(path, F_OK) ? fopen(path, "wb") : NULL;
+        if (!access(path, F_OK)) snprintf(path, sizeof(path), "/private/tmp/mfair/%.80s.%u.%s.bc", names[i], number, i ? "fs" : "vs");
+        FILE *f = fopen(path, "wb");
         if (!f) continue;
         fwrite(code[i], size[i], 1, f);
         fclose(f);
     }
     snprintf(path, sizeof(path), "/private/tmp/mfair/%.80s-%.80s.pipe", d->vs_name ? d->vs_name : "", d->fs_name ? d->fs_name : "");
     if (!strchr(path + 19, '/') && access(path, F_OK)) dump_constants_to(pl, path);
-    mfcpu_log("GPU: AIR of %s in /private/tmp/mfair (%u + %u linked functions)", pl->name, d->vs_linked_count,
+    mfcpu_log("GPU: AIR of %s (%p) in /private/tmp/mfair, number %u (%u + %u linked functions)", pl->name, (const void *)pl, number, d->vs_linked_count,
               d->fs_linked_count);
 }
 #endif

@@ -37,7 +37,7 @@ static void run(uint64_t n, uint32_t count) {
     if (v == VK_SUCCESS) v = vk.QueueSubmit(vk.queue, 1, &info, fence);
     if (v == VK_SUCCESS) v = vk.WaitForFences(vk.device, 1, &fence, VK_TRUE, UINT64_MAX);
     if (v == VK_SUCCESS) v = vk.ResetFences(vk.device, 1, &fence);
-    if (v != VK_SUCCESS) __atomic_store_n(&lost, true, __ATOMIC_RELEASE);
+    if (v != VK_SUCCESS && !__atomic_exchange_n(&lost, true, __ATOMIC_ACQ_REL)) mfadreno_report_failed(n, count);
     for (uint32_t i = 0; i < count; ++i) {
         slots[(n + i) % MFADRENO_JOBS].result = v;
         slots[(n + i) % MFADRENO_JOBS].us = i ? 0 : mfcpu_now_us() - t0;
