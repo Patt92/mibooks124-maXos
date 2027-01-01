@@ -523,6 +523,10 @@ bool start(const uint8_t address[6], const Radio &radio) noexcept {
     if (w.failed) return false; /* what IO80211Family holds of a half made interface cannot be taken back safely */
     if (w.published) { /* a new program, or the radio was switched on */
         w.ready = true;
+        bool same = true; /* macOS says only once which address it uses; a program that has started again must send with it too */
+        for (uint32_t i = 0; i < 6u; ++i)
+            same = same && address[i] == w.address[i];
+        if (!same && ask(kAddress, 0u, w.address, 6u) != kIOReturnSuccess) return false;
         return !w.powered || announce(true);
     }
     w.radio = radio;
