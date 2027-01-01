@@ -211,6 +211,8 @@ static inline uint64_t psci_smc4(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
 
 void el2_handle_unhandled(TrapFrame *tf);
 
+#include "hv.h"
+
 void el2_handle_irq(TrapFrame *tf) {
     uint64_t cpu = el2_current_cpu();
     if (g_relay_active[cpu]) {
@@ -237,9 +239,13 @@ static void count_trap(uint64_t ec, uint64_t detail) {
 }
 
 void el2_handle_sync(TrapFrame *tf) {
-    g_sync_traps = g_sync_traps + 1;
     uint64_t esr = 0, far = 0;
     __asm__ volatile("mrs %0, esr_el2" : "=r"(esr));
+    if (esr >> 26 == 0x16u && tf->x[0] - HV_CALL(0) < 0x20ULL) { /* virtual machines are in a hurry, and counting is slow here */
+        hv_call(tf);
+        return;
+    }
+    g_sync_traps = g_sync_traps + 1;
     __asm__ volatile("mrs %0, far_el2" : "=r"(far));
     uint32_t ec  = (uint32_t)((esr >> 26) & 0x3f);
     uint32_t iss = (uint32_t)(esr & 0x1ffffff);

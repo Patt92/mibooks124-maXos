@@ -293,8 +293,9 @@ bool publish() noexcept {
 } // namespace ravyn::sc8180x_bluetooth
 
 /* sysctl kern.hv_vmm_present, in place of the kernel's own handler (build_malum_kext.py). This kernel is made for virtual machines and says so;
- * bluetoothd then leaves every chip alone, and corebrightnessd every display (MobileGestalt's IsVirtualDevice). These two are told the truth,
- * everybody else hears what they always have. */
+ * bluetoothd then leaves every chip alone, and corebrightnessd every display (MobileGestalt's IsVirtualDevice). macOS runs on the machine itself,
+ * so these two and every program that is not part of macOS are told the truth. The rest of macOS hears what it always has: with real hardware
+ * it would look for Apple chips that are not there. */
 extern "C" __attribute__((section(".text.malum_hooks"))) int malum_vmm_present(void *oid, void *, int, void *request) {
     char name[33] = {};
     kpi_proc_selfname(name, sizeof(name));
@@ -304,6 +305,7 @@ extern "C" __attribute__((section(".text.malum_hooks"))) int malum_vmm_present(v
             ++i;
         return want[i] == name[i];
     };
-    int present = is("bluetoothd") || (is("corebrightnessd") && ravyn::sc8180x_backlight::usable()) ? 0 : 1;
+    const bool part_of_macos = kpi_csproc_get_platform_binary(kpi_current_proc()) != 0;
+    int present = !part_of_macos || is("bluetoothd") || (is("corebrightnessd") && ravyn::sc8180x_backlight::usable()) ? 0 : 1;
     return kpi_sysctl_handle_int(oid, &present, 0, request);
 }

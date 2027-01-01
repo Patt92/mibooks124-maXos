@@ -144,6 +144,25 @@ def patch_vm_pages(kc: bytearray, allow_already_patched: bool, build=None) -> No
             raise RuntimeError(f"unexpected instruction at {patch.va:#x}: {got:#010x} != {patch.expect:#010x}")
 
 
+STR_WZR_X8_3D0, LDR_W19_X8, MOV_W19_475 = 0xB903D11F, 0xB9400113, 0x52803B73
+
+
+def patch_hv_support(kc: bytearray, allow_already_patched: bool, build=None) -> None:
+    """This kernel never claims to support virtual machines, but it has the calls for them (hv.h), and malum_el2 answers.
+    hv_support_init() stores a constant 0 in the variable behind kern.hv_support: that becomes 1. The call that hands the capabilities
+    to a program takes the size of the page from a variable nothing sets, and asking for 0 bytes panics. The kernel's other
+    request for the same page has the size in its code: 475 bytes."""
+    store, variable, size = _build(build).hv_support
+    if not store:
+        return
+    got = rd32(kc, store), rd32(kc, variable), rd32(kc, size)
+    if got == (STR_WZR_X8_3D0, 0, LDR_W19_X8):
+        for va, word in ((store, NOP_INSN), (variable, 1), (size, MOV_W19_475)):
+            wr32(kc, va, word)
+    elif not (allow_already_patched and got == (NOP_INSN, 1, MOV_W19_475)):
+        raise RuntimeError("unexpected hypervisor code: " + ", ".join(f"{word:#x}" for word in got))
+
+
 PAC_KEY_CALLS = 10  # 26B131, 26C62 and 26C91: exception entry, return to user space and thread switch
 MOVK_X0_C100, HVC_0, MOV_X0_0 = 0xF2B82000, 0xD4000002, 0xD2800000
 
@@ -766,6 +785,7 @@ def main(argv: list[str] | None = None) -> None:
             patch_csr_config(kc, csr_override, reinject=True, build=build)
         patch_gicv3_ns_only(kc, allow_already_patched=True, build=build)
         patch_vm_pages(kc, allow_already_patched=True, build=build)
+        patch_hv_support(kc, allow_already_patched=True, build=build)
         patch_pac_key_calls(kc, allow_already_patched=True)
         patch_repeat_tlbi(kc, build.text_exec_off, build.text_exec_size)
         patch_memory_hole(kc, board.HOLE_START, board.HOLE_END, build)
@@ -785,6 +805,7 @@ def main(argv: list[str] | None = None) -> None:
         )
         patch_gicv3_ns_only(kc, allow_already_patched=False, build=build)
         patch_vm_pages(kc, allow_already_patched=False, build=build)
+        patch_hv_support(kc, allow_already_patched=False, build=build)
         patch_pac_key_calls(kc, allow_already_patched=False)
         patch_repeat_tlbi(kc, build.text_exec_off, build.text_exec_size)
         patch_memory_hole(kc, board.HOLE_START, board.HOLE_END, build)

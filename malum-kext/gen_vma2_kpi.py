@@ -341,6 +341,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_sysctl_handle_int", "_sysctl_handle_int"),
     ("kpi_sysctl_handle_quad", "_sysctl_handle_quad"),
     ("kpi_proc_selfname", "_proc_selfname"),
+    ("kpi_csproc_get_platform_binary", "_csproc_get_platform_binary"),
     ("kpi_PE_get_default", "_PE_get_default"),
     ("kpi_IORS232SerialStreamSync_ctor", "__ZN23IORS232SerialStreamSyncC2EPK11OSMetaClass"),
     ("kpi_vtable_IORS232SerialStreamSync", "__ZTV23IORS232SerialStreamSync"),
@@ -898,6 +899,25 @@ def retarget_chained_ptr(val: int, target_va: int, fmt: int | None) -> int:
     return val & ~0x3FFFFFFF | offset
 
 
+# The kernel's table of hypervisor calls: number -> function of malum-kext/hv_memory.cpp that takes its place.
+HV_HOOKS = {2: "malum_hv_vm_destroy", 3: "malum_hv_map", 4: "malum_hv_unmap", 5: "malum_hv_protect", 9: "malum_hv_vcpu_run"}
+HV_TRAPS, HV_TRAP_DIVERSITY = 11, 0x0BA5
+
+
+def hv_trap_fields(raw: bytes) -> dict[int, int]:
+    """File offset of each entry. The table is the only run of eleven pointers signed with this diversity (blraa x8, 0xba5)."""
+    signed = [at for at in range(0, len(raw) - 7, 8) if raw[at + 4:at + 6] == HV_TRAP_DIVERSITY.to_bytes(2, "little") and raw[at + 7] & 0x80]
+    known = set(signed)
+    starts = [at for at in signed if at - 8 not in known and all(at + 8 * i in known for i in range(HV_TRAPS))]
+    if len(starts) != 1:
+        raise RuntimeError(f"Expected one table of hypervisor calls, found {len(starts)}")
+    return {i: starts[0] + 8 * i for i in range(HV_TRAPS)}
+
+
+def hv_trap_target(raw: bytes, slot: int) -> int:
+    return VIRT_BASE + (struct.unpack_from("<Q", raw, hv_trap_fields(raw)[slot])[0] & 0x3FFFFFFF)
+
+
 def _exec_segments(raw: bytes) -> list[tuple[int, int, int]]:
     """(VA, file offset, file size) of the segments with code."""
     out = []
@@ -932,6 +952,8 @@ def main() -> None:
         ld_lines.append("PROVIDE(kpi_IODMACommand_setSpecification = 0xfffffe00071f0100);")
         ld_lines.append("PROVIDE(kpi_OSKext_sKextLock = 0xfffffe00071f0200);")
         ld_lines.append("PROVIDE(kpi_sysctl_osvariant_status = 0xfffffe00071f0300);")
+        ld_lines.append("PROVIDE(kpi_hv_trap_vm_destroy = 0xfffffe00071f0400);")
+        ld_lines.append("PROVIDE(kpi_hv_trap_vcpu_run = 0xfffffe00071f0500);")
         (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
         synth_slots = [
@@ -1100,6 +1122,8 @@ def main() -> None:
     s_kext_lock = find_oskext_s_kext_lock(raw, syms)
     ld_lines.append(f"PROVIDE(kpi_OSKext_sKextLock = {s_kext_lock:#018x});")
     ld_lines.append(f"PROVIDE(kpi_sysctl_osvariant_status = {find_sysctl_osvariant_status(raw)[1]:#018x});")
+    for name, slot in (("vm_destroy", 2), ("vcpu_run", 9)):
+        ld_lines.append(f"PROVIDE(kpi_hv_trap_{name} = {hv_trap_target(raw, slot):#018x});")
     (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
     # 2. Compute and verify exact vtable sizes & slot indices

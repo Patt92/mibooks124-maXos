@@ -33,6 +33,7 @@ installed. macOS runs on the tablet from SSD and USB; a disk built from a clean 
 | [Touchscreen](docs/hardware/touchscreen.md) | ✅ | Tap, scrolling with a run-out, zoom, drag, right click, adjustable speed | Pen |
 | [Battery and power](docs/hardware/battery.md) | 🚧 | Charge, charging, time left, capacity | Sleep and wake, cycle count |
 | [Video decoding](docs/hardware/video.md) | ✅ | H.264, HEVC and VP9 on the chip's decoder, several at once | Encoder |
+| [Virtual machines](docs/hardware/virtual-machines.md) | 🚧 | Hypervisor.framework with its interrupt controller, several machines and CPUs, memory on demand | FX Steam Launcher: SteamOS starts but shows no picture yet |
 | [Camera](docs/hardware/camera.md) | ✅ | Front camera, 1280 × 720, smooth, exposure and colours follow the light, power and light on only while used | The rear one stays off on purpose |
 
 ## Layout

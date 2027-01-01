@@ -181,3 +181,126 @@ enter_el1_kernel:
     mov x3, xzr
     isb
     eret
+
+/* hv_run.h: runs the guest whose x0..x30 are at x0 until it traps. Returns 0 for an exception, 1 for an interrupt, 2 for an SError.
+ * EL2's stack keeps what C expects to survive, and the pointer. */
+.global hv_enter
+hv_enter:
+    stp x29, x30, [sp, #-112]!
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    str x0, [sp, #96]
+    ldp x2, x3, [x0, #16]
+    ldp x4, x5, [x0, #32]
+    ldp x6, x7, [x0, #48]
+    ldp x8, x9, [x0, #64]
+    ldp x10, x11, [x0, #80]
+    ldp x12, x13, [x0, #96]
+    ldp x14, x15, [x0, #112]
+    ldp x16, x17, [x0, #128]
+    ldp x18, x19, [x0, #144]
+    ldp x20, x21, [x0, #160]
+    ldp x22, x23, [x0, #176]
+    ldp x24, x25, [x0, #192]
+    ldp x26, x27, [x0, #208]
+    ldp x28, x29, [x0, #224]
+    ldr x30, [x0, #240]
+    ldp x0, x1, [x0]
+    eret
+    dsb nsh
+    isb
+
+hv_leave:
+    ldr x0, [sp, #16 + 96]
+    stp x2, x3, [x0, #16]
+    stp x4, x5, [x0, #32]
+    stp x6, x7, [x0, #48]
+    stp x8, x9, [x0, #64]
+    stp x10, x11, [x0, #80]
+    stp x12, x13, [x0, #96]
+    stp x14, x15, [x0, #112]
+    stp x16, x17, [x0, #128]
+    stp x18, x19, [x0, #144]
+    stp x20, x21, [x0, #160]
+    stp x22, x23, [x0, #176]
+    stp x24, x25, [x0, #192]
+    stp x26, x27, [x0, #208]
+    stp x28, x29, [x0, #224]
+    str x30, [x0, #240]
+    ldp x2, x3, [sp], #16
+    stp x2, x3, [x0]
+    mov x0, x1
+    ldp x19, x20, [sp, #16]
+    ldp x21, x22, [sp, #32]
+    ldp x23, x24, [sp, #48]
+    ldp x25, x26, [sp, #64]
+    ldp x27, x28, [sp, #80]
+    ldp x29, x30, [sp], #112
+    ret
+
+/* hv_on_stack(a, b, c, function, stack): calls function(a, b, c) there. */
+.global hv_on_stack
+hv_on_stack:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov sp, x4
+    blr x3
+    mov sp, x29
+    ldp x29, x30, [sp], #16
+    ret
+
+.macro HV_LEAVE kind
+    .balign 128
+    stp x0, x1, [sp, #-16]!
+    mov x1, #\kind
+    b hv_leave
+.endm
+.balign 2048
+.global hv_vectors
+hv_vectors:
+    .rept 8 /* from EL2 itself: a bug. The console it reports to is not in EL2's map. */
+    .balign 128
+    str x0, [sp, #-16]!
+    mrs x0, sctlr_el2
+    bic x0, x0, #1
+    bic x0, x0, #4
+    msr sctlr_el2, x0
+    isb
+    ldr x0, [sp], #16
+    b el2_unhandled
+    .endr
+    HV_LEAVE 0
+    HV_LEAVE 1
+    HV_LEAVE 1
+    HV_LEAVE 2
+    HV_LEAVE 0 /* AArch32, which no guest gets */
+    HV_LEAVE 1
+    HV_LEAVE 1
+    HV_LEAVE 2
+
+/* q0..q31, FPSR and FPCR to or from x0. */
+.arch_extension fp
+.arch_extension simd
+.global hv_fp_save
+hv_fp_save:
+    .irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    str q\n, [x0, #16 * \n]
+    .endr
+    mrs x1, fpsr
+    mrs x2, fpcr
+    str w1, [x0, #512]
+    str w2, [x0, #516]
+    ret
+.global hv_fp_load
+hv_fp_load:
+    .irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    ldr q\n, [x0, #16 * \n]
+    .endr
+    ldr w1, [x0, #512]
+    ldr w2, [x0, #516]
+    msr fpsr, x1
+    msr fpcr, x2
+    ret

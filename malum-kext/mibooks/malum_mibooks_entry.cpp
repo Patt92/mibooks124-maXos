@@ -12,6 +12,7 @@
 #include "cpufreq_sc8180x.hpp"
 #include "displayport_sc8180x.hpp"
 #include "eth.hpp"
+#include "hv_memory.hpp"
 #include "modem_sc8180x.hpp"
 #include "nvme.hpp"
 #include "nvme_host_sc8180x.hpp"
@@ -270,6 +271,7 @@ extern "C" int malum_before_find_bsd_root(char *rootName, unsigned int rootNameS
         klog("[MIBOOKS] /dev/malum-touch%s\n", sc8180x_touch::publish() ? "+" : "-");
         klog("[MIBOOKS] backlight thread%s\n", sc8180x_backlight::start() ? "+" : "-");
         klog("[MIBOOKS] battery thread%s\n", sc8180x_battery::start() ? "+" : "-");
+        klog("[MIBOOKS] memory for virtual machines%s\n", hv::prepare() ? "+" : "-");
         klog("[MIBOOKS] external display thread%s\n", sc8180x_displayport::start() ? "+" : "-");
         if (sc8180x_camera::wanted()) {
             const bool service = camera_service::publish(); /* first: the device's program maps its pictures */

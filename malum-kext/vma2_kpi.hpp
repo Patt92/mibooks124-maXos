@@ -233,6 +233,7 @@ int kpi_vn_rdwr(int write, vnode *vp, char *base, int length, int64_t offset, in
 vfs_context *kpi_vfs_context_current(void);
 ucred *kpi_vfs_context_ucred(vfs_context *ctx);
 proc *kpi_current_proc(void);
+int kpi_csproc_get_platform_binary(proc *p); /* 1: signed as a part of macOS */
 int64_t kpi_uio_resid(uio *u);
 int kpi_enodev(void);
 ravyn::IOLock *kpi_IOLockAlloc(void);

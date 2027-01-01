@@ -104,13 +104,13 @@ class TestLayout(unittest.TestCase):
         text = (ROOT / "malum-xlate/boards/mibooks.h").read_text()
         header = {name: int(value, 16) for name, value in re.findall(r"#define BOARD_(\w+) (0x[0-9a-f]+)", text)}
         self.assertEqual(header, {name: getattr(board_mibooks, name) for name in header})
-        self.assertEqual(len(header), 24)
+        self.assertEqual(len(header), 27)
 
     def test_areas_are_disjoint_and_in_free_ram(self) -> None:
         b = board_mibooks
         stacks = b.EL2_STACK_TOP - b.CPU_COUNT * b.EL2_STACK_SIZE
         order = (b.RAM_BASE, b.SHADOW_PA, b.LOG_PA, b.LOG_PA + b.LOG_SIZE, b.DRAWN_PA, b.DRAWN_PA + b.DRAWN_SIZE, b.SCRATCH_PA, b.MSI_STANDIN_PA, b.MSI_STANDIN_PA + 0x10000, b.BOOTINFO_PA, b.BOOTINFO_PA + 0x1000, stacks, b.EL2_STACK_TOP, b.EL2_PA,
-                 b.EL2_PA + b.EL2_MAX_SIZE, b.PHYS_BASE, b.KC_PA, b.DT_PA, b.BOOT_ARGS_PA,
+                 b.EL2_PA + b.EL2_MAX_SIZE, b.HV_POOL_PA, b.HV_POOL_END, b.PHYS_BASE, b.KC_PA, b.DT_PA, b.BOOT_ARGS_PA,
                  b.PANIC_PA, b.PANIC_PA + b.PANIC_SIZE, b.RAMDISK_PA, b.HOLE_START,
                  b.ZERO_PAGE_PA, b.ZERO_PAGE_PA + 0x10000, b.HOLE_END, b.RAM_END)
         self.assertEqual(list(order), sorted(order))

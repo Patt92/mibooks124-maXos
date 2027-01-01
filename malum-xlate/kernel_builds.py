@@ -98,6 +98,7 @@ class KernelBuild:
     # which every board needs to have (ZERO_PAGE_PA). These are all callers of IOMemoryDescriptor::
     # withPhysicalAddress in that kext.
     vm_pages: tuple[Patch, ...] = ()
+    hv_support: tuple[int, int, int] = (0, 0, 0)  # see inject_el1_shim.patch_hv_support
     # pmap_startup(): the call that puts each page into the free list, and its target. x24 + 0x110 is avail_start, already
     # advanced past that page.
     page_release: tuple[int, int] = (0, 0)
@@ -283,7 +284,8 @@ B26C62 = KernelBuild(
 # 27.3.1 ships 26C62's XNU (xnu-13432.61.2, same build stamp): the Mach-O differs only in LC_UUID and
 # in the kext code-signature hashes inside __PRELINK_INFO, so every code and data site is 26C62's.
 # The boot logo member is byte-identical too.
-B26C91 = replace(B26C62, version="27.3.1", build="26C91", uuid="71b325ec7e98afa38720757ff29e5514")
+B26C91 = replace(B26C62, version="27.3.1", build="26C91", uuid="71b325ec7e98afa38720757ff29e5514",
+                 hv_support=(0xFFFFFE0009FA4D98, 0xFFFFFE00079733D0, 0xFFFFFE000A0F39C0))
 
 BUILDS = {b.build: b for b in (B26B131, B26C62, B26C91)}
 BY_VERSION = {b.version: b for b in BUILDS.values()}

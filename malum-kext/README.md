@@ -12,6 +12,7 @@ Kernel drivers, freestanding C++20 (`-ffreestanding -nostdlib -Wall -Wextra -Wer
 | `xhci.cpp`, `usb_storage.cpp`, `hid_touchpad.hpp`, `usb_ecm.hpp` | USB: hubs, keyboard, mouse, precision touchpad, mass storage, network adapters |
 | [qcom/](qcom/) | Shared memory, GLINK and QRTR: messages to the other processors of a Qualcomm chip |
 | `nvme.cpp`, `nvme_*` | NVMe core. The board supplies the PCIe root port side (`nvme_pcie_host.hpp`). |
+| `hv_memory.cpp`, `hv_ranges.hpp` | Guest memory of Hypervisor.framework on demand. Takes five places in the kernel's table of hypervisor calls. |
 | `boot_device.cpp`, `partition_map.hpp`, `storage_*` | Startup disk selection, GPT, block device properties |
 | `eth_registry.cpp`, `eth.hpp`, `eth_tx.hpp` | Ethernet interface towards macOS |
 | `gen_vma2_kpi.py`, `vma2_kpi.hpp`, `kext_runtime.cpp` | Kernel addresses and vtable slots, taken from the kernelcache; runtime support |

@@ -21,6 +21,7 @@ SHADOW_PA, SHADOW_SIZE = RAM_BASE + 0x200000, 0x800000
 FB_PA, FB_RESERVE = SHADOW_PA, SHADOW_SIZE
 LOG_PA, LOG_SIZE = SHADOW_PA + SHADOW_SIZE, 0x40000  # boot_log.h; malum.efi saves it on the next start
 DRAWN_PA, DRAWN_SIZE = LOG_PA + LOG_SIZE, 0x40000  # scratch of fb_mirror.h
+HV_POOL_PA, HV_POOL_END = RAM_BASE + 0x2200000, RAM_BASE + 0x2E00000  # tables of virtual machines (hv.h)
 FB_WIDTH, FB_HEIGHT, FB_STRIDE = 1280, 800, 1280 * 4
 
 CPU_FLAGS = ("-mcpu=cortex-a55",)  # runs on both core types

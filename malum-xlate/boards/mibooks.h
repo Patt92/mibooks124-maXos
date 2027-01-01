@@ -23,6 +23,12 @@
 #define BOARD_BOOTINFO_PA 0xa2030000   /* struct board_bootinfo, written by malum.efi */
 #define BOARD_EL2_STACK_TOP 0xa207f000 /* CPU n: top - n * 16 KiB */
 #define BOARD_EL2_PA 0xa2080000
+#define BOARD_HV_POOL_PA 0xa2200000    /* hv.h: tables of virtual machines; free RAM below XNU's, checked by malum.efi */
+#define BOARD_HV_POOL_END 0xa2e00000
+#define BOARD_GICR_PA 0x17a60000       /* core n: + n * 128 KiB (live.dts, Linux dmesg) */
+#define BOARD_HYP_TIMER_INTID 16       /* live.dts timer, fourth interrupt: PPI 0 */
+#define BOARD_TIMER_INTID 19           /* the third: the virtual timer, PPI 3 */
+#define BOARD_MAINTENANCE_INTID 25     /* live.dts interrupt-controller: PPI 9 */
 #define BOARD_PHYS_BASE 0xa2f04000
 #define BOARD_KC_PA 0xa3004000
 #define BOARD_BOOT_ARGS_PA 0xa8280000

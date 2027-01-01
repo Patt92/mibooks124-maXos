@@ -41,6 +41,7 @@ SHARED_SOURCES = [
     "wifi_station.cpp",
     "nvme.cpp",
     "nvme_smart_uc.cpp",
+    "hv_memory.cpp",
 ]
 
 # name: compiler flags and sources in malum-kext/<name>/. MALUM_PANEL_HEADER: what display/ needs to know about the panel.
@@ -447,6 +448,15 @@ def main() -> None:
         struct.pack_into("<Q", kc, field, gen_vma2_kpi.retarget_chained_ptr(pointer, syms["malum_osvariant_status"], fmt))
         print(f"[KEXT] kern.osvariant_status: {handler_va:#x} -> {syms['malum_osvariant_status']:#x}")
 
+    if "malum_hv_map" in syms:
+        fmt = gen_vma2_kpi.chained_pointer_format(ref)
+        for slot, field in gen_vma2_kpi.hv_trap_fields(ref).items():
+            target = syms.get(gen_vma2_kpi.HV_HOOKS.get(slot))
+            if target:
+                pointer = struct.unpack_from("<Q", ref, field)[0]
+                if struct.unpack_from("<Q", kc, field)[0] != pointer:
+                    raise RuntimeError(f"hypervisor call {slot} is not Apple's any more")
+                struct.pack_into("<Q", kc, field, gen_vma2_kpi.retarget_chained_ptr(pointer, target, fmt))
     args.kc_out.write_bytes(kc)
     print(
         f"[KEXT] Injected {args.board} suite ({kbuild.build}) into {args.kc_out} | hook {hook_va:#x} -> {entry_va:#x}"

@@ -24,7 +24,8 @@ SECTIONS
     *(.rodata*)
   } :text
 
-  . = ALIGN(64);
+  . = ALIGN(4096); /* hv_run.h caches what comes before */
+  __code_end = .;
   .data : {
     *(.data*)
   } :data
