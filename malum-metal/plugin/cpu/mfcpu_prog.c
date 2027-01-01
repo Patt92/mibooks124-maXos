@@ -336,6 +336,10 @@ static void compile_intrinsic(struct comp *c, nir_intrinsic_instr *in) {
     if (nir_intrinsic_has_component(in)) i->imm[1] = nir_intrinsic_component(in);
     if (nir_intrinsic_has_write_mask(in)) i->imm[2] = nir_intrinsic_write_mask(in);
     if (nir_intrinsic_has_atomic_op(in)) i->imm[3] = nir_intrinsic_atomic_op(in);
+    if (nir_intrinsic_has_image_dim(in) && nir_intrinsic_access(in) & ACCESS_NON_UNIFORM) {
+        fail(c, "CPU: dynamically indexed texture");
+        return;
+    }
     if (nir_intrinsic_has_image_dim(in)) i->imm[4] = nir_intrinsic_image_dim(in) | nir_intrinsic_image_array(in) << 8;
     if (nir_intrinsic_has_range_base(in)) i->imm[5] = nir_intrinsic_range_base(in);
 

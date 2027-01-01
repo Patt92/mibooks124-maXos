@@ -22,6 +22,7 @@ struct lowering {
     struct mfadreno_stage *st;
     uint32_t block[2], tg_offset[MF_AIR_MAX_TG_BUFFERS];
     uint32_t sampled;
+    bool sampled_table; /* reads textures whose number comes from a buffer */
     bool texture_fence;
     const char *why;
 };
@@ -78,39 +79,44 @@ static bool lower_intrinsic(nir_builder *b, nir_intrinsic_instr *in, void *data)
     }
     case nir_intrinsic_image_store: {
         const bool line = nir_intrinsic_image_dim(in) == GLSL_SAMPLER_DIM_1D; /* a 2D one of height 1 */
+        const bool table = (nir_intrinsic_access(in) & ACCESS_NON_UNIFORM) != 0; /* its number comes from a buffer */
         const enum glsl_sampler_dim dim = GLSL_SAMPLER_DIM_2D;
-        if (!nir_src_is_const(in->src[0]) || nir_src_as_uint(in->src[0]) >= 16 || (nir_intrinsic_image_dim(in) != dim && !line) ||
+        if ((!table && (!nir_src_is_const(in->src[0]) || nir_src_as_uint(in->src[0]) >= 16)) || (nir_intrinsic_image_dim(in) != dim && !line) ||
             nir_intrinsic_image_array(in)) {
             l->why = "writes a texture that is not 1D or 2D, or an imageblock";
             return false;
         }
-        const unsigned slot = nir_src_as_uint(in->src[0]);
+        const unsigned slot = table ? 0 : nir_src_as_uint(in->src[0]);
         const nir_alu_type base = nir_alu_type_get_base_type(nir_intrinsic_src_type(in));
         const enum glsl_base_type element = base == nir_type_int ? GLSL_TYPE_INT : base == nir_type_uint ? GLSL_TYPE_UINT : GLSL_TYPE_FLOAT;
         nir_def *value = in->src[3].ssa;
         if (value->bit_size == 16) value = base == nir_type_int ? nir_i2i32(b, value) : base == nir_type_uint ? nir_u2u32(b, value) : nir_f2f32(b, value);
-        if (base == nir_type_float && (l->d->srgb >> slot & 1)) {
+        if (!table && base == nir_type_float && (l->d->srgb >> slot & 1)) {
             nir_def *rgb = nir_format_linear_to_srgb(b, nir_fsat(b, nir_trim_vector(b, value, 3)));
             value = nir_vec4(b, nir_channel(b, rgb, 0), nir_channel(b, rgb, 1), nir_channel(b, rgb, 2), nir_channel(b, value, 3));
         }
         nir_def *at = in->src[1].ssa;
         if (line) at = nir_vec4(b, nir_channel(b, at, 0), nir_imm_int(b, 0), nir_imm_int(b, 0), nir_imm_int(b, 0));
-        const struct glsl_type *type = glsl_image_type(dim, false, element);
+        const struct glsl_type *one = glsl_image_type(dim, false, element), *type = table ? glsl_array_type(one, TABLE_TEXTURES, 0) : one;
+        const unsigned set = table ? TABLE_KERNEL_SET : 0, binding = table ? BIND_TABLE_STORED : BIND_STORE + slot;
+        const enum gl_access_qualifier access = ACCESS_NON_READABLE | (table ? ACCESS_NON_UNIFORM : 0);
         nir_variable *var = NULL;
         nir_foreach_variable_with_modes(v, b->shader, nir_var_image)
-            if (v->data.binding == BIND_STORE + slot && v->type == type) var = v;
+            if (v->data.descriptor_set == set && v->data.binding == binding && v->type == type) var = v;
         if (!var) {
             var = nir_variable_create(b->shader, nir_var_image, type, "stored");
-            var->data.descriptor_set = 0;
-            var->data.binding = BIND_STORE + slot;
+            var->data.descriptor_set = set;
+            var->data.binding = binding;
             var->data.access = ACCESS_NON_READABLE;
         }
         nir_deref_instr *deref = nir_build_deref_var(b, var);
+        if (table) deref = nir_build_deref_array(b, deref, in->src[0].ssa);
         nir_image_deref_store(b, &deref->def, at, nir_imm_int(b, 0), value, nir_imm_int(b, 0), .image_dim = dim, .image_array = false,
-                              .format = PIPE_FORMAT_NONE, .access = ACCESS_NON_READABLE,
+                              .format = PIPE_FORMAT_NONE, .access = access,
                               .src_type = base == nir_type_int ? nir_type_int32 : base == nir_type_uint ? nir_type_uint32 : nir_type_float32);
         nir_instr_remove(&in->instr);
-        l->st->stored |= 1u << slot;
+        if (table) l->st->table = l->st->table_stored = true;
+        else l->st->stored |= 1u << slot;
         return true;
     }
     case nir_intrinsic_barrier: {
@@ -128,7 +134,8 @@ static bool lower_intrinsic(nir_builder *b, nir_intrinsic_instr *in, void *data)
 }
 static bool see_texture(nir_builder *b, nir_tex_instr *tex, void *data) {
     (void)b;
-    if (tex->texture_index < 32) ((struct lowering *)data)->sampled |= 1u << tex->texture_index;
+    if (nir_tex_instr_src_index(tex, nir_tex_src_texture_offset) >= 0) ((struct lowering *)data)->sampled_table = true;
+    else if (tex->texture_index < 32) ((struct lowering *)data)->sampled |= 1u << tex->texture_index;
     return false;
 }
 
@@ -154,7 +161,7 @@ const char *mfadreno_lower_kernel(struct nir_shader *s, const struct mfadreno_ke
     nir_shader_intrinsics_pass(s, lower_intrinsic, nir_metadata_control_flow, &l);
     if (!l.why) nir_shader_tex_pass(s, see_texture, nir_metadata_all, &l);
     /* Reads go through a view of their own and see what was there before the dispatch. Metal promises more only after a fence for textures. */
-    if (!l.why && (l.sampled & st->stored) && l.texture_fence) l.why = "reads back what it has written to a texture";
+    if (!l.why && ((l.sampled & st->stored) || (l.sampled_table && st->table_stored)) && l.texture_fence) l.why = "reads back what it has written to a texture";
     st->reread = l.sampled & st->stored;
     if (!l.why && d->clip && st->barriers) l.why = "has barriers in incomplete threadgroups";
     return l.why;

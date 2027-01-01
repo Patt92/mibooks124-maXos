@@ -84,13 +84,17 @@ static bool renderer_matches(mach_port_t port) {
     return self;
 }
 - (NSString *)name {
-    return [NSString stringWithUTF8String:"Malum software renderer (CPU)"];
+    return [NSString stringWithUTF8String:mfcpu_gpu_ready() ? "Adreno 680" : "Malum software renderer (CPU)"];
+}
+/* MTLArgumentBuffersTier2: programs may write addresses and resource IDs into buffers themselves. Only the GPU can follow them. */
+- (NSUInteger)argumentBuffersSupport {
+    return mfcpu_gpu_ready() ? 1 : 0;
 }
 - (NSString *)vendorName {
     return [NSString stringWithUTF8String:"Malum"];
 }
 - (NSString *)familyName {
-    return [NSString stringWithUTF8String:"CPU"];
+    return [NSString stringWithUTF8String:mfcpu_gpu_ready() ? "Adreno" : "CPU"];
 }
 - (NSString *)productName {
     return [self name];

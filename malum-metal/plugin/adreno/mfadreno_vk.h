@@ -42,7 +42,7 @@ enum {
     BIND_STORE = 71,    /* compute functions have one set, with the textures they write in place of the render targets */
     BIND_KERNEL_COUNT = 87,
     TABLE_SET = 2, TABLE_KERNEL_SET = 1, /* the set of all textures and samplers that buffers may name */
-    BIND_TABLE_TEXTURE = 0, BIND_TABLE_SAMPLER = 1,
+    BIND_TABLE_TEXTURE = 0, BIND_TABLE_SAMPLER = 1, BIND_TABLE_STORED = 2,
     TABLE_TEXTURES = MF_AIR_TABLE_SLOT, TABLE_SAMPLERS = 256,
     MAX_SAMPLERS = 24,
     MAX_POINTERS = 16,  /* other buffers: their addresses are pushed, 128 bytes per stage */
@@ -60,6 +60,7 @@ struct mfadreno_stage {
     uint32_t stored;          /* texture slots a compute function writes */
     bool barriers;            /* its threads wait for each other */
     bool table;               /* takes textures or samplers out of buffers */
+    bool table_stored;        /* and writes such textures */
     uint32_t reread;          /* textures of those written that the function reads too */
 };
 struct mfadreno_program {

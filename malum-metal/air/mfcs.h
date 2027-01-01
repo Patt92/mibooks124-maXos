@@ -131,6 +131,9 @@ struct mfcs_bindings {
     struct mfcs_sampler samplers[MFCS_MAX_SAMPLERS];
     uint32_t imageblock_width, imageblock_height;     /* setImageblockWidth:height: (0 = tg/min) */
     uint32_t threadgroup_length[MFCS_MAX_TG_BUFFERS]; /* setThreadgroupMemoryLength:atIndex: (bytes) */
+#define MFCS_MAX_TABLE_STORED 16u
+    uint32_t table_stored_count; /* textures the kernel may write by a number out of a buffer: their places in the table; more than fit: it is refused */
+    uint16_t table_stored[MFCS_MAX_TABLE_STORED];
 };
 
 struct mfcs_pipeline;

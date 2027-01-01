@@ -164,12 +164,13 @@ static VkResult create_device(void) {
 
 static VkResult create_table_layout(void) {
     const VkShaderStageFlags all = VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT;
-    const VkDescriptorSetLayoutBinding b[2] = {{BIND_TABLE_TEXTURE, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, TABLE_TEXTURES, all, NULL},
-                                               {BIND_TABLE_SAMPLER, VK_DESCRIPTOR_TYPE_SAMPLER, TABLE_SAMPLERS, all, NULL}};
-    const VkDescriptorBindingFlags flags[2] = {VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT, VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT};
+    const VkDescriptorSetLayoutBinding b[3] = {{BIND_TABLE_TEXTURE, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, TABLE_TEXTURES, all, NULL},
+                                               {BIND_TABLE_SAMPLER, VK_DESCRIPTOR_TYPE_SAMPLER, TABLE_SAMPLERS, all, NULL},
+                                               {BIND_TABLE_STORED, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, TABLE_TEXTURES, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+    const VkDescriptorBindingFlags part = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT, flags[3] = {part, part, part};
     const VkDescriptorSetLayoutBindingFlagsCreateInfo extra = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
-                                                               .bindingCount = 2, .pBindingFlags = flags};
-    const VkDescriptorSetLayoutCreateInfo set = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .pNext = &extra, .bindingCount = 2,
+                                                               .bindingCount = 3, .pBindingFlags = flags};
+    const VkDescriptorSetLayoutCreateInfo set = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .pNext = &extra, .bindingCount = 3,
                                                  .pBindings = b};
     return vk.CreateDescriptorSetLayout(vk.device, &set, NULL, &vk.table_layout);
 }

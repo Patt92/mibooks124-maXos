@@ -745,12 +745,14 @@ static bool depth_targets(struct recorder *r, VkRect2D at, VkRenderingAttachment
     return true;
 }
 
-/* Any draw or kernel that finds textures by a number out of a buffer may use any of them. */
-static bool fill_table(struct recorder *r) {
+/* Any draw or kernel that finds textures by a number out of a buffer may read any of them. It writes only those the program has declared
+ * (useResource:usage:); kernel: the bindings that name them, or NULL. */
+static bool fill_table(struct recorder *r, const struct mfcs_bindings *kernel) {
     struct job *const j = job_of(r);
     if (!j->table) {
-        const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, TABLE_TEXTURES}, {VK_DESCRIPTOR_TYPE_SAMPLER, TABLE_SAMPLERS}};
-        const VkDescriptorPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1, .poolSizeCount = 2, .pPoolSizes = sizes};
+        const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, TABLE_TEXTURES}, {VK_DESCRIPTOR_TYPE_SAMPLER, TABLE_SAMPLERS},
+                                              {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, TABLE_TEXTURES}};
+        const VkDescriptorPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1, .poolSizeCount = 3, .pPoolSizes = sizes};
         if (!j->table_pool && vk.CreateDescriptorPool(vk.device, &pool, NULL, &j->table_pool) != VK_SUCCESS) return refuse(r, "no memory for the texture table");
         const VkDescriptorSetAllocateInfo info = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = j->table_pool,
                                                   .descriptorSetCount = 1, .pSetLayouts = &vk.table_layout};
@@ -777,6 +779,15 @@ static bool fill_table(struct recorder *r) {
         if (!image.sampler) return refuse(r, "too many samplers");
         WRITE(BIND_TABLE_SAMPLER, i, VK_DESCRIPTOR_TYPE_SAMPLER);
     }
+    if (kernel && kernel->table_stored_count > MFCS_MAX_TABLE_STORED) return refuse(r, "may write more than %u textures out of buffers", MFCS_MAX_TABLE_STORED);
+    for (uint32_t i = 0; kernel && i < kernel->table_stored_count; ++i) {
+        uint32_t slot = kernel->table_stored[i];
+        if (!mfadreno_table_texture(&slot, &t) || slot != kernel->table_stored[i]) continue; /* gone meanwhile */
+        if (t.pixel_format == 11 || t.pixel_format == 31 || t.pixel_format == 71 || t.pixel_format == 81) return refuse(r, "writes an sRGB texture out of a buffer");
+        image = (VkDescriptorImageInfo){.imageLayout = VK_IMAGE_LAYOUT_GENERAL};
+        if (!stored_view(r, &t, &image.imageView)) return false;
+        WRITE(BIND_TABLE_STORED, slot, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+    }
 #undef WRITE
     return true;
 }
@@ -796,7 +807,7 @@ static bool collect_textures(struct recorder *r) {
                 if ((mask >> k & 1) && b->textures[k].handle && !texture_view(r, &b->textures[k], &view)) return false;
         }
     }
-    if (table && !fill_table(r)) return false;
+    if (table && !fill_table(r, NULL)) return false;
     r->table = table;
     return true;
 }
@@ -934,7 +945,7 @@ int mfadreno_kernel_run(const struct mfadreno_program *p, const struct mfcs_bind
     struct recorder *const r = begin(NULL, why, why_size);
     VkDescriptorSet set;
     if (r && begin_commands(r) &&
-        (!p->vs.table || fill_table(r)) && bind_stage(r, &p->vs, (const struct mfrp_stage_bindings *)b, 0, &set)) {
+        (!p->vs.table || fill_table(r, p->vs.table_stored ? b : NULL)) && bind_stage(r, &p->vs, (const struct mfrp_stage_bindings *)b, 0, &set)) {
         vk.CmdBindPipeline(r->cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pipeline);
         vk.CmdBindDescriptorSets(r->cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.kernel_layout, 0, 1, &set, 0, NULL);
         if (p->vs.table)

@@ -2230,11 +2230,8 @@ static void write_tex(struct ctx *c, LLVMValueRef call, const char *name, int di
         return;
     }
     if (tex->res == ~0u) return;
-    if (tex->entry) {
-        fail(c, "writes to a texture out of a buffer");
-        return;
-    }
     nir_builder *b = &c->b;
+    if (tex->entry) c->info->stores_table = true;
     if (tex->res < 16) c->info->texture_dim[tex->res] = (uint8_t)dim;
     if (coord->bit_size != 32) coord = nir_u2u32(b, coord);
     if (cube_index) layer = nir_iadd(b, nir_imul_imm(b, nir_u2u32(b, cube_index), 6), nir_u2u32(b, layer));
@@ -2248,15 +2245,15 @@ static void write_tex(struct ctx *c, LLVMValueRef call, const char *name, int di
     if (val->bit_size != 32)
         v32 = is_float ? nir_f2f32(b, val) : (is_signed ? nir_i2i32(b, val) : nir_u2u32(b, val));
     nir_def *v4 = nir_pad_vec4(b, v32);
-    nir_image_store(b, nir_imm_int(b, tex->res), c4, nir_imm_int(b, 0), v4, lod32, .image_dim = di.glsl_dim,
-                    .image_array = di.is_array,
+    nir_image_store(b, tex->entry ? tex->entry : nir_imm_int(b, tex->res), c4, nir_imm_int(b, 0), v4, lod32, .image_dim = di.glsl_dim,
+                    .image_array = di.is_array, .access = tex->entry ? ACCESS_NON_UNIFORM : 0,
                     .format = is_float    ? PIPE_FORMAT_R32G32B32A32_FLOAT
                               : is_signed ? PIPE_FORMAT_R32G32B32A32_SINT
                                           : PIPE_FORMAT_R32G32B32A32_UINT,
                     .src_type = is_float    ? nir_type_float32
                                 : is_signed ? nir_type_int32
                                             : nir_type_uint32);
-    if (tex->res + 1 > b->shader->info.num_images) b->shader->info.num_images = tex->res + 1;
+    if (!tex->entry && tex->res + 1 > b->shader->info.num_images) b->shader->info.num_images = tex->res + 1;
     b->shader->info.writes_memory = true;
 }
 

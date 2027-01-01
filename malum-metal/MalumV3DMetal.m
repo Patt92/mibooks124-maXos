@@ -1077,6 +1077,8 @@ enum { RV_OP_ENCODER = 1, RV_OP_WAIT = 2, RV_OP_SIGNAL = 3 };
     NSString *_label;
     NSUInteger _dispatchType; /* MTLDispatchType the encoder was made with (2z) */
     BOOL _usesIndirect;       /* useResource / useHeap: kernels may reach more than the bound resources */
+    uint64_t _tableStored[MFCS_MAX_TABLE_STORED]; /* gpuResourceIDs of textures declared as written */
+    uint32_t _tableStoredCount; /* may exceed the array: then too many */
 }
 - (void)setComputePipelineState:(MalumV3DComputePipelineState *)pso;
 - (void)setBuffer:(MalumV3DBuffer *)buf offset:(NSUInteger)offset atIndex:(NSUInteger)idx;
@@ -6911,14 +6913,16 @@ MALUM_COMMAND_ERRORS("compute command encoder")
     _ibHeight = h;
 }
 - (void)useResource:(id)r usage:(NSUInteger)u {
-    (void)r;
-    (void)u;
     _usesIndirect = YES;
+    if (!(u & 2u /* MTLResourceUsageWrite */) || ![r isKindOfClass:[MalumV3DTexture class]]) return;
+    const uint64_t texture = [(MalumV3DTexture *)r gpuResourceID];
+    for (uint32_t i = 0; i < _tableStoredCount && i < MFCS_MAX_TABLE_STORED; ++i)
+        if (_tableStored[i] == texture) return;
+    if (_tableStoredCount < MFCS_MAX_TABLE_STORED) _tableStored[_tableStoredCount] = texture;
+    ++_tableStoredCount;
 }
 - (void)useResources:(const id *)r count:(NSUInteger)c usage:(NSUInteger)u {
-    (void)r;
-    (void)c;
-    (void)u;
+    for (NSUInteger i = 0; r && i < c; ++i) [self useResource:r[i] usage:u];
     _usesIndirect = YES;
 }
 - (void)useHeap:(id)h {
@@ -7064,6 +7068,8 @@ MALUM_COMMAND_ERRORS("compute command encoder")
         }
         if (mt->pixel_format == 260 && rv_tex_root(t)->_pixelFormat == 260) mfcs_bind_depth_plane(mt);
     }
+    b->table_stored_count = _tableStoredCount;
+    for (uint32_t i = 0; i < _tableStoredCount && i < MFCS_MAX_TABLE_STORED; ++i) b->table_stored[i] = (uint16_t)malum_texture_slot(_tableStored[i]);
     b->imageblock_width = (uint32_t)_ibWidth;
     b->imageblock_height = (uint32_t)_ibHeight;
     for (int i = 0; i < MFCS_MAX_TG_BUFFERS; ++i)
@@ -7116,6 +7122,11 @@ MALUM_COMMAND_ERRORS("compute command encoder")
                     if (r && (!r->_iosurface || IOSurfaceGetSeed(r->_iosurface) == r->_lastIosurfSeed))
                         r->_cpuDirty = 0;
                 }
+            }
+            for (uint32_t i = 0; i < _tableStoredCount && i < MFCS_MAX_TABLE_STORED; ++i) {
+                MalumV3DTexture *t = retain_texture(_tableStored[i]);
+                if (t) rv_tex_mark_gpu_wrote(t, gIsWindowServer ? 1 : 0);
+                [t release];
             }
             if (_cb->_gpuStart == 0.0) _cb->_gpuStart = t0;
             _cb->_gpuEnd = t1;

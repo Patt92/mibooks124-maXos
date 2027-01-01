@@ -91,6 +91,7 @@ struct mf_air_varyings {
 };
 
 struct mf_air_info {
+    bool stores_table; /* writes textures whose number it reads from a buffer: image_store with ACCESS_NON_UNIFORM, its index is the entry */
     int stage;                  /* MESA_SHADER_VERTEX / _FRAGMENT */
     uint32_t vertex_input_mask; /* by [[attribute(n)]] */
     uint8_t vertex_input_components[16];
