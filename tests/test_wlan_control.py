@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import os
 import shutil
+import select
 import socket
 import struct
 import subprocess
@@ -395,6 +396,8 @@ class TestJoin(TestWlanControl):
         self.request(7, b"\2ABCDE")  # another address for the next network
         self.request(3, self.join_request(security=0x1000, name=b"other"))  # WPA3 is refused
         self.assertEqual(self.expect(0x5002), [bytes(4)])
+        self.assertFalse(select.select([self.chip], [], [], 0.3)[0], "a new station before the old one is gone stops the modem")
+        self.event(0x5006, (450, bytes(4)))
         self.assertEqual(self.expect(0x5001), [struct.pack("<3I", 0, 2, 0) + b"\2ABCDE\0\0"])
         for number in (2, 3, 4, 5, 6):
             self.message_for_macos(0x21, number)

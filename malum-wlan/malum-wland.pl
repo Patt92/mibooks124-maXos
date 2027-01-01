@@ -26,7 +26,7 @@ use constant { DATA => 1, FRAME => 2, POWER => 0x10, START => 0x11, STOP => 0x12
     STATION => 0x20, VALUE => 0x21, EVENT => 0x22, REQUEST => 0x23 };
 use constant { SVC_WMI => 0x100, SVC_HTT => 0x300 };
 # Events, commands and field tags of WMI (wmi-tlv.h).
-use constant { EV_SERVICE_READY => 1, EV_READY => 2, EV_SCAN => 0x3001, EV_MGMT_RX => 0x7001, EV_VDEV_START => 0x5001, EV_VDEV_STOPPED => 0x5002, EV_KEY_DONE => 0x5003, EV_KICKOUT => 0x6001,
+use constant { EV_SERVICE_READY => 1, EV_READY => 2, EV_SCAN => 0x3001, EV_MGMT_RX => 0x7001, EV_VDEV_START => 0x5001, EV_VDEV_STOPPED => 0x5002, EV_KEY_DONE => 0x5003, EV_VDEV_DELETED => 0x5006, EV_KICKOUT => 0x6001,
     EV_ROAM => 0xb001, EV_MGMT_SENT => 0x7006, EV_STATS => 0x1d004 };
 use constant { CMD_INIT => 1, CMD_START_SCAN => 0x3001, CMD_STOP_SCAN => 0x3002, CMD_CHANNELS => 0x3003, CMD_VDEV_CREATE => 0x5001,
     CMD_VDEV_DELETE => 0x5002, CMD_VDEV_START => 0x5003, CMD_VDEV_STOP => 0x5006, CMD_VDEV_DOWN => 0x5007, CMD_PEER_DELETE => 0x6002,
@@ -627,7 +627,9 @@ sub create_interface { wmi_send(CMD_VDEV_CREATE, field(VDEV_CREATE, pack('V3', 0
 my ($wanted_address, $country) = (undef, '');
 sub use_address {    # macOS may choose another one for every network
     return if !defined $wanted_address || $wanted_address eq $address;
+    delete $seen{+EV_VDEV_DELETED};
     wmi_send(CMD_VDEV_DELETE, field(VDEV_DELETE, pack 'V', 0));
+    wait_for(5, 'end of the old station', sub { $seen{+EV_VDEV_DELETED} });    # a new one before that stops the whole modem
     $address = $wanted_address;
     create_interface();
     $first = 1;

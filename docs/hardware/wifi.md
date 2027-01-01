@@ -20,6 +20,9 @@ The firmware of the Wi-Fi chip (Qualcomm WCN3990) runs on the modem processor, w
 3. `malum-wland.pl` controls the firmware: scan, joining, keys (WPA2 in `MalumWpa.pm`).
 4. [wifi_station.cpp](../../malum-kext/wifi_station.cpp) is the interface macOS sees. Networks and passwords stay with macOS (known networks, keychain).
 
+macOS uses another address for every network. The firmware then gets a new station in place of the old one, which it must have confirmed as deleted
+before: a new one too early stops the whole modem, and only a restart of the tablet brings it back.
+
 macOS leaves a network when it hears nothing of the access point's beacons for 60 s, even while data flows. The driver therefore reports the
 link's quality every 20 s while the firmware still answers about the access point.
 
