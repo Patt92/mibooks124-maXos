@@ -106,7 +106,8 @@ enum {
     MFCS_TEX_3D = 4,
     MFCS_TEX_CUBE = 5,
     MFCS_TEX_2D_MS = 6,
-    MFCS_TEX_CUBE_ARRAY = 7 /* layers: 6 per cube (2r) */
+    MFCS_TEX_CUBE_ARRAY = 7, /* layers: 6 per cube (2r) */
+    MFCS_TEX_BUFFER = 8 /* texture_buffer: width texels from offset on */
 };
 
 struct mfcs_sampler {

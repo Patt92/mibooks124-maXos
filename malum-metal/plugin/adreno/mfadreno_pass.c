@@ -22,6 +22,7 @@ struct view {
     struct mfcs_texture t; /* the key */
     VkImage image;         /* in the plug-in's memory; null: a scratch image */
     VkImageView view;
+    VkBufferView texels;   /* a texture_buffer instead */
 };
 struct range {
     uint32_t handle;
@@ -282,6 +283,26 @@ static bool stored_view(struct recorder *r, const struct mfcs_texture *given, Vk
     return true;
 }
 
+/* A texture_buffer where it lies. */
+static bool buffer_view(struct recorder *r, const struct mfcs_texture *t, bool stored, VkBufferView *view) {
+    const VkFormat format = mfadreno_pixel_format(t->pixel_format);
+    const uint64_t bytes = (uint64_t)t->width * mfcpu_format_bytes(t->pixel_format);
+    if (!format || !bytes) return refuse(r, "texture_buffer of format %u", t->pixel_format);
+    if (r->nviews == MAX_VIEWS) return refuse(r, "more than %u textures", MAX_VIEWS);
+    const struct mfadreno_import *im = object(r, t->handle, t->offset, bytes);
+    if (!im) return false;
+    if ((im->skew + t->offset) % 64u) return refuse(r, "texture_buffer at offset %llu", (unsigned long long)t->offset);
+    if (!stored) flush(r, t->handle, im, t->offset, bytes);
+    else if (!will_write(r, t->handle, im, t->offset, bytes)) return false;
+    const VkBufferViewCreateInfo info = {.sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, .buffer = im->buffer, .format = format,
+                                         .offset = im->skew + t->offset, .range = bytes};
+    struct view v = {.t = {.handle = UINT32_MAX}};
+    if (vk.CreateBufferView(vk.device, &info, NULL, &v.texels) != VK_SUCCESS) return refuse(r, "no view of %llu bytes", (unsigned long long)bytes);
+    r->views[r->nviews++] = v;
+    *view = v.texels;
+    return true;
+}
+
 /* What a buffer binding holds from its offset on, for the CPU. */
 static const uint8_t *bound(const struct mfcs_buffer *b, uint64_t *avail) {
     if (b->bytes && b->bytes_len) {
@@ -429,7 +450,7 @@ static bool draw(struct recorder *r, const struct mfcpu_recorded_draw *rd) {
         scissor = (VkRect2D){{(int32_t)x, (int32_t)y}, {(uint32_t)MIN(st->scissor[2], pw - x), (uint32_t)MIN(st->scissor[3], ph - y)}};
     }
     if (!dr->vertex_count || !dr->instance_count || !scissor.extent.width || !scissor.extent.height) return true;
-    if (dr->primitive > 4 || st->depth_bounds || st->depth_clamp) return refuse(r, "%s: primitive %u, depth bounds or clamp", pl->name, dr->primitive);
+    if (dr->primitive > 4) return refuse(r, "%s: primitive %u", pl->name, dr->primitive);
     for (unsigned i = 0; i < MFRP_MAX_RTS; ++i)
         if (pl->d.color[i].pixel_format && r->target_views[i] && pl->d.color[i].pixel_format != r->pass->d.color[i].pixel_format)
             return refuse(r, "%s draws format %u into colour attachment %u of format %u", pl->name, pl->d.color[i].pixel_format, i,
@@ -467,6 +488,9 @@ static bool draw(struct recorder *r, const struct mfcpu_recorded_draw *rd) {
     vk.CmdSetDepthCompareOp(r->cb, (VkCompareOp)(st->depth_compare & 7)); /* Metal's values of comparisons and stencil operations are Vulkan's */
     vk.CmdSetDepthBiasEnable(r->cb, st->depth_bias != 0.0f || st->depth_slope != 0.0f);
     vk.CmdSetDepthBias(r->cb, st->depth_bias, st->depth_bias_clamp, st->depth_slope);
+    vk.CmdSetDepthClampEnableEXT(r->cb, st->depth_clamp);
+    vk.CmdSetDepthBoundsTestEnable(r->cb, st->depth_bounds);
+    if (st->depth_bounds) vk.CmdSetDepthBounds(r->cb, st->depth_bounds_min, st->depth_bounds_max);
     vk.CmdSetStencilTestEnable(r->cb, st->stencil_enabled);
     for (unsigned i = 0; i < 2; ++i) {
         const struct mfrp_stencil_face *f = i ? &st->stencil_back : &st->stencil_front;
@@ -716,7 +740,7 @@ static bool depth_targets(struct recorder *r, VkRect2D at, VkRenderingAttachment
     *has_z = *has_s = false;
     for (uint32_t i = 0; i < r->pass->rec_count; ++i) {
         const struct mfrp_draw_state *st = &r->pass->rec[i].st;
-        *has_z |= d->pixel_format && (st->depth_compare != 7 || st->depth_write);
+        *has_z |= d->pixel_format && (st->depth_compare != 7 || st->depth_write || st->depth_bounds);
         *has_s |= t->pixel_format && st->stencil_enabled;
     }
     *has_z |= kept(d) && d->load == 2; /* the cleared values */
@@ -758,13 +782,14 @@ static bool depth_targets(struct recorder *r, VkRect2D at, VkRenderingAttachment
 }
 
 /* Any draw or kernel that finds textures by a number out of a buffer may read any of them. It writes only those the program has declared
- * (useResource:usage:); kernel: the bindings that name them, or NULL. */
-static bool fill_table(struct recorder *r, const struct mfcs_bindings *kernel) {
+ * (useResource:usage:); kernel: the bindings that name them, or NULL. buffers_stored: it may write any texture_buffer. */
+static bool fill_table(struct recorder *r, const struct mfcs_bindings *kernel, bool buffers_stored) {
     struct job *const j = job_of(r);
     if (!j->table) {
         const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, TABLE_TEXTURES}, {VK_DESCRIPTOR_TYPE_SAMPLER, TABLE_SAMPLERS},
-                                              {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, TABLE_TEXTURES}};
-        const VkDescriptorPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1, .poolSizeCount = 3, .pPoolSizes = sizes};
+                                              {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, TABLE_TEXTURES}, {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, TABLE_TEXTURES},
+                                              {VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, TABLE_TEXTURES}};
+        const VkDescriptorPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1, .poolSizeCount = 5, .pPoolSizes = sizes};
         if (!j->table_pool && vk.CreateDescriptorPool(vk.device, &pool, NULL, &j->table_pool) != VK_SUCCESS) return refuse(r, "no memory for the texture table");
         const VkDescriptorSetAllocateInfo info = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = j->table_pool,
                                                   .descriptorSetCount = 1, .pSetLayouts = &vk.table_layout};
@@ -775,6 +800,18 @@ static bool fill_table(struct recorder *r, const struct mfcs_bindings *kernel) {
     WRITE(BIND_TABLE_TEXTURE, 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
     struct mfcs_texture t;
     for (uint32_t slot = 1; mfadreno_table_texture(&slot, &t); ++slot) {
+        if (t.kind == MFCS_TEX_BUFFER) {
+            VkBufferView texels = VK_NULL_HANDLE;
+            if (!buffer_view(r, &t, buffers_stored, &texels)) {
+                if (buffers_stored) return false; /* what is written there would be lost */
+                r->err[0] = 0;
+            }
+            for (unsigned k = 0; k < 2; ++k)
+                vk.UpdateDescriptorSets(vk.device, 1, &(VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = j->table,
+                    .dstBinding = k ? BIND_TABLE_BUFFER_STORED : BIND_TABLE_BUFFER, .dstArrayElement = slot, .descriptorCount = 1,
+                    .descriptorType = k ? VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, .pTexelBufferView = &texels}, 0, NULL);
+            continue;
+        }
         image.imageView = VK_NULL_HANDLE; /* reads zero */
         if (!texture_view(r, &t, &image.imageView)) {
             static uint32_t told;
@@ -806,11 +843,12 @@ static bool fill_table(struct recorder *r, const struct mfcs_bindings *kernel) {
 
 /* Textures are looked at first: copies must be recorded before rendering begins. */
 static bool collect_textures(struct recorder *r) {
-    bool table = false;
+    bool table = false, buffers_stored = false;
     for (uint32_t i = 0; i < r->pass->rec_count; ++i) {
         const struct mfcpu_recorded_draw *d = &r->pass->rec[i];
         const struct mfadreno_program *p = __atomic_load_n(&d->st.pipeline->gpu, __ATOMIC_ACQUIRE);
         table |= p && (p->vs.table || p->fs.table);
+        buffers_stored |= p && (p->vs.buffer_stored || p->fs.buffer_stored);
         for (unsigned stage = 0; p && stage < 2; ++stage) {
             const struct mfrp_stage_bindings *b = stage ? &d->st.fs : &d->st.vs;
             const uint32_t mask = stage ? p->fs.air.texture_mask : p->vs.air.texture_mask;
@@ -819,7 +857,7 @@ static bool collect_textures(struct recorder *r) {
                 if ((mask >> k & 1) && b->textures[k].handle && !texture_view(r, &b->textures[k], &view)) return false;
         }
     }
-    if (table && !fill_table(r, NULL)) return false;
+    if (table && !fill_table(r, NULL, buffers_stored)) return false;
     r->table = table;
     return true;
 }
@@ -942,6 +980,7 @@ static void clean(struct job *j) {
     struct recorder *r = &j->rec;
     if (j->command_buffer) (void)vk.ResetCommandPool(vk.device, j->command_pool, 0);
     for (unsigned i = 0; i < r->nviews; ++i) {
+        if (r->views[i].texels) vk.DestroyBufferView(vk.device, r->views[i].texels, NULL);
         if (!r->views[i].image) continue;
         vk.DestroyImageView(vk.device, r->views[i].view, NULL);
         vk.DestroyImage(vk.device, r->views[i].image, NULL);
@@ -1045,7 +1084,7 @@ int mfadreno_kernel_run(const struct mfadreno_program *p, const struct mfcs_bind
     struct recorder *const r = begin(NULL, why, why_size);
     VkDescriptorSet set;
     if (r && begin_commands(r) &&
-        (!p->vs.table || fill_table(r, p->vs.table_stored ? b : NULL)) && bind_stage(r, &p->vs, (const struct mfrp_stage_bindings *)b, 0, &set)) {
+        (!p->vs.table || fill_table(r, p->vs.table_stored ? b : NULL, p->vs.buffer_stored)) && bind_stage(r, &p->vs, (const struct mfrp_stage_bindings *)b, 0, &set)) {
         vk.CmdBindPipeline(r->cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pipeline);
         vk.CmdBindDescriptorSets(r->cb, VK_PIPELINE_BIND_POINT_COMPUTE, vk.kernel_layout, 0, 1, &set, 0, NULL);
         if (p->vs.table)

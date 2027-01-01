@@ -1522,16 +1522,17 @@ enum {
     RV_TEX_3D = 4,
     RV_TEX_CUBE = 5,
     RV_TEX_2D_MS = 6 /* 4x (2q) */,
-    RV_TEX_CUBE_ARRAY = 7 /* 6 images per cube (2r) */
+    RV_TEX_CUBE_ARRAY = 7 /* 6 images per cube (2r) */,
+    RV_TEX_BUFFER = 8 /* on a buffer only */
 };
 static const char *rv_kind_name(uint8_t k) {
-    static const char *n[8] = {"2D", "1D",   "1D array",       "2D array",
-                               "3D", "cube", "2D multisample", "cube array"};
-    return k < 8 ? n[k] : "unknown";
+    static const char *n[9] = {"2D", "1D",   "1D array",       "2D array",
+                               "3D", "cube", "2D multisample", "cube array", "buffer"};
+    return k < 9 ? n[k] : "unknown";
 }
 static NSUInteger rv_kind_mtl(uint8_t k) {
-    static const NSUInteger m[8] = {2u, 0u, 1u, 3u, 7u, 5u, 4u, 6u}; /* MTLTextureType */
-    return k < 8 ? m[k] : 2u;
+    static const NSUInteger m[9] = {2u, 0u, 1u, 3u, 7u, 5u, 4u, 6u, 9u}; /* MTLTextureType */
+    return k < 9 ? m[k] : 2u;
 }
 /* RV_TEX_* of a MTLTextureType; -1: multisample array, texture buffer or unknown */
 static int rv_mtl_kind(NSUInteger tt) {
@@ -4673,6 +4674,7 @@ static NSUInteger malum_row_bytes(NSUInteger bytes, NSUInteger bpp) {
     MalumV3DTexture *tex = [[MalumV3DTexture alloc] init];
     tex->_device = _device; tex->_conn = _conn;
     tex->_width = w; tex->_height = h; tex->_pitch = pitch; tex->_pixelFormat = pf;
+    if (desc && [desc textureType] == 9) tex->_rvKind = RV_TEX_BUFFER;
     tex->_bytesLen = (off < _length) ? (_length - off) : 0;
     if (_contents && off < _length && pitch * h <= tex->_bytesLen) {
         tex->_parentBuf = [self retain];
@@ -16100,7 +16102,7 @@ static void malum_warn_stub_library(void) {
 - (NSUInteger)maxTextureLayers {
     return RV_MAX_TEX_LAYERS;
 }
-- (NSUInteger)maxTextureBufferWidth { return 65536; }
+- (NSUInteger)maxTextureBufferWidth { return 1u << 27; } /* an Adreno 6xx's */
 /* Core Animation reads these limits when it creates a Metal context. */
 - (NSUInteger)maxColorAttachments {
     return MFRP_MAX_RTS;

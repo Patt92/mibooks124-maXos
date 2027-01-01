@@ -140,7 +140,8 @@ static bool lower_texture(nir_builder *b, nir_tex_instr *tex, void *data) {
     b->cursor = nir_before_instr(&tex->instr);
     const struct glsl_type *type = glsl_texture_type(tex->sampler_dim, tex->is_array,
                                                      base == nir_type_int ? GLSL_TYPE_INT : base == nir_type_uint ? GLSL_TYPE_UINT : GLSL_TYPE_FLOAT);
-    nir_def *t = table_entry(b, tex, nir_tex_src_texture_offset, type, BIND_TABLE_TEXTURE, TABLE_TEXTURES);
+    nir_def *t = table_entry(b, tex, nir_tex_src_texture_offset, type, tex->sampler_dim == GLSL_SAMPLER_DIM_BUF ? BIND_TABLE_BUFFER : BIND_TABLE_TEXTURE,
+                             TABLE_TEXTURES);
     if (t) s->st->table = tex->texture_non_uniform = true; /* every thread may name another; undone below where they cannot */
     else t = &nir_build_deref_var(b, resource(b->shader, type, set, BIND_TEXTURE + tex->texture_index, "texture"))->def;
     const unsigned sampler = tex->sampler_index;
@@ -153,6 +154,33 @@ static bool lower_texture(nir_builder *b, nir_tex_instr *tex, void *data) {
     }
     nir_tex_instr_add_src(tex, nir_tex_src_texture_deref, t);
     tex->texture_index = tex->sampler_index = 0;
+    return true;
+}
+
+/* Writes to a texture_buffer, whose number comes from a buffer. */
+static bool lower_buffer_store(nir_builder *b, nir_intrinsic_instr *in, void *data) {
+    struct mfadreno_stage *const st = data;
+    if (in->intrinsic != nir_intrinsic_image_store || nir_intrinsic_image_dim(in) != GLSL_SAMPLER_DIM_BUF) return false;
+    b->cursor = nir_before_instr(&in->instr);
+    const nir_alu_type base = nir_alu_type_get_base_type(nir_intrinsic_src_type(in));
+    const enum glsl_base_type element = base == nir_type_int ? GLSL_TYPE_INT : base == nir_type_uint ? GLSL_TYPE_UINT : GLSL_TYPE_FLOAT;
+    const unsigned set = b->shader->info.stage == MESA_SHADER_COMPUTE ? TABLE_KERNEL_SET : TABLE_SET;
+    const struct glsl_type *const type = glsl_array_type(glsl_image_type(GLSL_SAMPLER_DIM_BUF, false, element), TABLE_TEXTURES, 0);
+    nir_variable *var = NULL;
+    nir_foreach_variable_with_modes(v, b->shader, nir_var_image)
+        if (v->data.descriptor_set == set && v->data.binding == BIND_TABLE_BUFFER_STORED && v->type == type) var = v;
+    if (!var) {
+        var = nir_variable_create(b->shader, nir_var_image, type, "stored");
+        var->data.descriptor_set = set;
+        var->data.binding = BIND_TABLE_BUFFER_STORED;
+        var->data.access = ACCESS_NON_READABLE;
+    }
+    nir_deref_instr *const deref = nir_build_deref_array(b, nir_build_deref_var(b, var), in->src[0].ssa);
+    nir_image_deref_store(b, &deref->def, in->src[1].ssa, nir_imm_int(b, 0), in->src[3].ssa, nir_imm_int(b, 0), .image_dim = GLSL_SAMPLER_DIM_BUF,
+                          .image_array = false, .format = PIPE_FORMAT_NONE, .access = ACCESS_NON_READABLE | ACCESS_NON_UNIFORM,
+                          .src_type = nir_intrinsic_src_type(in));
+    nir_instr_remove(&in->instr);
+    st->table = st->buffer_stored = true;
     return true;
 }
 
@@ -217,6 +245,7 @@ nir_shader *mfadreno_from_air(const void *bitcode, size_t size, const char *name
     const bool fragment = s->info.stage == MESA_SHADER_FRAGMENT;
     const struct mf_air_info *air = &st->air;
     struct buffers buffers = {.st = st, .set = fragment ? 1u : 0u};
+    nir_shader_intrinsics_pass(s, lower_buffer_store, nir_metadata_control_flow, st);
     if (kernel) buffers.why = mfadreno_lower_kernel(s, kernel, st);
     else if (s->info.stage == MESA_SHADER_COMPUTE) buffers.why = "is a compute function";
     NIR_PASS(_, s, nir_lower_variable_initializers, nir_var_function_temp | nir_var_shader_out);
@@ -429,7 +458,8 @@ static bool build(struct mfadreno_program *p, const struct mfrp_pipeline_desc *d
         VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY, VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE, VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
         VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE, VK_DYNAMIC_STATE_DEPTH_BIAS,
         VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
-        VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_BLEND_CONSTANTS, VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE};
+        VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_BLEND_CONSTANTS, VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE,
+        VK_DYNAMIC_STATE_DEPTH_CLAMP_ENABLE_EXT, VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_BOUNDS};
     const VkPipelineDynamicStateCreateInfo dynamic = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
                                                       .dynamicStateCount = sizeof(states) / sizeof(states[0]), .pDynamicStates = states};
     const VkGraphicsPipelineCreateInfo info = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &rendering,

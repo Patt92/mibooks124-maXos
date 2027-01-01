@@ -478,6 +478,40 @@ static void cube(void) {
     for (unsigned i = 0; i < 6; ++i) CHECK(v[i] == want[i], "cube %u: %g instead of %g", i, v[i], want[i]);
     printf("cube and array of cubes: %g %g %g %g %g %g\n", v[0], v[1], v[2], v[3], v[4], v[5]);
 }
+/* Depth outside 0 to 1: cut off, or clamped; and draws only where the depth already there lies within bounds. */
+static void depth_range(void) {
+    const MTLPixelFormat c = MTLPixelFormatBGRA8Unorm, z = MTLPixelFormatDepth32Float;
+    id<MTLTexture> t = texture(c, 64, 64, 1), d = texture(z, 64, 64, 1);
+    id<MTLRenderPipelineState> green = pipeline(@"deep", @"green", c, z, MTLPixelFormatInvalid, 1), red = pipeline(@"deep", @"red", c, z, MTLPixelFormatInvalid, 1);
+    MTLDepthStencilDescriptor *ds = [MTLDepthStencilDescriptor new];
+    ds.depthWriteEnabled = YES;
+    id<MTLDepthStencilState> writes = [dev newDepthStencilStateWithDescriptor:ds], plain = [dev newDepthStencilStateWithDescriptor:[MTLDepthStencilDescriptor new]];
+    MTLRenderPassDescriptor *p = pass(t, MTLLoadActionClear);
+    p.depthAttachment.texture = d;
+    p.depthAttachment.loadAction = MTLLoadActionClear;
+    p.depthAttachment.clearDepth = 0.25;
+    run(p, ^(id<MTLRenderCommandEncoder> e) {
+        const float beyond = 1.5f, far = 0.75f;
+        [e setRenderPipelineState:green];
+        [e setVertexBytes:&beyond length:4 atIndex:1];
+        box(e, -1, -1, 0, 0); /* bottom left: cut off */
+        [e setDepthClipMode:MTLDepthClipModeClamp];
+        box(e, 0, -1, 1, 0); /* bottom right */
+        [e setDepthClipMode:MTLDepthClipModeClip];
+        [e setDepthStencilState:writes];
+        [e setVertexBytes:&far length:4 atIndex:1];
+        box(e, 0, 0, 1, 1); /* top right: 0.75 */
+        [e setDepthStencilState:plain];
+        [e setRenderPipelineState:red];
+        [e setDepthTestMinBound:0.5f maxBound:1.0f];
+        box(e, -1, 0, 1, 1); /* the top: only where it is 0.75 */
+    });
+    CHECK(at(t, 16, 48) == 0xff0000ff, "%08x", at(t, 16, 48));
+    CHECK(at(t, 48, 48) == 0xff00ff00, "%08x", at(t, 48, 48));
+    CHECK(at(t, 48, 16) == 0xffff0000, "%08x", at(t, 48, 16));
+    CHECK(at(t, 16, 16) == 0xff0000ff, "%08x", at(t, 16, 16));
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         setbuf(stdout, NULL);
@@ -504,6 +538,7 @@ int main(int argc, char **argv) {
         kept_samples(256, 200, NO); kept_samples(90, 61, NO); kept_samples(256, 200, YES); kept_samples(1024, 700, YES);
         mask(NO, 64, 64, 1); mask(NO, 200, 120, 1); mask(YES, 64, 64, 1); mask(YES, 200, 120, 1); mask(NO, 128, 128, 4);
         depth();
+        depth_range();
         depth_and_stencil(16, 16); depth_and_stencil(200, 120);
         small_kernel();
         read_and_write(256, 64); read_and_write(37, 21);

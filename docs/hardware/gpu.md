@@ -122,6 +122,6 @@ large pass has lit, and the first 80 pictures go to `/private/tmp/mfpass`. After
 first few hundred lines of a program; `MFCPU_LOG=FILE` in its environment has up to 1 MB.
 
 `scripts/build-turnip.py --sdk build/MacOSX.sdk --tests` builds Turnip and the programs `adreno-test` and `turnip-test` for the device.
-`tests/adreno/pass_test.m` draws masks, 4x MSAA, kept depth and combined depth and stencil on the device; `argument_table_test.m` fills argument buffers by hand, with arrays and empty entries; `argument_test.m` has shaders follow addresses and texture numbers out of buffers; `conformance_test.m` lists the methods of Metal's protocols that the driver's objects lack through a given bundle.
+`tests/adreno/pass_test.m` draws masks, 4x MSAA, kept depth and combined depth and stencil on the device; `argument_table_test.m` fills argument buffers by hand, with arrays and empty entries; `argument_test.m` has shaders follow addresses and texture numbers out of buffers; `texture_buffer_test.m` has fragment functions and kernels write and read a `texture_buffer` from an argument buffer; `small_triangles_test.m` draws many small textured triangles; `conformance_test.m` lists the methods of Metal's protocols that the driver's objects lack through a given bundle.
 `tests/adreno/shader_forms_test.m` checks forms of shader code that once kept a function off the GPU; with `MFCPU_LOG=-` it shows where each one ran.
 Host tests: `tests/test_adreno.py`, `tests/test_metal_raster.py`.

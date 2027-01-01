@@ -1856,6 +1856,8 @@ struct tex_dim_info {
 
 static struct tex_dim_info tex_dim_props(int dim) {
     switch (dim) {
+    case MF_AIR_TEX_BUFFER:
+        return (struct tex_dim_info){GLSL_SAMPLER_DIM_BUF, false, false, false, 1};
     case MF_AIR_TEX_1D:
         return (struct tex_dim_info){GLSL_SAMPLER_DIM_1D, false, false, true, 1};
     case MF_AIR_TEX_1D_ARRAY:
@@ -1897,6 +1899,7 @@ static int parse_tex_dim_suffix(const char *s) {
         const char *tag;
         int dim;
     } tbl[] = {
+        {"texture_buffer_1d", MF_AIR_TEX_BUFFER},
         {"texture_2d_array", MF_AIR_TEX_2D_ARRAY},
         {"texture_1d_array", MF_AIR_TEX_1D_ARRAY},
         {"texture_cube_array", MF_AIR_TEX_CUBE_ARRAY},
@@ -1916,6 +1919,13 @@ static int parse_tex_dim_suffix(const char *s) {
         if (!strncmp(s, tbl[i].tag, n) && (s[n] == '\0' || s[n] == '.')) return tbl[i].dim;
     }
     return -1;
+}
+
+/* The back ends know a texture_buffer only as an entry of the table. */
+static bool buffer_out_of_place(struct ctx *c, int dim, const struct aval *tex) {
+    if (dim != MF_AIR_TEX_BUFFER || tex->entry || tex->res == ~0u) return false;
+    fail(c, "texture_buffer as an argument, not out of an argument buffer");
+    return true;
 }
 
 static nir_alu_type tex_dest_type_from_name(const char *name, bool is_float) {
@@ -2164,13 +2174,14 @@ static nir_def *read_tex(struct ctx *c, LLVMValueRef call, const char *name, int
     /* cube arrays: face, then the array index */
     nir_def *cube_index = is_cube_face && di.is_array ? getd(c, LLVMGetOperand(call, idx++)) : NULL;
     /* read_texture_cube has no offset operand; non-cube read has an offset operand before lod */
-    if (!is_cube_face && idx < nargs) idx++; /* skip offset (zero in Metal read()) */
+    if (!is_cube_face && idx < nargs && dim != MF_AIR_TEX_BUFFER) idx++; /* skip offset (zero in Metal read()) */
     nir_def *lod = idx < nargs ? getd(c, LLVMGetOperand(call, idx)) : NULL;
     if (c->failed) return NULL;
     if (!tex || tex->kind != AV_TEXTURE) {
         fail(c, "read_texture with non-argument texture");
         return NULL;
     }
+    if (buffer_out_of_place(c, dim, tex)) return NULL;
     nir_builder *b = &c->b;
     LLVMTypeRef ret_st = LLVMTypeOf(call);
     LLVMTypeRef ret_v =
@@ -2187,7 +2198,8 @@ static nir_def *read_tex(struct ctx *c, LLVMValueRef call, const char *name, int
         coord = append_coord_layer(b, coord, layer, false);
         ncoord += 1;
     }
-    nir_tex_instr *t = nir_tex_instr_create(b->shader, 2);
+    const bool buffer = dim == MF_AIR_TEX_BUFFER; /* has no levels */
+    nir_tex_instr *t = nir_tex_instr_create(b->shader, buffer ? 1 : 2);
     /* Cube texelFetch uses 2D-array addressing (x, y, face) on V3D TMU */
     t->sampler_dim = is_cube_face ? GLSL_SAMPLER_DIM_2D : di.glsl_dim;
     t->is_array = di.is_array || is_cube_face;
@@ -2197,7 +2209,7 @@ static nir_def *read_tex(struct ctx *c, LLVMValueRef call, const char *name, int
     t->texture_index = tex->res;
     t->sampler_index = tex->res;
     t->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, coord);
-    t->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, lod ? nir_u2u32(b, lod) : nir_imm_int(b, 0));
+    if (!buffer) t->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, lod ? nir_u2u32(b, lod) : nir_imm_int(b, 0));
     nir_def_init(&t->instr, &t->def, 4, 32);
     nir_builder_instr_insert(b, &t->instr);
     name_entries(c, t, tex, NULL);
@@ -2229,9 +2241,9 @@ static void write_tex(struct ctx *c, LLVMValueRef call, const char *name, int di
         fail(c, "write_texture on non-texture");
         return;
     }
-    if (tex->res == ~0u) return;
+    if (tex->res == ~0u || buffer_out_of_place(c, dim, tex)) return;
     nir_builder *b = &c->b;
-    if (tex->entry) c->info->stores_table = true;
+    if (tex->entry && dim != MF_AIR_TEX_BUFFER) c->info->stores_table = true;
     if (tex->res < 16) c->info->texture_dim[tex->res] = (uint8_t)dim;
     if (coord->bit_size != 32) coord = nir_u2u32(b, coord);
     if (cube_index) layer = nir_iadd(b, nir_imul_imm(b, nir_u2u32(b, cube_index), 6), nir_u2u32(b, layer));
@@ -2266,20 +2278,22 @@ static nir_def *query_tex_size(struct ctx *c, LLVMValueRef call, int dim, unsign
         fail(c, "texture query on non-argument texture");
         return NULL;
     }
+    if (buffer_out_of_place(c, dim, tex)) return NULL;
     nir_builder *b = &c->b;
     if (tex->res == ~0u) return nir_imm_int(b, 0);
     if (tex->res < 16) c->info->texture_dim[tex->res] = (uint8_t)dim;
     /* txs result components: 1D->1, 1D_array->2, 2D/cube->2, 2D_array/3D/cube_array->3 */
     unsigned txs_base = (di.glsl_dim == GLSL_SAMPLER_DIM_CUBE) ? 2 : di.base_dims;
     unsigned nres = txs_base + (di.is_array ? 1 : 0);
-    nir_tex_instr *t = nir_tex_instr_create(b->shader, 1);
+    const bool buffer = dim == MF_AIR_TEX_BUFFER;
+    nir_tex_instr *t = nir_tex_instr_create(b->shader, buffer ? 0 : 1);
     t->sampler_dim = di.glsl_dim;
     t->is_array = di.is_array;
     t->op = nir_texop_txs;
     t->dest_type = nir_type_int32;
     t->texture_index = tex->res;
     t->sampler_index = tex->res;
-    t->src[0] = nir_tex_src_for_ssa(nir_tex_src_lod, lod ? nir_i2i32(b, lod) : nir_imm_int(b, 0));
+    if (!buffer) t->src[0] = nir_tex_src_for_ssa(nir_tex_src_lod, lod ? nir_i2i32(b, lod) : nir_imm_int(b, 0));
     nir_def_init(&t->instr, &t->def, nres, 32);
     nir_builder_instr_insert(b, &t->instr);
     name_entries(c, t, tex, NULL);

@@ -127,6 +127,7 @@ static bool lower_intrinsic(nir_builder *b, nir_intrinsic_instr *in, void *data)
         nir_intrinsic_set_memory_modes(in, modes | nir_var_mem_global); /* buffers are reached by address */
         return true;
     }
+    case nir_intrinsic_image_deref_store: return false; /* of a texture_buffer: done */
     default:
         if (nir_intrinsic_has_image_dim(in)) l->why = "uses a texture in a way not known here";
         return false;

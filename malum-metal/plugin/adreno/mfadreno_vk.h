@@ -8,14 +8,14 @@
 
 #define VK_DEVICE_FUNCTIONS(X) \
     X(GetPhysicalDeviceMemoryProperties) X(GetPhysicalDeviceFeatures2) X(CreateDevice) X(GetDeviceQueue) X(CreateImage) X(DestroyImage) \
-    X(GetImageMemoryRequirements) X(AllocateMemory) X(FreeMemory) X(BindImageMemory) X(CreateImageView) X(DestroyImageView) X(CreateBuffer) \
+    X(GetImageMemoryRequirements) X(AllocateMemory) X(FreeMemory) X(BindImageMemory) X(CreateImageView) X(DestroyImageView) X(CreateBuffer) X(CreateBufferView) X(DestroyBufferView) \
     X(DestroyBuffer) X(BindBufferMemory) X(GetBufferMemoryRequirements) X(GetBufferDeviceAddress) X(MapMemory) X(CreateDescriptorSetLayout) \
     X(CreateDescriptorPool) X(ResetDescriptorPool) X(AllocateDescriptorSets) X(UpdateDescriptorSets) X(CreatePipelineLayout) \
     X(CreateGraphicsPipelines) X(CreateComputePipelines) X(DestroyPipeline) X(CreatePipelineCache) X(DestroyPipelineCache) X(GetPipelineCacheData) X(CreateSampler) X(CreateCommandPool) \
     X(ResetCommandPool) X(AllocateCommandBuffers) X(BeginCommandBuffer) X(EndCommandBuffer) X(QueueSubmit) X(CreateFence) X(ResetFences) \
     X(WaitForFences) X(CmdBeginRendering) X(CmdEndRendering) X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdPushConstants) X(CmdSetViewport) \
     X(CmdSetScissor) X(CmdSetCullMode) X(CmdSetFrontFace) X(CmdSetPrimitiveTopology) X(CmdSetPrimitiveRestartEnable) X(CmdSetDepthTestEnable) \
-    X(CmdSetDepthWriteEnable) X(CmdSetDepthCompareOp) X(CmdSetDepthBiasEnable) X(CmdSetDepthBias) X(CmdSetStencilTestEnable) X(CmdSetStencilOp) \
+    X(CmdSetDepthWriteEnable) X(CmdSetDepthCompareOp) X(CmdSetDepthBiasEnable) X(CmdSetDepthBias) X(CmdSetDepthClampEnableEXT) X(CmdSetDepthBoundsTestEnable) X(CmdSetDepthBounds) X(CmdSetStencilTestEnable) X(CmdSetStencilOp) \
     X(CmdSetStencilCompareMask) X(CmdSetStencilWriteMask) X(CmdSetStencilReference) X(CmdSetBlendConstants) X(CmdBindVertexBuffers2) \
     X(CmdBindIndexBuffer) X(CmdDraw) X(CmdDrawIndexed) X(CmdDispatch) X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer)
 
@@ -43,6 +43,7 @@ enum {
     BIND_KERNEL_COUNT = 87,
     TABLE_SET = 2, TABLE_KERNEL_SET = 1, /* the set of all textures and samplers that buffers may name */
     BIND_TABLE_TEXTURE = 0, BIND_TABLE_SAMPLER = 1, BIND_TABLE_STORED = 2,
+    BIND_TABLE_BUFFER = 3, BIND_TABLE_BUFFER_STORED = 4, BIND_TABLE_COUNT = 5, /* its entries that are texture_buffers */
     TABLE_TEXTURES = MF_AIR_TABLE_SLOT, TABLE_SAMPLERS = 256,
     MAX_SAMPLERS = 24,
     MAX_POINTERS = 16,  /* other buffers: their addresses are pushed, 128 bytes per stage */
@@ -61,6 +62,7 @@ struct mfadreno_stage {
     bool barriers;            /* its threads wait for each other */
     bool table;               /* takes textures or samplers out of buffers */
     bool table_stored;        /* and writes such textures */
+    bool buffer_stored;       /* writes texture_buffers it takes out of buffers */
     uint32_t reread;          /* textures of those written that the function reads too */
 };
 struct mfadreno_program {

@@ -63,7 +63,8 @@ static bool make_import(struct entry *e, uint8_t *host, uint64_t bytes) {
     if (vk.AllocateMemory(vk.device, &memory, NULL, &e->im.memory) != VK_SUCCESS) return false;
     const VkBufferCreateInfo buffer = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = whole,
         .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
-                 VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT};
+                 VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
+                 VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT};
     if (vk.CreateBuffer(vk.device, &buffer, NULL, &e->im.buffer) != VK_SUCCESS ||
         vk.BindBufferMemory(vk.device, e->im.buffer, e->im.memory, 0) != VK_SUCCESS) {
         vk.DestroyBuffer(vk.device, e->im.buffer, NULL);

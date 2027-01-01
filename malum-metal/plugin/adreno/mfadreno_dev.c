@@ -139,9 +139,10 @@ static VkResult create_device(void) {
     static const float priority = 1.0f;
     static const char *const extensions[] = {"VK_EXT_image_drm_format_modifier", "VK_EXT_rasterization_order_attachment_access",
                                              "VK_EXT_dynamic_rendering_unused_attachments", "VK_KHR_dynamic_rendering_local_read",
-                                             "VK_KHR_vertex_attribute_divisor", "VK_KHR_maintenance5"};
+                                             "VK_KHR_vertex_attribute_divisor", "VK_KHR_maintenance5", "VK_EXT_extended_dynamic_state3"};
     /* everything the driver has, but no bounds checks in every access: the kernel confines the process to its own memory */
-    VkPhysicalDeviceMaintenance5Features m5 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES};
+    VkPhysicalDeviceExtendedDynamicState3FeaturesEXT dynamic = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
+    VkPhysicalDeviceMaintenance5Features m5 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES, .pNext = &dynamic};
     VkPhysicalDeviceVertexAttributeDivisorFeatures divisor = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES, .pNext = &m5};
     VkPhysicalDeviceDynamicRenderingLocalReadFeatures local = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES,
                                                                .pNext = &divisor};
@@ -164,13 +165,15 @@ static VkResult create_device(void) {
 
 static VkResult create_table_layout(void) {
     const VkShaderStageFlags all = VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT;
-    const VkDescriptorSetLayoutBinding b[3] = {{BIND_TABLE_TEXTURE, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, TABLE_TEXTURES, all, NULL},
+    const VkDescriptorSetLayoutBinding b[BIND_TABLE_COUNT] = {{BIND_TABLE_TEXTURE, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, TABLE_TEXTURES, all, NULL},
                                                {BIND_TABLE_SAMPLER, VK_DESCRIPTOR_TYPE_SAMPLER, TABLE_SAMPLERS, all, NULL},
-                                               {BIND_TABLE_STORED, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, TABLE_TEXTURES, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
-    const VkDescriptorBindingFlags part = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT, flags[3] = {part, part, part};
+                                               {BIND_TABLE_STORED, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, TABLE_TEXTURES, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+                                               {BIND_TABLE_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, TABLE_TEXTURES, all, NULL},
+                                               {BIND_TABLE_BUFFER_STORED, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, TABLE_TEXTURES, all, NULL}};
+    const VkDescriptorBindingFlags part = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT, flags[BIND_TABLE_COUNT] = {part, part, part, part, part};
     const VkDescriptorSetLayoutBindingFlagsCreateInfo extra = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
-                                                               .bindingCount = 3, .pBindingFlags = flags};
-    const VkDescriptorSetLayoutCreateInfo set = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .pNext = &extra, .bindingCount = 3,
+                                                               .bindingCount = BIND_TABLE_COUNT, .pBindingFlags = flags};
+    const VkDescriptorSetLayoutCreateInfo set = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .pNext = &extra, .bindingCount = BIND_TABLE_COUNT,
                                                  .pBindings = b};
     return vk.CreateDescriptorSetLayout(vk.device, &set, NULL, &vk.table_layout);
 }
