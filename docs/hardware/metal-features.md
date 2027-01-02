@@ -45,7 +45,7 @@ Python tests; they check the driver's logic without a GPU, so no pixels of the A
 | Blending, write masks, blend colour | ✅ | GPU | – |
 | Depth and stencil, also kept in memory or in one texture | ✅ | GPU | `pass_test` |
 | Depth clamp, depth bias, depth bounds | ✅ | GPU | `pass_test` (not bias) |
-| 4x MSAA with resolve, samples kept between passes | ✅ | GPU | `pass_test` |
+| 4x MSAA with resolve, samples kept between passes | ✅ | GPU | `pass_test`, `stencil_path_test` |
 | Reading the target in the fragment function (`[[color(n)]]`) | ✅ | GPU; with 4 samples CPU | `pass_test` |
 | Alpha to coverage | ✅ | GPU | – |
 | Alpha to one | ✅ | CPU | – |
@@ -78,6 +78,7 @@ Copies, fills and mipmaps are compute functions of the driver, so they run where
 | Buffer to buffer, buffer to texture and back, texture to texture, whole slices and levels | ✅ | host: `copy_host_test`, `blitall_host_test` (ranges and errors) |
 | Filling a buffer | ✅ | host: `fill_host_test` |
 | Mipmaps of 1D, 2D, array, cube and 3D textures | ✅ | host: `mip_host_test` |
+| Copies between textures of 4 samples | ✅ | GPU: `samples_read_test` |
 | Copies between textures of 1 and 4 samples, or whose pixels differ in size | ❌ refused | – |
 
 ## Textures and pixel formats
@@ -92,7 +93,7 @@ Copies, fills and mipmaps are compute functions of the driver, so they run where
 | BC1 to BC7, EAC, ETC2, ASTC with square blocks (4, 5, 6, 8, 10, 12), 2D only | ✅ | GPU | host: `tt_host_test` (ASTC, contents only) |
 | Extended range (XR), packed 16-bit colours, R8 and RG8 in sRGB | ✅ | CPU | – |
 | Reading a depth texture in a function | ✅ | CPU; zero if the texture comes out of a buffer | – |
-| Reading single samples of a texture with 4 samples in a function | ❌ | CPU, which does not find samples the GPU has drawn | – |
+| Textures with 4 samples in a function: single samples through `texture2d_ms`, the average through `texture2d` | ✅ | GPU | `samples_read_test` |
 | Y'CbCr in two planes, from an IOSurface | ✅ | – | host: `ycc2p_ivars` |
 | Compressed arrays, cubes and 3D textures | ❌ | Refused | – |
 | ASTC with other blocks (5 × 4 and so on), PVRTC, 16-bit depth | ❌ | Refused | – |

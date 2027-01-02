@@ -20,6 +20,7 @@ static const uint64_t kLinear = 0; /* DRM_FORMAT_MOD_LINEAR */
 
 struct view {
     struct mfcs_texture t; /* the key */
+    bool each;             /* so is this: the function reads the samples of a 4x texture one by one */
     VkImage image;         /* in the plug-in's memory; null: a scratch image */
     VkImageView view;
     VkBufferView texels;   /* a texture_buffer instead */
@@ -200,7 +201,7 @@ static bool copied_image(struct recorder *r, const struct mfadreno_import *im, c
 
 static bool kind_fits(const struct mfcs_texture *t) {
     const bool square = t->width == t->height;
-    return t->kind == MFCS_TEX_2D           ? t->layers <= 1
+    return t->kind == MFCS_TEX_2D || t->kind == MFCS_TEX_2D_MS ? t->layers <= 1
            : t->kind == MFCS_TEX_CUBE       ? square && t->layers == 6
            : t->kind == MFCS_TEX_CUBE_ARRAY ? square && t->layers && t->layers % 6 == 0
                                             : t->kind == MFCS_TEX_3D || t->kind == MFCS_TEX_2D_ARRAY;
@@ -214,10 +215,37 @@ static struct mfcs_texture without_1d(const struct mfcs_texture *t) {
     return flat;
 }
 
-static bool texture_view(struct recorder *r, const struct mfcs_texture *given, VkImageView *view) {
+static void image_barrier(struct recorder *r, VkImage image, VkPipelineStageFlags from, VkAccessFlags written, VkPipelineStageFlags to, VkAccessFlags used) {
+    const VkImageMemoryBarrier b = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = written, .dstAccessMask = used,
+        .oldLayout = written ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL, .image = image,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    vk.CmdPipelineBarrier(r->cb, from, to, 0, 0, NULL, 0, NULL, 1, &b);
+}
+
+/* A texture of 4 samples, which are in an image of the driver. MoltenVK also gives one to functions that declare a texture2d: they get the average. */
+static bool samples_view(struct recorder *r, const struct mfcs_texture *t, VkFormat format, bool each, VkImageView *view) {
+    struct mfadreno_image from, to;
+    const enum mfadreno_kept held = mfadreno_kept_read(format, t->width, t->height, t->handle, t->offset, &from);
+    *view = VK_NULL_HANDLE; /* nothing was ever drawn there: reads zero */
+    if (held == KEPT_FRESH) return true;
+    if (held == KEPT_LOST || (each && t->swizzle)) return refuse(r, "reads 4 samples per pixel that are not on the GPU as format %u", t->pixel_format);
+    *view = from.view;
+    if (each) return true;
+    if (!mfadreno_scratch_image(format, t->width, t->height, MFCS_TEX_2D, 1, 1, t->swizzle, USE_READ, r->serial, &to)) return refuse(r, "no memory for a texture");
+    image_barrier(r, to.image, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    const VkImageResolve all = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                .extent = {t->width, t->height, 1}};
+    vk.CmdResolveImage(r->cb, from.image, VK_IMAGE_LAYOUT_GENERAL, to.image, VK_IMAGE_LAYOUT_GENERAL, 1, &all);
+    image_barrier(r, to.image, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_SHADER_READ_BIT);
+    *view = to.view;
+    return true;
+}
+
+/* each: the function declares a texture2d_ms. */
+static bool texture_view(struct recorder *r, const struct mfcs_texture *given, bool each, VkImageView *view) {
     const struct mfcs_texture flat = without_1d(given), *const t = &flat;
     for (unsigned i = 0; i < r->nviews; ++i)
-        if (!memcmp(&r->views[i].t, t, sizeof(*t))) {
+        if (!memcmp(&r->views[i].t, t, sizeof(*t)) && r->views[i].each == each) {
             *view = r->views[i].view;
             return true;
         }
@@ -226,10 +254,17 @@ static bool texture_view(struct recorder *r, const struct mfcs_texture *given, V
     if (!format || !bpp || !kind_fits(t) || t->levels > MFCS_MAX_LEVELS)
         return refuse(r, "texture of format %u, kind %u, %ux%u, %u layers, %u levels", t->pixel_format, t->kind, t->width, t->height, t->layers, t->levels);
     if (r->nviews == MAX_VIEWS) return refuse(r, "more than %u textures in a pass", MAX_VIEWS);
+    if (t->kind == MFCS_TEX_2D_MS) {
+        struct view v = {.t = *t, .each = each};
+        if (!samples_view(r, t, format, each, &v.view)) return false;
+        r->views[r->nviews++] = v;
+        *view = v.view;
+        return true;
+    }
     const uint32_t rows = (t->height + side - 1u) / side, columns = (t->width + side - 1u) / side;
     const struct mfadreno_import *im = object(r, t->handle, t->offset, (uint64_t)t->pitch * (rows - 1u) + (uint64_t)columns * bpp);
     if (!im) return false;
-    struct view v = {.t = *t};
+    struct view v = {.t = *t, .each = each};
     if (side == 1 && t->levels <= 1 && t->kind == MFCS_TEX_2D && in_place(im, t->offset, t->pitch, bpp)) {
         flush(r, t->handle, im, t->offset, (uint64_t)t->pitch * (t->height - 1u) + t->width * bpp);
         if (!linear_image(r, im, t->offset, format, t->width, t->height, t->pitch, VK_IMAGE_USAGE_SAMPLED_BIT, t->swizzle, &v.image, &v.view)) return false;
@@ -241,15 +276,15 @@ static bool texture_view(struct recorder *r, const struct mfcs_texture *given, V
     return true;
 }
 
-/* A texture a compute function writes, where it lies. */
-static bool stored_view(struct recorder *r, const struct mfcs_texture *given, VkImageView *view) {
+/* A texture a compute function writes, where it lies; of several mip levels the first. */
+static bool stored_view(struct recorder *r, const struct mfcs_texture *given, bool levels, VkImageView *view) {
     struct mfcs_texture flat = without_1d(given);
     const struct mfcs_texture *const t = &flat;
     if (t->pixel_format == 11 || t->pixel_format == 31 || t->pixel_format == 71 || t->pixel_format == 81)
         flat.pixel_format -= 1; /* the plain format of the same bits: the function has encoded the values */
     const VkFormat format = mfadreno_pixel_format(t->pixel_format);
     const uint32_t bpp = mfcpu_format_bytes(t->pixel_format);
-    if (!format || !bpp || t->kind != MFCS_TEX_2D || t->layers > 1 || t->levels > 1)
+    if (!format || !bpp || t->kind != MFCS_TEX_2D || t->layers > 1 || (levels && t->levels > 1))
         return refuse(r, "writes a texture of format %u, kind %u, %u layers, %u levels", t->pixel_format, t->kind, t->layers, t->levels);
     if (r->nviews == MAX_VIEWS) return refuse(r, "more than %u textures", MAX_VIEWS);
     const uint64_t bytes = (uint64_t)t->pitch * (t->height - 1u) + (uint64_t)t->width * bpp;
@@ -356,14 +391,14 @@ static bool bind_stage(struct recorder *r, const struct mfadreno_stage *st, cons
         if (st->stored >> i & 1) {
             if (!b->textures[i].handle) return refuse(r, "writes texture %u, which is not bound", i);
             images[k] = (VkDescriptorImageInfo){.imageLayout = VK_IMAGE_LAYOUT_GENERAL};
-            if (!stored_view(r, &b->textures[i], &images[k].imageView)) return false;
+            if (!stored_view(r, &b->textures[i], st->stored_levels, &images[k].imageView)) return false;
             WRITE(BIND_STORE + i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &images[k]);
             ++k;
             if (!(st->reread >> i & 1)) continue;
         }
         if (!(st->air.texture_mask >> i & 1)) continue;
         VkImageView view = VK_NULL_HANDLE; /* an unbound slot reads zero */
-        if (b->textures[i].handle && !texture_view(r, &b->textures[i], &view)) return false;
+        if (b->textures[i].handle && !texture_view(r, &b->textures[i], st->air.texture_dim[i] == MF_AIR_TEX_2D_MS, &view)) return false;
         images[k] = (VkDescriptorImageInfo){VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
         WRITE(BIND_TEXTURE + i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .pImageInfo = &images[k]);
         ++k;
@@ -555,13 +590,6 @@ static VkFormat zs_format(const struct mfrp_pass *pass) {
     return pass->d.depth.pixel_format && pass->d.stencil.pixel_format ? VK_FORMAT_D32_SFLOAT_S8_UINT
            : pass->d.depth.pixel_format                               ? VK_FORMAT_D32_SFLOAT
                                                                       : VK_FORMAT_S8_UINT;
-}
-
-static void image_barrier(struct recorder *r, VkImage image, VkPipelineStageFlags from, VkAccessFlags written, VkPipelineStageFlags to, VkAccessFlags used) {
-    const VkImageMemoryBarrier b = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = written, .dstAccessMask = used,
-        .oldLayout = written ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL, .image = image,
-        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-    vk.CmdPipelineBarrier(r->cb, from, to, 0, 0, NULL, 0, NULL, 1, &b);
 }
 
 /* For rows the hardware cannot draw into (IOSurfaces of other alignment): what the pass may change is copied to an image of the driver now, and back
@@ -814,7 +842,7 @@ static bool fill_table(struct recorder *r, const struct mfcs_bindings *kernel, b
             continue;
         }
         image.imageView = VK_NULL_HANDLE; /* reads zero */
-        if (!texture_view(r, &t, &image.imageView)) {
+        if (!texture_view(r, &t, true, &image.imageView)) {
             static uint32_t told;
             if (told++ < 8) mfcpu_log("%s; it reads zero where a shader finds it in a buffer", r->err);
             r->err[0] = 0;
@@ -835,7 +863,7 @@ static bool fill_table(struct recorder *r, const struct mfcs_bindings *kernel, b
         if (!mfadreno_table_texture(&slot, &t) || slot != kernel->table_stored[i]) continue; /* gone meanwhile */
         if (t.pixel_format == 11 || t.pixel_format == 31 || t.pixel_format == 71 || t.pixel_format == 81) return refuse(r, "writes an sRGB texture out of a buffer");
         image = (VkDescriptorImageInfo){.imageLayout = VK_IMAGE_LAYOUT_GENERAL};
-        if (!stored_view(r, &t, &image.imageView)) return false;
+        if (!stored_view(r, &t, true, &image.imageView)) return false;
         WRITE(BIND_TABLE_STORED, slot, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
     }
 #undef WRITE
@@ -855,7 +883,7 @@ static bool collect_textures(struct recorder *r) {
             const uint32_t mask = stage ? p->fs.air.texture_mask : p->vs.air.texture_mask;
             VkImageView view;
             for (unsigned k = 0; k < 16; ++k)
-                if ((mask >> k & 1) && b->textures[k].handle && !texture_view(r, &b->textures[k], &view)) return false;
+                if ((mask >> k & 1) && b->textures[k].handle && !texture_view(r, &b->textures[k], (stage ? p->fs : p->vs).air.texture_dim[k] == MF_AIR_TEX_2D_MS, &view)) return false;
         }
     }
     if (table && !fill_table(r, NULL, buffers_stored)) return false;
@@ -1127,6 +1155,57 @@ int mfadreno_kernel_run(const struct mfadreno_program *p, const struct mfcs_bind
     }
     if (r) mfadreno_images_done(r->serial, result == 1);
     if (r && !result) clean(job_of(r)); /* never queued */
+    unlock_and_release();
+    return result;
+}
+
+int mfadreno_samples_copy(const struct mfcs_texture *from, const struct mfcs_texture *to, const uint32_t at[6], char *why, size_t why_size) {
+    const VkFormat format = mfadreno_pixel_format(from->pixel_format);
+    const struct mfcs_texture *const t[2] = {from, to};
+    if (!mfadreno_dev_ready() || mfadreno_line_lost() || !format) return 0;
+    int result = 0;
+    mfadreno_lock();
+    struct mfadreno_image im[2];
+    const enum mfadreno_kept source = mfadreno_kept_read(format, from->width, from->height, from->handle, from->offset, &im[0]);
+    const bool whole = !at[2] && !at[3] && at[4] == to->width && at[5] == to->height;
+    struct recorder *const r = source == KEPT_LOST ? NULL : begin(NULL, why, why_size);
+    bool ok = r && begin_commands(r);
+    for (unsigned i = 0; ok && i < 2; ++i) {
+        enum mfadreno_kept held;
+        ok = mfadreno_kept_image(format, t[i]->width, t[i]->height, t[i]->handle, t[i]->offset, !i || !whole, r->serial, &held, &im[i]) && (held != KEPT_LOST || (i && whole));
+        if (!ok) (void)refuse(r, "copies 4 samples per pixel that are not on the GPU");
+        if (!ok || held == KEPT_KNOWN) continue;
+        const VkClearColorValue zero = {.uint32 = {0}};
+        const VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        image_barrier(r, im[i].image, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+        vk.CmdClearColorImage(r->cb, im[i].image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
+        image_barrier(r, im[i].image, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+    }
+    if (ok) {
+        const VkImageCopy copy = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffset = {(int32_t)at[0], (int32_t)at[1], 0},
+                                  .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffset = {(int32_t)at[2], (int32_t)at[3], 0}, .extent = {at[4], at[5], 1}};
+        vk.CmdCopyImage(r->cb, im[0].image, VK_IMAGE_LAYOUT_GENERAL, im[1].image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+        if (end_commands(r)) {
+            struct job *const j = job_of(r);
+            snprintf(j->what, sizeof(j->what), "copy of %ux%u pixels of 4 samples", at[4], at[5]);
+            j->nshown = 0;
+            j->draws_only = false;
+            mfadreno_line_add(r->cb, false);
+            uint64_t us = 0;
+            const VkResult v = mfadreno_line_result(mfadreno_line_queued() - 1u, &us);
+            result = v == VK_SUCCESS ? 1 : -1;
+            if (result < 0) snprintf(why, why_size, "GPU: copy of 4 samples per pixel failed (%d)", v);
+        }
+    }
+    if (r) {
+        mfadreno_images_done(r->serial, result == 1);
+        if (!result) clean(job_of(r)), result = -1; /* never queued; the memory does not have the samples */
+    } else if (source == KEPT_LOST) {
+        mfadreno_kept_lost(to->handle, to->offset); /* the caller copies the memory */
+    } else {
+        result = -1;
+    }
     unlock_and_release();
     return result;
 }

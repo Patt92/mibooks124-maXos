@@ -6150,6 +6150,8 @@ static void rv_event_when(MalumV3DEvent *e, uint64_t at, void (*fn)(void *, uint
 
 /* the blit copies' GPU work (defined with the built-in kernels, MalumBuiltinKernels) */
 static void rv_blit_fail(MalumV3DCommandBuffer *cb, const char *what, const char *why);
+struct rv_mirror_set;
+static void rv_app_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mir);
 static void rv_app_sampler_lod(struct mfcs_sampler *ms, id so, float lo, float hi);
 static int rv_tex_region_why(MalumV3DTexture *t, NSUInteger slice, NSUInteger level, MTLOrigin o, MTLSize sz,
                              const char *side, char *why, size_t whyLen);
@@ -6333,6 +6335,15 @@ MALUM_COMMAND_ERRORS("blit command encoder")
          * region's samples are the rows of the region scaled by 2 */
         const NSUInteger bpp = malum_bpp(dst->_pixelFormat), w2 = 2 * sz.width, h2 = 2 * sz.height;
         mfws_flush();
+        struct mfcs_texture from, to;
+        rv_app_tex(&from, src, NULL);
+        rv_app_tex(&to, dst, NULL);
+        const uint32_t at[6] = {(uint32_t)so.x, (uint32_t)so.y, (uint32_t)do_.x, (uint32_t)do_.y, (uint32_t)sz.width, (uint32_t)sz.height};
+        const int copied = mfrp_copy_samples(&from, &to, at, why, sizeof(why));
+        if (copied) {
+            if (copied < 0) rv_blit_fail(_cb, "copyFromTexture", why);
+            return;
+        }
         NSUInteger sOff = 0, sPitch = 0, dOff = 0, dPitch = 0;
         int sHost = 0, dHost = 0;
         MalumV3DBuffer *sm = rv_tex_mem(src, 0, 2 * so.x, 2 * so.y, w2 * bpp, h2, NO, &sOff, &sPitch, &sHost,
@@ -14051,8 +14062,8 @@ typedef struct {
     return MFCS_MAX_THREADGROUP_MEMORY;
 }
 - (BOOL)supportsFamily:(NSInteger)family {
-    /* Common1, and Apple1: its ETC2 and EAC textures and programmable blending are the Adreno's own; of Apple1 only PVRTC is missing,
-     * which Metal has deprecated. MoltenVK takes a device outside the Apple families for one without them and Vulkan programs then get no device.
+    /* Common1, and Apple1: its ETC2 and EAC textures and programmable blending are the Adreno's own. Missing of Apple1: PVRTC, which
+     * Metal has deprecated, and compressed arrays and cubes. MoltenVK takes a device outside the Apple families for one without them and Vulkan programs then get no device.
      * Mac1 and Mac2, Common2 and Common3 ask for more than there is (counting occlusion queries, indirect command buffers). */
     return family == 3001 || family == 1001 ? YES : NO;
 }

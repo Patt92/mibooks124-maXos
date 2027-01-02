@@ -18,7 +18,7 @@
 | Mapping in steps of 4 KiB, a second address space in a machine | ❌ | Refused with an error |
 | Programs see a Mac that is no virtual machine | ✅ | `kern.hv_vmm_present=0`, except for Apple's own programs |
 | Linux guests | ✅ | SteamOS in FX Steam Launcher; others are not tested |
-| FX Steam Launcher 1.15.1 and 1.15.2 | 🚧 | With MoltenVK: picture from the GPU, sign-in. Some text in the first-run guide is missing, the Steam logo flickers at the start |
+| FX Steam Launcher 1.15.1 and 1.15.2 | 🚧 | With MoltenVK: picture from the GPU, sign-in. The Steam logo flickers at the start |
 | FX Steam Launcher with KosmicKrisp, its default | ❌ | Finds no GPU |
 | macOS guests | not tested | |
 | Virtualization.framework, Rosetta in Linux guests | not tested | |

@@ -17,7 +17,7 @@
     X(CmdSetScissor) X(CmdSetCullMode) X(CmdSetFrontFace) X(CmdSetPrimitiveTopology) X(CmdSetPrimitiveRestartEnable) X(CmdSetDepthTestEnable) \
     X(CmdSetDepthWriteEnable) X(CmdSetDepthCompareOp) X(CmdSetDepthBiasEnable) X(CmdSetDepthBias) X(CmdSetDepthClampEnableEXT) X(CmdSetDepthBoundsTestEnable) X(CmdSetDepthBounds) X(CmdSetStencilTestEnable) X(CmdSetStencilOp) \
     X(CmdSetStencilCompareMask) X(CmdSetStencilWriteMask) X(CmdSetStencilReference) X(CmdSetBlendConstants) X(CmdBindVertexBuffers2) \
-    X(CmdBindIndexBuffer) X(CmdDraw) X(CmdDrawIndexed) X(CmdDispatch) X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer)
+    X(CmdBindIndexBuffer) X(CmdDraw) X(CmdDrawIndexed) X(CmdDispatch) X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdResolveImage) X(CmdCopyImage) X(CmdClearColorImage)
 
 struct mfadreno_vk {
 #define X(n) PFN_vk##n n;
@@ -59,6 +59,7 @@ struct mfadreno_stage {
     uint32_t pointers;
     uint32_t written;         /* buffer slots the function writes */
     uint32_t stored;          /* texture slots a compute function writes */
+    bool stored_levels;       /* may write another mip level than the first */
     bool barriers;            /* its threads wait for each other */
     bool table;               /* takes textures or samplers out of buffers */
     bool table_stored;        /* and writes such textures */
@@ -161,6 +162,8 @@ enum mfadreno_kept {
 };
 bool mfadreno_kept_image(VkFormat format, uint32_t w, uint32_t h, uint32_t handle, uint64_t offset, bool loads, uint32_t serial, enum mfadreno_kept *held,
                          struct mfadreno_image *out);
+/* The same image for a shader to read; out is set for KEPT_KNOWN alone. */
+enum mfadreno_kept mfadreno_kept_read(VkFormat format, uint32_t w, uint32_t h, uint32_t handle, uint64_t offset, struct mfadreno_image *out);
 void mfadreno_kept_lost(uint32_t handle, uint64_t offset); /* the CPU draws a pass with them */
 VkSampler mfadreno_sampler(const struct mfcs_sampler *s);
 VkComponentMapping mfadreno_swizzle(uint32_t swizzle);

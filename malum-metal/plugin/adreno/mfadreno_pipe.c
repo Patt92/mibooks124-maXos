@@ -240,7 +240,7 @@ static bool remove_special(nir_variable *v, void *data) {
 
 static bool readable(uint8_t dim) {
     return dim == MF_AIR_TEX_1D || dim == MF_AIR_TEX_1D_ARRAY || dim == MF_AIR_TEX_2D || dim == MF_AIR_TEX_2D_ARRAY || dim == MF_AIR_TEX_3D ||
-           dim == MF_AIR_TEX_CUBE || dim == MF_AIR_TEX_CUBE_ARRAY;
+           dim == MF_AIR_TEX_CUBE || dim == MF_AIR_TEX_CUBE_ARRAY || dim == MF_AIR_TEX_2D_MS;
 }
 
 nir_shader *mfadreno_from_air(const void *bitcode, size_t size, const char *name, const struct mf_air_constants *fc,

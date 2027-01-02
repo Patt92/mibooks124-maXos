@@ -314,7 +314,8 @@ bool mfadreno_scratch_image(VkFormat format, uint32_t w, uint32_t h, uint32_t ki
         .samples = use == USE_ATTACHMENT_4X ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT,
         .usage = use == USE_STORED                             ? VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
                  : use == USE_READ                             ? VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
-                 : use == USE_ATTACHMENT_4X ? (aspect(format) == VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                 : use == USE_ATTACHMENT_4X ? (aspect(format) == VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                                                                                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
                                                                                            : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)
                  : aspect(format) == VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT |
                                                                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
@@ -429,6 +430,17 @@ bool mfadreno_kept_image(VkFormat format, uint32_t w, uint32_t h, uint32_t handl
     for (unsigned i = 0; i < MAX_IMAGES; ++i)
         if (images[i].format && images[i].im.image == out->image) images[i].owner = handle, images[i].owner_offset = offset, images[i].filled = false;
     return true;
+}
+
+enum mfadreno_kept mfadreno_kept_read(VkFormat format, uint32_t w, uint32_t h, uint32_t handle, uint64_t offset, struct mfadreno_image *out) {
+    for (unsigned i = 0; i < MAX_IMAGES; ++i) {
+        const struct scratch *s = &images[i];
+        if (!s->format || s->gen || s->owner != handle || s->owner_offset != offset || !s->filled) continue;
+        if (s->format != format || s->w != w || s->h != h) return KEPT_LOST;
+        *out = s->im;
+        return KEPT_KNOWN;
+    }
+    return is_lost(handle, offset) ? KEPT_LOST : KEPT_FRESH;
 }
 
 /* ---- samplers ---- */

@@ -95,6 +95,7 @@ static bool lower_intrinsic(nir_builder *b, nir_intrinsic_instr *in, void *data)
             nir_def *rgb = nir_format_linear_to_srgb(b, nir_fsat(b, nir_trim_vector(b, value, 3)));
             value = nir_vec4(b, nir_channel(b, rgb, 0), nir_channel(b, rgb, 1), nir_channel(b, rgb, 2), nir_channel(b, value, 3));
         }
+        if (!nir_src_is_const(in->src[4]) || nir_src_as_uint(in->src[4])) l->st->stored_levels = true;
         nir_def *at = in->src[1].ssa;
         if (line) at = nir_vec4(b, nir_channel(b, at, 0), nir_imm_int(b, 0), nir_imm_int(b, 0), nir_imm_int(b, 0));
         const struct glsl_type *one = glsl_image_type(dim, false, element), *type = table ? glsl_array_type(one, TABLE_TEXTURES, 0) : one;

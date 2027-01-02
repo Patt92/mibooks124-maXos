@@ -16,6 +16,8 @@ static NSString *const kSource = @"#include <metal_stdlib>\n"
 "    constexpr sampler linear(filter::linear, address::clamp_to_edge);\n"
 "    out[at] = in.read(at).x; out[4 + at] = in.sample(linear, (at + 1.0) / 4.0).x;\n"
 "}\n"
+"kernel void first_level(texture2d<float, access::write> out [[texture(0)]], uint2 at [[thread_position_in_grid]]) { out.write(float4(at.x, at.y, 7, 1), at); }\n"
+"kernel void second_level(texture2d<float, access::write> out [[texture(0)]], uint2 at [[thread_position_in_grid]]) { out.write(float4(9), at, 1); }\n"
 "kernel void pick(device const float *in [[buffer(0)]], device float *out [[buffer(1)]], uint at [[thread_position_in_grid]]) {\n"
 "    half2 v = half2(in[at], in[at] + 100.0); out[at] = v[in[at] > 1.5];\n"
 "}\n"
@@ -64,6 +66,20 @@ int main(void) {
         const float *v = out.contents;
         CHECK(v[0] == 0 && v[1] == 10 && v[3] == 30, "1D written and read: %g %g %g", v[0], v[1], v[3]);
         CHECK(fabsf(v[4] - 5) < 0.1f && fabsf(v[6] - 25) < 0.1f && v[7] == 30, "1D sampled: %g %g %g", v[4], v[6], v[7]);
+
+        /* a texture with mip levels: each write reaches its own level */
+        d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float width:32 height:32 mipmapped:YES];
+        d.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
+        id<MTLTexture> levels = [dev newTextureWithDescriptor:d];
+        float texel[2][4];
+        for (int round = 0; round < 2; ++round) {
+            run(@"second_level", @[levels], @[], MTLSizeMake(16, 16, 1));
+            run(@"first_level", @[levels], @[], MTLSizeMake(32, 32, 1));
+            [levels getBytes:texel[0] bytesPerRow:512 fromRegion:MTLRegionMake2D(20, 30, 1, 1) mipmapLevel:0];
+            [levels getBytes:texel[1] bytesPerRow:256 fromRegion:MTLRegionMake2D(15, 15, 1, 1) mipmapLevel:1];
+            CHECK(texel[0][0] == 20 && texel[0][1] == 30 && texel[0][2] == 7 && texel[1][0] == 9, "levels written: %g %g %g, %g", texel[0][0], texel[0][1],
+                  texel[0][2], texel[1][0]);
+        }
 
         const float in[4] = {0, 1, 2, 3};
         id<MTLBuffer> from = [dev newBufferWithBytes:in length:sizeof(in) options:0];

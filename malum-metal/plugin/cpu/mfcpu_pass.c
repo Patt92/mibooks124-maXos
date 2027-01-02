@@ -222,6 +222,15 @@ uint64_t mfrp_leave(struct mfrp_ticket *ticket, uint32_t handle) {
 bool mfrp_left(uint64_t number) {
     return mfcpu_join_left(number);
 }
+int mfrp_copy_samples(const struct mfcs_texture *from, const struct mfcs_texture *to, const uint32_t at[6], char *err, size_t err_size) {
+    mfcpu_join_flush();
+#ifdef MFGPU_ADRENO
+    return mfadreno_samples_copy(from, to, at, err, err_size);
+#else
+    (void)from, (void)to, (void)at, (void)err, (void)err_size;
+    return 0;
+#endif
+}
 void mfrp_desktop_barrier(void) {
     mfcpu_join_flush();
 }
@@ -700,9 +709,15 @@ int mfcpu_pass_now(struct mfrp_pass *pass, uint64_t *gpu_us, char *err, size_t e
         (void)mfcpu_gpu_wait(); /* nothing runs on the GPU after a failure, so the ticket still gets to know */
         clear_targets(pass);
         if (!mfcpu_pass_run_draws(pass, err, err_size)) {
+            if (!cmp.on) {
+                free(pass);
+                return 0;
+            }
+            /* The CPU cannot draw all the GPU can (addresses of 64 bits): a comparison must not end the program, so the GPU's result stays. */
+            mfcpu_log("CMP: #%u not compared: %s", cmp.serial, err);
+            if (err_size) err[0] = 0;
+            compare_restore(pass, cmp.gpu, &cmp);
             compare_free(&cmp);
-            free(pass);
-            return 0;
         }
         for (unsigned i = 0; i < MFRP_MAX_RTS; i++)
             mfcpu_resolve_target(&pass->color[i], pass->d.width, pass->d.height);

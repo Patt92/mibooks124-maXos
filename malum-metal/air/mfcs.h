@@ -455,6 +455,9 @@ int mfrp_finish(struct mfrp_ticket *ticket);
 /* WindowServer's finished picture: its command buffer does not wait for the GPU if the display shows the picture only after mfrp_left, which waits. 0:
  * mfrp_finish has to be called as usual. handle: the picture's memory. */
 uint64_t mfrp_leave(struct mfrp_ticket *ticket, uint32_t handle);
+/* Copies pixels between two 4x textures of the same format whose samples the GPU keeps to itself. at: x and y in from, x and y in to, width, height.
+ * 1: done. 0: they are in the textures' memory, copy that. -1 and a message: failed. */
+int mfrp_copy_samples(const struct mfcs_texture *from, const struct mfcs_texture *to, const uint32_t at[6], char *err, size_t err_size);
 bool mfrp_left(uint64_t number);
 void mfrp_wait_resource(uint32_t handle);
 /* Cross from tracked desktop passes to an engine without resource bindings. */

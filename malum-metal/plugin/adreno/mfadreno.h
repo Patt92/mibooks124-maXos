@@ -70,6 +70,8 @@ struct mfadreno_program *mfadreno_kernel_build(const struct mfadreno_kernel_desc
 struct mfadreno_program *mfadreno_kernel_cached(const struct mfadreno_kernel_desc *d);
 int mfadreno_kernel_run(const struct mfadreno_program *p, const struct mfcs_bindings *b, const uint32_t groups[3], const uint32_t grid[3], char *why,
                         size_t why_size);
+/* mfrp_copy_samples (mfcs.h). */
+int mfadreno_samples_copy(const struct mfcs_texture *from, const struct mfcs_texture *to, const uint32_t at[6], char *why, size_t why_size);
 /* The textures and buffers it writes, by slot. */
 void mfadreno_kernel_writes(const struct mfadreno_program *p, uint32_t *textures, uint32_t *buffers);
 

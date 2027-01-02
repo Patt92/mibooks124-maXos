@@ -45,6 +45,11 @@ display at 100 Hz.
   hundred thousand passes, always in a draw that reads values and textures out of argument buffers. The same commands run through after the restart. The cause
   is not known; clock, tile memory, compressed textures, cache coherency and missing waits in the shader are ruled out. A pass drawn again blends over what
   it had already drawn, which can show in that one picture.
+- **Samples:** the four samples of a pixel stay in an image of the driver and never reach the texture's own memory. Functions and copies that read such a
+  texture get that image. MoltenVK binds one to a plain `texture2d` before it resolves a part of it; the function then reads the average
+  ([mfadreno_pass.c](../../malum-metal/plugin/adreno/mfadreno_pass.c), `samples_view`).
+- **System Information:** the GPU is no PCI device, but the report lists only those. The display driver puts a node named `sgx` above its GPU service,
+  which the report also looks for, and gives the service the name Adreno 680 and Qualcomm's vendor number ([metal_device.cpp](../../malum-kext/display/metal_device.cpp)).
 - **Mesh pipelines:** the Adreno 680 has no mesh stage. [air_mesh.cpp](../../malum-metal/air/air_mesh.cpp) joins the object and the mesh function to one vertex
   function: each vertex runs both for its threadgroup and keeps the one corner it stands for. That repeats work (a geometry shader that makes 30 corners of a
   triangle runs 30 times), but needs no memory in between and no pass of its own.
@@ -140,5 +145,7 @@ first few hundred lines of a program; `MFCPU_LOG=FILE` in its environment has up
 
 `scripts/build-turnip.py --sdk build/MacOSX.sdk --tests` builds Turnip and the programs `adreno-test` and `turnip-test` for the device.
 `tests/adreno/pass_test.m` draws masks, 4x MSAA, kept depth and combined depth and stencil on the device; `argument_table_test.m` fills argument buffers by hand, with arrays and empty entries; `argument_test.m` has shaders follow addresses and texture numbers out of buffers; `texture_buffer_test.m` has fragment functions and kernels write and read a `texture_buffer` from an argument buffer; `mesh_test.m` draws with object and mesh functions; `small_triangles_test.m` draws many small textured triangles; `conformance_test.m` lists the methods of Metal's protocols that the driver's objects lack through a given bundle.
+`tests/adreno/samples_read_test.m` reads and copies textures of 4 samples; `stencil_path_test.m` fills a concave shape through the stencil buffer, as Chrome
+draws icons.
 `tests/adreno/shader_forms_test.m` checks forms of shader code that once kept a function off the GPU; with `MFCPU_LOG=-` it shows where each one ran.
 Host tests: `tests/test_adreno.py`, `tests/test_metal_raster.py`.
