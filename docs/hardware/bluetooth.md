@@ -16,6 +16,11 @@ its firmware. A small program in place of Apple's BlueTool service tells `blueto
 
 [malum-bluetooth](../../malum-bluetooth/README.md) describes the parts and how to install them. The image build installs them.
 
+## System Information
+
+The report names the chip `THIRD_PARTY_DONGLE`: that is `bluetoothd`'s word for chip number 0. With any other number it would send Apple's own chip commands,
+one of which writes the Bluetooth address.
+
 ## Boot arguments
 
 `malum_bluetooth=0` leaves the chip alone.

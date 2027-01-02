@@ -26,6 +26,9 @@ before: a new one too early stops the whole modem, and only a restart of the tab
 macOS leaves a network when it hears nothing of the access point's beacons for 60 s, even while data flows. The driver therefore reports the
 link's quality every 20 s while the firmware still answers about the access point.
 
+macOS calls a card "Wi-Fi" only if its maker is given as Apple, and a third-party card otherwise, so the driver reports `IOVendor` Apple. The chip's own name is in
+`IO80211HardwareVersion`.
+
 ## Setup
 
 [malum-wlan](../../malum-wlan/README.md) lists the programs, firmware files and logs. The image build installs them.

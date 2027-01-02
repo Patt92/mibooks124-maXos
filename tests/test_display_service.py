@@ -31,7 +31,7 @@ class TestDisplayService(unittest.TestCase):
 
     def test_metal_device(self) -> None:
         self.run_cases("display_metal_device_driver.cpp", ("display/metal_device.cpp",),
-                       ("publish", "test-plugin", "no-resources", "no-family", "too-large", "start-fails"))
+                       ("publish", "test-plugin", "no-resources", "no-family", "too-large", "start-fails", "gpu-before", "gpu-after", "gpu-fails"))
 
     def test_framebuffer(self) -> None:
         self.run_cases("display_framebuffer_driver.cpp", ("display/framebuffer.cpp",),

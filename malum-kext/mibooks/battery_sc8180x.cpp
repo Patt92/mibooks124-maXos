@@ -37,7 +37,9 @@ void show(IOService *source, const battery::Reading &r) noexcept {
     kpi_IOPMPowerSource_setTimeRemaining(source, static_cast<int>(r.minutes));
     kpi_IOPMPowerSource_setAmperage(source, r.ma);
     kpi_IOPMPowerSource_setVoltage(source, r.mv);
-    kpi_IOPMPowerSource_setCycleCount(source, r.cycles);
+    /* This firmware counts none. Without the property System Information leaves out its health section, whose condition would be "Service Recommended"
+     * for every battery without a serial number that powerd accepts. */
+    if (r.cycles) kpi_IOPMPowerSource_setCycleCount(source, r.cycles);
     kpi_IORegistryEntry_setPropBool(source, "FullyCharged", r.full);
     kpi_IORegistryEntry_setPropBool(source, "built-in", true);
     kpi_IORegistryEntry_setPropU64(source, "AppleRawCurrentCapacity", r.now_mah, 32u);

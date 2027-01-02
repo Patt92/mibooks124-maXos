@@ -24,7 +24,16 @@ struct IOService {
 };
 } // namespace ravyn
 namespace {
-IOService resources{};
+IOService resources{}, above_node{};
+IOService *expected_parent = &resources;
+unsigned described;
+void describe(IOService *s) noexcept {
+    CHECK(s && described < 2);
+    ++described;
+}
+IOReturn open_gpu(IOService *, task_t, void *, uint32_t, OSDictionary *, IOUserClient **) noexcept {
+    return kIOReturnSuccess;
+}
 IOService *instance;
 std::map<std::string, std::string> strings;
 std::map<std::string, uint64_t> numbers;
@@ -101,16 +110,16 @@ bool kpi_IORegistryEntry_setPropU64(void *s, const char *k, uint64_t v, unsigned
     return true;
 }
 bool kpi_IOService_attach(IOService *s, IOService *p) {
-    CHECK(s == instance && p == &resources);
+    CHECK(s == instance && p == expected_parent);
     ++attached;
     return true;
 }
 bool kpi_IOService_start(IOService *s, IOService *p) {
-    CHECK(s == instance && p == &resources);
+    CHECK(s == instance && p == expected_parent);
     return start_ok;
 }
 void kpi_IOService_detach(IOService *s, IOService *p) {
-    CHECK(s == instance && p == &resources);
+    CHECK(s == instance && p == expected_parent);
     ++detached;
 }
 void kpi_IOService_registerService(IOService *s, IOOptionBits) {
@@ -147,6 +156,21 @@ int main(int argc, char **argv) {
         CHECK(get(instance) == constructed_meta && constructed_meta);
         CHECK(log_text.find("registered") != std::string::npos);
         CHECK(!ravyn::display::accel::publish() && registered == 1);
+    } else if (mode == "gpu-before" || mode == "gpu-after") {
+        expected_parent = &above_node;
+        if (mode == "gpu-before") ravyn::display::accel::set_gpu(open_gpu, describe);
+        CHECK(!described);
+        CHECK(ravyn::display::accel::publish(&above_node) && attached == 1 && registered == 1);
+        if (mode == "gpu-after") {
+            CHECK(!described);
+            ravyn::display::accel::set_gpu(open_gpu, describe);
+        }
+        CHECK(described == 1);
+    } else if (mode == "gpu-fails") {
+        start_ok = false;
+        ravyn::display::accel::set_gpu(open_gpu, describe);
+        refused("start failed");
+        CHECK(!described);
     } else if (mode == "test-plugin") {
         test_argument = 1;
         CHECK(ravyn::display::accel::publish());

@@ -56,7 +56,7 @@ constexpr Kind take(const uint8_t *bytes, uint32_t size, Report &r) noexcept {
 struct Reading {
     bool external, charging, full;
     uint32_t percent, minutes;                      /* minutes to empty or full; kNoTime: not known */
-    uint32_t mv, now_mah, full_mah, design_mah, cycles;
+    uint32_t mv, now_mah, full_mah, design_mah, cycles; /* cycles: 0: not reported */
     int32_t ma;                                     /* below 0 while it empties */
 };
 inline constexpr uint32_t kNoTime = 0xffffu;

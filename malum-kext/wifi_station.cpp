@@ -497,6 +497,8 @@ bool publish(Station &w) noexcept {
     w.ready = true;
     if (!announce(true) || !step("BSD interface", kpi_IOSkywalkNetworkInterface_deferBSDAttach(w.station, false) == kIOReturnSuccess)) return false;
     kpi_IOService_registerService(w.station, 0u);
+    /* System Information knows two kinds of card: this maker's, shown as "Wi-Fi", and "Third-Party Wireless Card". The chip's name is in IO80211HardwareVersion. */
+    kpi_IORegistryEntry_setPropStr(w.controller, "IOVendor", "Apple");
     kpi_IOService_registerService(w.controller, 0u);
     klog("[WIFI] published\n");
     return true;

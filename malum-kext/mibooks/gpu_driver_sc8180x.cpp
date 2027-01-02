@@ -390,6 +390,21 @@ IOReturn open_client(IOService *provider, task_t task, void *security, uint32_t 
 const OSMetaClass *client_class(const void *) noexcept { return s_clients.type.as_meta(); }
 OSObject *no_alloc(const OSMetaClass *) noexcept { return nullptr; }
 
+/* For System Information (SPDisplaysReporter of 26C91). It copies the properties of the children of a service named "sgx" (present_sc8180x.cpp) over
+ * that service's own and lists the result if IOClassName, its note of the class, says IOPCIDevice. The other way in, device_type "sgx", would show the
+ * processor's name as the GPU's and Apple as its maker. With a vendor-id it names no bus. 0x5143 is the one Mesa's Turnip reports for an Adreno.
+ * The model is the name of the Metal plug-in's device: the reporter compares the two. */
+void describe(IOService *accelerator) noexcept {
+    constexpr uint8_t kVendor[4] = {0x43u, 0x51u, 0u, 0u};
+    OSData *vendor = kpi_OSData_withBytes(kVendor, sizeof(kVendor));
+    if (!vendor) return;
+    const bool named =
+        kpi_IORegistryEntry_setPropObj(accelerator, "vendor-id", reinterpret_cast<OSObject *>(vendor)) &&
+        kpi_IORegistryEntry_setPropStr(accelerator, "model", "Adreno 680");
+    kpi_OSObject_release(reinterpret_cast<const OSObject *>(vendor));
+    if (named) kpi_IORegistryEntry_setPropStr(accelerator, "IOClassName", "IOPCIDevice");
+}
+
 bool publish_clients() noexcept {
     const auto size = kpi_OSMetaClass_getClassSize(&kpi_gMetaClass_IOUserClient);
     if (!size || size > kClientBytes) return false;
@@ -406,7 +421,7 @@ bool publish_clients() noexcept {
         }) ||
         !s_base_destructor)
         return false;
-    display::accel::set_gpu(open_client);
+    display::accel::set_gpu(open_client, describe);
     return true;
 }
 

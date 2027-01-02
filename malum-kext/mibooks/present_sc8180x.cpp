@@ -227,13 +227,14 @@ bool map_panel() noexcept {
 
 } // namespace
 
-IOService *create_provider() noexcept {
+namespace {
+IOService *create_node(const char *name, const char *device_type) noexcept {
     auto *resources = kpi_IOService_getResourceService();
     auto *p = resources ? kpi_IOService_alloc(&kpi_gMetaClass_IOService) : nullptr;
     if (!p) return nullptr;
     if (kpi_IOService_init(p, nullptr)) {
-        kpi_IORegistryEntry_setName(p, "MalumMiBookDisplay", nullptr);
-        kpi_IORegistryEntry_setPropStr(p, "device_type", "display");
+        kpi_IORegistryEntry_setName(p, name, nullptr);
+        if (device_type) kpi_IORegistryEntry_setPropStr(p, "device_type", device_type);
         if (kpi_IOService_attach(p, resources)) {
             if (kpi_IOService_start(p, resources)) return p;
             kpi_IOService_detach(p, resources);
@@ -241,6 +242,16 @@ IOService *create_provider() noexcept {
     }
     release(p);
     return nullptr;
+}
+
+/* Above MalumAccelerator, under the name System Information looks for; see describe() in gpu_driver_sc8180x.cpp. */
+IOService *create_gpu_node() noexcept {
+    return create_node("sgx", nullptr);
+}
+} // namespace
+
+IOService *create_provider() noexcept {
+    return create_node("MalumMiBookDisplay", "display");
 }
 
 namespace {
@@ -405,7 +416,9 @@ bool start_display() noexcept {
 namespace ravyn::sc8180x_panel {
 bool start_display() noexcept {
     /* Metal first: WindowServer looks for a device as soon as it has a display. */
-    const bool metal = display::accel::publish();
+    IOService *node = display::present::create_gpu_node();
+    const bool metal = display::accel::publish(node);
+    if (metal && node) kpi_IOService_registerService(node, 0u);
     return display::present::start_display() && metal;
 }
 } // namespace ravyn::sc8180x_panel

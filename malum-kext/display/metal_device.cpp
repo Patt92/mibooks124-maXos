@@ -11,6 +11,15 @@ constexpr char kModel[] = "Malum software renderer (CPU)";
 svc::ServiceClass<service_bytes> accelerator{};
 bool attempted = false;
 OpenClient gpu = nullptr;
+Describe gpu_describe = nullptr;
+IOService *published = nullptr;
+
+/* Called after either of the two is stored; the order of the stores lets the later caller see both. */
+void describe_gpu() noexcept {
+    IOService *service = __atomic_load_n(&published, __ATOMIC_SEQ_CST);
+    const Describe tell = __atomic_load_n(&gpu_describe, __ATOMIC_SEQ_CST);
+    if (service && tell) tell(service);
+}
 
 IOReturn open5(void *self, task_t task, void *security, uint32_t type, OSDictionary *props, IOUserClient **reply) noexcept {
     if (!reply) return kIOReturnBadArgument;
@@ -52,9 +61,10 @@ bool describe(IOService *s) noexcept {
            kpi_IORegistryEntry_setPropU64(s, "IOAcceleratorTypes", 1, 32);
 }
 
-const char *publish_once() noexcept {
+const char *publish_once(IOService *above) noexcept {
     auto *resources = kpi_IOService_getResourceService();
     if (!resources) return "IOResources missing";
+    if (!above) above = resources;
     // IOAccelerator lives in IOGraphicsFamily; its metaclass exists only once that kext runs.
     if (kpi_OSKextLoadKextWithIdentifier("com.apple.iokit.IOGraphicsFamily") ||
         !*reinterpret_cast<const volatile uint64_t *>(&kpi_gMetaClass_IOAccelerator))
@@ -76,19 +86,21 @@ const char *publish_once() noexcept {
     auto *service = accelerator.create(kpi_IOAccelerator_ctor);
     if (!service) return "instance allocation failed";
     if (!kpi_IOService_init(service, nullptr) || !describe(service)) return "init/properties failed";
-    if (!kpi_IOService_attach(service, resources)) return "attach failed";
-    if (!kpi_IOService_start(service, resources)) {
-        kpi_IOService_detach(service, resources);
+    if (!kpi_IOService_attach(service, above)) return "attach failed";
+    if (!kpi_IOService_start(service, above)) {
+        kpi_IOService_detach(service, above);
         return "start failed";
     }
     kpi_IOService_registerService(service, 0);
+    __atomic_store_n(&published, service, __ATOMIC_SEQ_CST);
+    describe_gpu();
     return nullptr;
 }
 } // namespace
 
-bool publish() noexcept {
+bool publish(IOService *above) noexcept {
     if (__atomic_exchange_n(&attempted, true, __ATOMIC_ACQ_REL)) return false;
-    if (const char *reason = publish_once()) {
+    if (const char *reason = publish_once(above)) {
         klog("[MALUM-GUI] MalumAccelerator not published: %s\n", reason);
         return false;
     }
@@ -96,8 +108,10 @@ bool publish() noexcept {
     return true;
 }
 
-void set_gpu(OpenClient open) noexcept {
+void set_gpu(OpenClient open, Describe describe) noexcept {
     __atomic_store_n(&gpu, open, __ATOMIC_RELEASE);
+    __atomic_store_n(&gpu_describe, describe, __ATOMIC_SEQ_CST);
+    describe_gpu();
 }
 
 } // namespace ravyn::display::accel

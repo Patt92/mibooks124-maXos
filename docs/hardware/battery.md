@@ -13,7 +13,7 @@
 
 The audio processor (ADSP) looks after battery and charger. [adsp_sc8180x.cpp](../../malum-kext/mibooks/adsp_sc8180x.cpp) subscribes to its reports,
 [battery.hpp](../../malum-kext/qcom/battery.hpp) reads them, and [battery_sc8180x.cpp](../../malum-kext/mibooks/battery_sc8180x.cpp) passes them to macOS as an
-IOPMPowerSource, the class `powerd` looks for. The reports count in mWh; the driver converts them to mAh with the nominal 7.7 V of two cells in series.
+IOPMPowerSource, the class `powerd` looks for. The firmware counts no charge cycles, so the driver gives macOS no number instead of a zero. The reports count in mWh; the driver converts them to mAh with the nominal 7.7 V of two cells in series.
 Charging itself is the firmware's work.
 
 ## Settings

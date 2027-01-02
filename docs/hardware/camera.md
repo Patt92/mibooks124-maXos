@@ -19,3 +19,5 @@ camera service took 2 and 2.5 percent of one core, and 2085 pictures in a row ca
 The light next to the camera hangs on the sensor's power: it goes on when a program starts the camera and off when the last one is done.
 
 The rear camera has no driver and stays without power.
+
+System Information shows the model as "my model". That is fixed text in Apple's camera service, which does not ask the driver.
