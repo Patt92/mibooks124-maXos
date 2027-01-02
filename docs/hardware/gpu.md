@@ -12,7 +12,7 @@
 | Restart after a hang | ✅ |
 | 4x MSAA, also kept from pass to pass, masks without a fragment function, depth and stencil kept in memory, each alone or both in one texture | ✅ |
 | Cube and array textures to read | ✅ |
-| Layered targets (drawn by the CPU) | ❌ |
+| Layered targets (only the first layer is drawn) | ❌ |
 | Kernels that read a texture they write | ✅ |
 | 1D textures, writing to sRGB textures, plain values in argument buffers | ✅ |
 | Buffers, textures and samplers a shader takes out of a buffer (`gpuAddress`, `gpuResourceID`), compute functions with linked functions | ✅ |
@@ -23,6 +23,8 @@
 | Mesh pipelines whose threadgroups have one thread, as MoltenVK makes them of geometry shaders | ✅ |
 | Mesh functions with several threads, viewport numbers or threadgroup memory (refused with a reason) | ❌ |
 | Indirect command buffers, function tables, tessellation, ray tracing (refused with a reason) | ❌ |
+
+Every Metal feature, where it runs and what MoltenVK gets from it: [metal-features.md](metal-features.md).
 
 In daily use the desktop is very usable: Liquid Glass and its effects are drawn by the GPU, and windows and animations move well on the tablet and on an external
 display at 100 Hz.
@@ -46,7 +48,7 @@ display at 100 Hz.
 - **Mesh pipelines:** the Adreno 680 has no mesh stage. [air_mesh.cpp](../../malum-metal/air/air_mesh.cpp) joins the object and the mesh function to one vertex
   function: each vertex runs both for its threadgroup and keeps the one corner it stands for. That repeats work (a geometry shader that makes 30 corners of a
   triangle runs 30 times), but needs no memory in between and no pass of its own.
-- **Device families:** the driver names Common1 and Apple1. Of Apple1 only PVRTC textures are missing. MoltenVK gives Vulkan programs a device only for an
+- **Device families:** the driver names Common1 and Apple1. Of Apple1, PVRTC, ASTC with other than square blocks, and compressed arrays and cubes are missing. MoltenVK gives Vulkan programs a device only for an
   Apple family.
 - **Vulkan programs:** FX Steam Launcher starts SteamOS with MoltenVK (its setting Display and Graphics > Vulkan driver). Its default, KosmicKrisp, finds no
   device here; it uses Metal 4's command queues, which the driver does not have.

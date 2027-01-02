@@ -23,7 +23,8 @@ installed. macOS runs on the tablet from SSD and USB; a disk built from a clean 
 |---|---|---|---|
 | [Processor and memory](docs/hardware/processor.md) | ✅ | All 8 cores, fast cores preferred, up to full clock, heat limit, 7.39 GiB of RAM | Lower clock when idle |
 | [Display](docs/hardware/display.md) | ✅ | 2560 × 1600 at 60 Hz, 17 modes, brightness slider and keys, brightness kept over a restart, one external display over USB-C up to 3440 × 1440 at 100 Hz | 3440 × 1440 above 100 Hz, sound over DisplayPort, more than one external display; the Arrange dialog can take two minutes to fill |
-| [GPU](docs/hardware/gpu.md) | ✅ | Adreno 680 driver, Metal rendering and compute through Turnip, desktop on the GPU with Liquid Glass and effects, very usable in daily work, recovery after a hang | Indirect command buffers, mesh functions with several threads, tessellation; on the CPU: layered targets |
+| [GPU](docs/hardware/gpu.md) | ✅ | Adreno 680 driver, Metal rendering and compute through Turnip, desktop on the GPU with Liquid Glass and effects, very usable in daily work, recovery after a hang | Indirect command buffers, mesh functions with several threads, tessellation, layered targets |
+| [Metal features](docs/hardware/metal-features.md) | 🚧 | Apple1 family, render, compute and mesh pipelines, argument buffers of tier 2, 4x MSAA, compressed 2D textures; Vulkan through MoltenVK, tried with SteamOS | Occlusion queries, layered targets, several viewports, tessellation, indirect command buffers, ray tracing, Metal 4 |
 | [Internal SSD and USB storage](docs/hardware/storage.md) | ✅ | Start from SSD or USB, reading and writing, SSD reads at 1.2 GB/s and serves many programs at once | Installer for the SSD |
 | [USB and Ethernet](docs/hardware/usb-ethernet.md) | ✅ | USB 3, hubs and docks, plugging at any time, RTL8153 at 1 Gbit/s | More than one Ethernet adapter |
 | [Wi-Fi](docs/hardware/wifi.md) | ✅ | 2.4 and 5 GHz scan, WPA2, macOS' own menu, joins again after a restart | WPA3 |
@@ -33,7 +34,7 @@ installed. macOS runs on the tablet from SSD and USB; a disk built from a clean 
 | [Touchscreen](docs/hardware/touchscreen.md) | ✅ | Tap, scrolling with a run-out, zoom, drag, right click, adjustable speed | Pen |
 | [Battery and power](docs/hardware/battery.md) | 🚧 | Charge, charging, time left, capacity | Sleep and wake, cycle count |
 | [Video decoding](docs/hardware/video.md) | ✅ | H.264, HEVC and VP9 on the chip's decoder, several at once | Encoder |
-| [Virtual machines](docs/hardware/virtual-machines.md) | 🚧 | Hypervisor.framework with its interrupt controller, several machines and CPUs, memory on demand | FX Steam Launcher: SteamOS starts but shows no picture yet |
+| [Virtual machines](docs/hardware/virtual-machines.md) | 🚧 | Hypervisor.framework with its interrupt controller and timer, several CPUs in a machine, memory on demand, SteamOS in FX Steam Launcher with its picture from the GPU (Vulkan driver set to MoltenVK) | FX Steam Launcher: some text in the first-run guide, flickering logo at the start, its default driver KosmicKrisp; machines inside a machine; not tested: several machines at once, macOS guests, Virtualization.framework |
 | [Camera](docs/hardware/camera.md) | ✅ | Front camera, 1280 × 720, smooth, exposure and colours follow the light, power and light on only while used | The rear one stays off on purpose |
 
 ## Layout
