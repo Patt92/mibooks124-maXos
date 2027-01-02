@@ -23,7 +23,7 @@ installed. macOS runs on the tablet from SSD and USB; a disk built from a clean 
 |---|---|---|---|
 | [Processor and memory](docs/hardware/processor.md) | ✅ | All 8 cores, fast cores preferred, up to full clock, heat limit, 7.39 GiB of RAM | Lower clock when idle |
 | [Display](docs/hardware/display.md) | ✅ | 2560 × 1600 at 60 Hz, 17 modes, brightness slider and keys, brightness kept over a restart, one external display over USB-C up to 3440 × 1440 at 100 Hz | 3440 × 1440 above 100 Hz, sound over DisplayPort, more than one external display; the Arrange dialog can take two minutes to fill |
-| [GPU](docs/hardware/gpu.md) | ✅ | Adreno 680 driver, Metal rendering and compute through Turnip, desktop on the GPU with Liquid Glass and effects, very usable in daily work, recovery after a hang | Indirect command buffers, mesh shaders, tessellation; on the CPU: layered targets |
+| [GPU](docs/hardware/gpu.md) | ✅ | Adreno 680 driver, Metal rendering and compute through Turnip, desktop on the GPU with Liquid Glass and effects, very usable in daily work, recovery after a hang | Indirect command buffers, mesh functions with several threads, tessellation; on the CPU: layered targets |
 | [Internal SSD and USB storage](docs/hardware/storage.md) | ✅ | Start from SSD or USB, reading and writing, SSD reads at 1.2 GB/s and serves many programs at once | Installer for the SSD |
 | [USB and Ethernet](docs/hardware/usb-ethernet.md) | ✅ | USB 3, hubs and docks, plugging at any time, RTL8153 at 1 Gbit/s | More than one Ethernet adapter |
 | [Wi-Fi](docs/hardware/wifi.md) | ✅ | 2.4 and 5 GHz scan, WPA2, macOS' own menu, joins again after a restart | WPA3 |

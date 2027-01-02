@@ -290,6 +290,7 @@ static bool uses_int64(LLVMValueRef fn) {
             case LLVMBitCast:
             case LLVMLoad:
             case LLVMStore:
+            case LLVMIntToPtr:
                 return true;
             case LLVMCall: {
                 LLVMValueRef f = LLVMGetCalledValue(i);
@@ -306,8 +307,29 @@ static bool uses_int64(LLVMValueRef fn) {
     return false;
 }
 
+/* An address put together from two halves, for reads and writes of the GPU's memory: compilers that have those take it so. */
+static bool is_address(nir_def *d) {
+    nir_instr *in = nir_def_instr(d);
+    if (in->type != nir_instr_type_alu) return false;
+    const nir_op op = nir_instr_as_alu(in)->op;
+    if (op != nir_op_pack_64_2x32_split && op != nir_op_pack_64_2x32) return false;
+    nir_foreach_use_including_if(use, d) {
+        if (nir_src_is_if(use) || nir_src_use_instr(use)->type != nir_instr_type_intrinsic) return false;
+        const nir_intrinsic_instr *user = nir_instr_as_intrinsic(nir_src_use_instr(use));
+        const nir_src *address;
+        switch (user->intrinsic) {
+        case nir_intrinsic_load_global:
+        case nir_intrinsic_global_atomic:
+        case nir_intrinsic_global_atomic_swap: address = &user->src[0]; break;
+        case nir_intrinsic_store_global: address = &user->src[1]; break;
+        default: return false;
+        }
+        if (use != address) return false;
+    }
+    return true;
+}
 static bool def_is_64(nir_def *d, void *found) {
-    if (d->bit_size == 64) *(bool *)found = true;
+    if (d->bit_size == 64 && !is_address(d)) *(bool *)found = true;
     return true;
 }
 
@@ -663,6 +685,11 @@ static void set_global(struct ctx *c, LLVMValueRef inst, nir_def *address) {
 
 /* ---- function signature ---------------------------------------------------- */
 
+static bool has_varying(const struct ctx *c, const char *name) {
+    for (uint32_t i = 0; i < c->vary->count; i++)
+        if (!strcmp(c->vary->names[i], name)) return true;
+    return false;
+}
 static int varying_slot(struct ctx *c, const char *name) {
     for (uint32_t i = 0; i < c->vary->count; i++)
         if (!strcmp(c->vary->names[i], name)) return VARYING_SLOT_VAR0 + i;
@@ -1000,6 +1027,12 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
             c->info->reads_layer = true;
         } else if (!strcmp(kind, "air.front_facing") && c->b.shader->info.stage == MESA_SHADER_FRAGMENT) {
             new_val(c, arg, AV_VALUE)->def = nir_load_front_face(b, 1);
+        } else if (!strcmp(kind, "air.primitive_id") && c->b.shader->info.stage == MESA_SHADER_FRAGMENT && has_varying(c, kind)) {
+            /* after a mesh function: the number it gave the primitive (air_mesh.cpp) */
+            nir_variable *pv = nir_variable_create(b->shader, nir_var_shader_in, glsl_uint_type(), kind);
+            pv->data.location = varying_slot(c, kind);
+            pv->data.interpolation = INTERP_MODE_FLAT;
+            new_val(c, arg, AV_VALUE)->def = cast_compute_sysval(b, nir_load_var(b, pv), ty);
         } else if (!strcmp(kind, "air.point_coord") && c->b.shader->info.stage == MESA_SHADER_FRAGMENT) {
             nir_variable *pv =
                 nir_variable_create(b->shader, nir_var_shader_in, glsl_vec_type(2), "air.point_coord");
@@ -1644,6 +1677,9 @@ static int ptr_root(struct ctx *c, LLVMValueRef v, struct aval *out, struct hash
         out->kind = AV_PTR_GLOBAL;
         return 1;
     }
+    case LLVMIntToPtr:
+        out->kind = AV_PTR_GLOBAL;
+        return 1;
     case LLVMSelect:
         ops[nops++] = LLVMGetOperand(v, 1);
         ops[nops++] = LLVMGetOperand(v, 2);
@@ -4225,6 +4261,17 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
             set_def(c, inst, op == LLVMSExt ? nir_i2iN(b, s, bits) : nir_u2uN(b, s, bits));
         break;
     }
+    case LLVMIntToPtr: { /* an address the program keeps in a buffer as a number (MTLBuffer.gpuAddress) */
+        const unsigned space = LLVMGetPointerAddressSpace(LLVMTypeOf(inst));
+        nir_def *x = OPD(0);
+        if (c->failed) break;
+        if ((space != 1 && space != 2) || x->num_components != 1 || x->bit_size != 64) {
+            fail(c, "a number of %u bits made a pointer of address space %u", x->bit_size, space);
+            break;
+        }
+        set_global(c, inst, x);
+        break;
+    }
     case LLVMBitCast: {
         LLVMTypeRef st = LLVMTypeOf(LLVMGetOperand(inst, 0)), dt = LLVMTypeOf(inst);
         if (LLVMGetTypeKind(st) == LLVMPointerTypeKind && LLVMGetTypeKind(dt) == LLVMPointerTypeKind) {
@@ -4476,6 +4523,9 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
             memcpy(r->m, ba->m, sizeof(r->m));
         }
         if (LLVMGetNumIndices(inst) == 1) r->m[LLVMGetIndices(inst)[0]] = OPD(1);
+        else if (LLVMGetTypeKind(LLVMStructGetTypeAtIndex(st, LLVMGetIndices(inst)[0])) == LLVMArrayTypeKind &&
+                 LLVMGetTypeKind(LLVMGetElementType(LLVMStructGetTypeAtIndex(st, LLVMGetIndices(inst)[0]))) == LLVMFloatTypeKind)
+            fail(c, "insertvalue into an array of floats within a struct");
         /* Multi-index insertvalue (e.g. padding array [2 x i8] at end of a
        * vertex output struct): preserve all other fields; field remains NULL
        * so any accidental extractvalue will fail cleanly. */

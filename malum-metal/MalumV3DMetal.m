@@ -120,6 +120,7 @@ extern void *class_getInstanceMethod(id cls, SEL sel);
 extern int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
 extern void *method_getImplementation(void *m);
 #include "mfcs.h"       /* Metal compute pipelines from AIR on V3D (CSD) */
+#include "air_mesh.h"
 #include "air_stitch.h" /* AIR reflection ([[stitchable]] functions, function constants) */
 extern void *_os_log_default_sym __asm__("__os_log_default");
 extern void _os_log_impl(void *dso, void *log, uint8_t type, const char *format, uint8_t *buf, uint32_t size);
@@ -849,6 +850,7 @@ struct RvFcVal {
         _fcSet[2]; /* fragment function constants, for the log (WindowServer: resolved against the AIR) */
     uint32_t _fc[128];
     void *_mfrp;     /* struct mfrp_pipeline: application pipeline translated from AIR */
+    void *_mesh;     /* struct mf_air_mesh, its bitcode gone: a mesh pipeline */
     void *_rvAir;    /* WindowServer: RvWsAir, a QuartzCore pass run from its AIR (rv_ws_air_draw) */
     int _rvAirState; /* 0 none, 1 AIR found, 2 mfrp pipeline made, -1 failed (hand path, logged) */
     /* tile render pipeline (MTLTileRenderPipelineDescriptor): its tile function as an mfcs kernel
@@ -5676,6 +5678,7 @@ static uint8_t *argument_field(MalumV3DArgumentEncoder *encoder, NSUInteger inde
     if (_fragName) [_fragName release];
     if (_mfrp) mfrp_pipeline_destroy((struct mfrp_pipeline *)_mfrp);
     free(_rvAir);
+    free(_mesh);
     if (_rvTileCs) [_rvTileCs release];
     [super dealloc];
 }
@@ -10242,8 +10245,11 @@ static int gMalumPresentSeq = 0;
     RavynV3DMTLDevice *_device;
     struct mfrp_pass *_pass;
     struct mfrp_draw_state _st;
-    uint8_t *_bytes[2][MFCS_MAX_BUFFERS];
-    NSUInteger _bytesCap[2][MFCS_MAX_BUFFERS];
+    struct mfrp_stage_bindings _meshStages[2]; /* object and mesh: stages 2 and 3 of the setters */
+    MalumV3DRenderPipelineState *_meshPso;     /* the bound pipeline, if it is a mesh pipeline (kept by rvKeep:) */
+    BOOL _meshDraw;
+    uint8_t *_bytes[4][MFCS_MAX_BUFFERS];
+    NSUInteger _bytesCap[4][MFCS_MAX_BUFFERS];
     id *_keep;
     NSUInteger _nkeep, _capKeep;
     uint32_t _rtW, _rtH;
@@ -10645,6 +10651,8 @@ MALUM_COMMAND_ERRORS("render command encoder")
  * viewport - while the pass and its attachments carry on) */
 - (void)rvResetDrawState {
     memset(&_st, 0, sizeof(_st));
+    memset(_meshStages, 0, sizeof(_meshStages));
+    _meshPso = nil;
     _st.depth_compare = 7;
     for (int f = 0; f < 2; ++f) {
         struct mfrp_stencil_face *sf = f ? &_st.stencil_back : &_st.stencil_front;
@@ -10669,7 +10677,7 @@ MALUM_COMMAND_ERRORS("render command encoder")
         _pass = NULL;
     }
     if (_tileCE) [_tileCE release];
-    for (int s = 0; s < 2; ++s)
+    for (int s = 0; s < 4; ++s)
         for (int i = 0; i < MFCS_MAX_BUFFERS; ++i)
             free(_bytes[s][i]);
     for (NSUInteger i = 0; i < _nkeep; ++i)
@@ -10714,6 +10722,7 @@ MALUM_COMMAND_ERRORS("render command encoder")
     }
     [self rvKeep:pso];
     _st.pipeline = (struct mfrp_pipeline *)((MalumV3DRenderPipelineState *)pso)->_mfrp;
+    _meshPso = ((MalumV3DRenderPipelineState *)pso)->_mesh ? (MalumV3DRenderPipelineState *)pso : nil;
 }
 - (void)setDepthStencilState:(id)dss {
     _st.depth_compare = 7;
@@ -10792,7 +10801,7 @@ MALUM_COMMAND_ERRORS("render command encoder")
 }
 /* ---- resources ---- */
 static struct mfrp_stage_bindings *rv_stage(MalumV3DAppRenderEncoder *e, int s) {
-    return s ? &e->_st.fs : &e->_st.vs;
+    return s > 1 ? &e->_meshStages[s - 2] : s ? &e->_st.fs : &e->_st.vs;
 }
 - (void)rvSetBuffer:(id)buf offset:(NSUInteger)off index:(NSUInteger)idx stage:(int)s {
     if (idx >= MFCS_MAX_BUFFERS) return;
@@ -11138,6 +11147,10 @@ enum { RV_STAGE_FRAGMENT = 2, RV_STAGE_TILE = 4 };
     }
     if (!_st.pipeline) {
         [self rvFail:"draw without an application render pipeline"];
+        return;
+    }
+    if (_meshPso && !_meshDraw) {
+        [self rvFail:"vertex draw with a mesh pipeline"];
         return;
     }
     if (_fillMode != 0) {
@@ -14038,11 +14051,10 @@ typedef struct {
     return MFCS_MAX_THREADGROUP_MEMORY;
 }
 - (BOOL)supportsFamily:(NSInteger)family {
-    /* Mac1/Mac2 imply BC texture compression (none here: isBCTextureCompressionSupported NO),
-     * Common2 and Common3 more than this device has (counting occlusion queries, indirect
-     * command buffers): applications get Common1 only. Indirect draws and
-     * dispatches themselves work (read at execution time) */
-    return family == 3001 ? YES : NO;
+    /* Common1, and Apple1: its ETC2 and EAC textures and programmable blending are the Adreno's own; of Apple1 only PVRTC is missing,
+     * which Metal has deprecated. MoltenVK takes a device outside the Apple families for one without them and Vulkan programs then get no device.
+     * Mac1 and Mac2, Common2 and Common3 ask for more than there is (counting occlusion queries, indirect command buffers). */
+    return family == 3001 || family == 1001 ? YES : NO;
 }
 /* the MTLFeatureSet values (iOS, tvOS, macOS GPU families 1/2): all of them imply features this
  * device lacks (BC or PVRTC texture compression) */
@@ -14720,6 +14732,46 @@ static int rv_rp_linked(id desc, SEL which, const char *stage, struct mfrp_linke
     return 1;
 }
 
+/* A mesh pipeline descriptor's object and mesh function as the vertex function of 'd'. NULL and the reason where they cannot be one. */
+static struct mf_air_mesh *rv_join_mesh(id desc, struct mfrp_pipeline_desc *d, char *why, size_t why_size) {
+    const SEL linked[2] = {@selector(objectLinkedFunctions), @selector(meshLinkedFunctions)};
+    for (int i = 0; i < 2; ++i) {
+        id lf = [desc respondsToSelector:linked[i]] ? rv_msg_o(desc, linked[i]) : nil;
+        if (lf && ([(NSArray *)rv_msg_o(lf, @selector(functions)) count] || [(NSArray *)rv_msg_o(lf, @selector(privateFunctions)) count] ||
+                   [(NSArray *)rv_msg_o(lf, @selector(binaryFunctions)) count])) {
+            snprintf(why, why_size, "linked functions of an object or mesh function are not supported");
+            return NULL;
+        }
+    }
+    id fn[2] = {[desc respondsToSelector:@selector(objectFunction)] ? rv_msg_o(desc, @selector(objectFunction)) : nil,
+                rv_msg_o(desc, @selector(meshFunction))};
+    struct mf_air_mesh_function f[2];
+    memset(f, 0, sizeof(f));
+    for (int i = 0; i < 2; ++i) {
+        if (!fn[i]) continue;
+        id bc = [fn[i] respondsToSelector:@selector(bitcodeData)] ? rv_msg_o(fn[i], @selector(bitcodeData)) : nil;
+        NSString *name = rv_msg_o(fn[i], @selector(name));
+        if (![bc length] || !name) {
+            snprintf(why, why_size, "%s function without AIR bitcode", i ? "mesh" : "object");
+            return NULL;
+        }
+        f[i].bitcode = [bc bytes];
+        f[i].size = [bc length];
+        f[i].name = [name UTF8String];
+    }
+    struct mf_air_mesh *m = (struct mf_air_mesh *)malloc(sizeof(*m));
+    const uint32_t grids = (uint32_t)rv_msg_u(desc, @selector(maxTotalThreadgroupsPerMeshGrid), 0);
+    if (!m || !mf_air_mesh_to_vertex(fn[0] ? &f[0] : NULL, &f[1], grids, m, why, why_size)) {
+        free(m);
+        return NULL;
+    }
+    d->vs_bitcode = m->bitcode;
+    d->vs_size = m->size;
+    d->vs_name = MF_AIR_MESH_NAME;
+    d->topology_class = m->primitive == 3 ? 3 : m->primitive + 1;
+    return m;
+}
+
 static id rv_new_air_render_pipeline(RavynV3DMTLDevice *dev, id desc, NSError **err) {
     char msg[480];
     msg[0] = 0;
@@ -14740,6 +14792,9 @@ static id rv_new_air_render_pipeline(RavynV3DMTLDevice *dev, id desc, NSError **
     d.fs_bitcode = fbc ? [fbc bytes] : NULL;
     d.fs_size = fbc ? [fbc length] : 0;
     rv_rp_desc_state(&d, desc);
+    struct mf_air_mesh *mesh = NULL;
+    char mesh_why[300] = "";
+    if (!vf && [desc respondsToSelector:@selector(meshFunction)]) mesh = rv_join_mesh(desc, &d, mesh_why, sizeof(mesh_why));
     const int linked_ok = rv_rp_linked(desc, @selector(vertexLinkedFunctions), "vertex", vs_linked,
                                        &d.vs_linked_count, why, sizeof(why)) &&
                           rv_rp_linked(desc, @selector(fragmentLinkedFunctions), "fragment", fs_linked,
@@ -14765,7 +14820,9 @@ static id rv_new_air_render_pipeline(RavynV3DMTLDevice *dev, id desc, NSError **
     if (!dyl)
         dyl = rv_desc_dylibs(desc, @selector(fragmentPreloadedLibraries), "fragmentPreloadedLibraries", dwhy,
                              sizeof(dwhy));
-    if (!vf || !d.vs_bitcode || !d.vs_size || (ff && (!d.fs_bitcode || !d.fs_size))) {
+    if (mesh_why[0]) {
+        snprintf(msg, sizeof(msg), "mesh render pipeline (%s): %s", d.fs_name, mesh_why);
+    } else if ((!vf && !mesh) || !d.vs_bitcode || !d.vs_size || (ff && (!d.fs_bitcode || !d.fs_size))) {
         snprintf(msg, sizeof(msg), "render pipeline (%s, %s): function without AIR bitcode", d.vs_name,
                  d.fs_name);
     } else if (patch) {
@@ -14798,6 +14855,11 @@ static id rv_new_air_render_pipeline(RavynV3DMTLDevice *dev, id desc, NSError **
         struct mfrp_pipeline *mp = mfrp_pipeline_create(&d, emsg, sizeof(emsg));
         if (mp) {
             MalumV3DRenderPipelineState *pso = [[MalumV3DRenderPipelineState alloc] init];
+            if (mesh) { /* the pipeline has its own copy of the code */
+                free(mesh->bitcode);
+                mesh->bitcode = NULL;
+                pso->_mesh = mesh;
+            }
             pso->_device = dev;
             pso->_mfrp = mp;
             if (vn) pso->_vertName = [vn retain];
@@ -14808,6 +14870,8 @@ static id rv_new_air_render_pipeline(RavynV3DMTLDevice *dev, id desc, NSError **
         }
         snprintf(msg, sizeof(msg), "render pipeline (%s, %s): %s", d.vs_name, d.fs_name, emsg);
     }
+    if (mesh) free(mesh->bitcode);
+    free(mesh);
     static int sLogs = 0;
     if (sLogs < 40) {
         ++sLogs;
@@ -15867,6 +15931,8 @@ static void malum_warn_stub_library(void) {
     if (!gDev.isWindowServer && desc) {
         id vf = [desc respondsToSelector:@selector(vertexFunction)] ? [desc vertexFunction] : nil;
         id ff = [desc respondsToSelector:@selector(fragmentFunction)] ? [desc fragmentFunction] : nil;
+        if ([desc respondsToSelector:@selector(meshFunction)] && rv_msg_o(desc, @selector(meshFunction)))
+            return rv_new_air_render_pipeline(self, desc, err);
         if ((vf && !malum_is_cls(vf, "MalumV3DFunction")) || (ff && !malum_is_cls(ff, "MalumV3DFunction")))
             return rv_new_air_render_pipeline(self, desc, err);
     }
@@ -16514,34 +16580,6 @@ static id rv_new_tile_pipeline(RavynV3DMTLDevice *dev, id desc, NSError **err) {
     }
     if (pso) [pso release];
 }
-/* Mesh render pipelines (object and mesh functions): V3D has no mesh shading - applications get nil
- * and the reason (2z2; before, the descriptor went down the vertex path and failed as "function
- * without AIR bitcode"). WindowServer keeps the old route. */
-- (id)rvMeshRefusal:(id)desc error:(NSError **)err {
-    id mf = rv_msg_o(desc, @selector(meshFunction)), of = rv_msg_o(desc, @selector(objectFunction));
-    NSString *mn = mf ? rv_msg_o(mf, @selector(name)) : nil, *on = of ? rv_msg_o(of, @selector(name)) : nil;
-    char msg[300];
-    snprintf(msg, sizeof(msg),
-             "render pipeline (object %s, mesh %s): mesh render pipelines are not supported on V3D",
-             on ? [on UTF8String] : "-", mn ? [mn UTF8String] : "-");
-    static int sLogs = 0;
-    if (sLogs < 20) {
-        ++sLogs;
-        malum_public_log(msg);
-    }
-    if (err) *err = rv_make_error(2 /* MTLLibraryErrorCompileFailure */, msg);
-    return nil;
-}
-- (id)newRenderPipelineStateWithMeshDescriptor:(id)desc error:(NSError **)err {
-    if (!gDev.isWindowServer) return [self rvMeshRefusal:desc error:err];
-    return [self newRenderPipelineStateWithDescriptor:desc error:err];
-}
-- (id)newRenderPipelineStateWithMeshDescriptor:(id)desc options:(NSUInteger)opts reflection:(id *)refl error:(NSError **)err {
-    (void)opts;
-    if (refl) *refl = nil;
-    if (!gDev.isWindowServer) return [self rvMeshRefusal:desc error:err];
-    return [self newRenderPipelineStateWithDescriptor:desc error:err];
-}
 - (id)newRenderPipelineWithDescriptor:(id)desc vertexVariant:(void *)vv fragmentVariant:(void *)fv errorMessage:(id *)em {
     (void)vv; (void)fv; if (em) *em = nil; return [self newRenderPipelineStateWithDescriptor:desc error:NULL];
 }
@@ -16699,3 +16737,4 @@ static const char *rv_cs_desc_refusal(id desc) {
 @end
 
 #include "queries.h"
+#include "mesh.h"

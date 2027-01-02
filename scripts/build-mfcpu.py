@@ -20,9 +20,9 @@ CPU = ROOT / 'malum-metal/plugin/cpu'
 C_SOURCES = [AIR / 'air2nir.c', AIR / 'air_stitch.c',
              *(CPU / f'mfcpu_{n}.c' for n in ('options', 'prog', 'alu', 'exec', 'tex', 'texop', 'fast', 'mem', 'join', 'vertex',
                                                          'raster', 'draw', 'pipeline', 'pass', 'capture', 'cache', 'gpu_kernel', 'api'))]
-CXX_SOURCES = [AIR / 'air2nir_passes.cpp']
+CXX_SOURCES = [AIR / 'air2nir_passes.cpp', AIR / 'air_mesh.cpp']
 TOOLS = {name: ROOT / f'tests/mfcpu/{name}.c' for name in ('air_survey', 'air_dump', 'mfcpu_survey',
-                                                                   'mfcpu_render_test', 'mfcpu_bench', 'alu_equiv_test', 'fast_equiv_test', 'vs_diff')}
+                                                                   'mfcpu_render_test', 'mfcpu_bench', 'alu_equiv_test', 'fast_equiv_test', 'vs_diff', 'mesh_join')}
 
 
 def run(cmd):

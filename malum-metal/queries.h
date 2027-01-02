@@ -48,7 +48,7 @@ static NSUInteger rv_resource_options(id resource) {
 - (MTLSize)requiredThreadsPerThreadgroup { return (MTLSize){0, 0, 0}; /* any */ }
 @end
 
-/* What this device does not have: tables of functions, functions added to a finished pipeline, mesh and object stages, indirect command buffers, sparse
+/* What this device does not have: tables of functions, functions added to a finished pipeline, indirect command buffers, sparse
  * memory, acceleration structures. nil and 0 are how Metal says so; an NSError has the reason where there is one. */
 typedef struct { uint64_t _impl; } MTLResourceID;
 static id rv_absent(NSError **error, const char *what) {
@@ -62,11 +62,6 @@ static id rv_absent(NSError **error, const char *what) {
 - (MTLResourceID)gpuResourceID { return (MTLResourceID){0}; }
 - (NSUInteger)imageblockSampleLength { return 0; }
 - (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)size { (void)size; return 0; }
-- (NSUInteger)maxTotalThreadsPerObjectThreadgroup { return 0; }
-- (NSUInteger)maxTotalThreadsPerMeshThreadgroup { return 0; }
-- (NSUInteger)maxTotalThreadgroupsPerMeshGrid { return 0; }
-- (NSUInteger)objectThreadExecutionWidth { return 0; }
-- (NSUInteger)meshThreadExecutionWidth { return 0; }
 - (MTLSize)requiredThreadsPerTileThreadgroup { return (MTLSize){0, 0, 0}; }
 - (MTLSize)requiredThreadsPerObjectThreadgroup { return (MTLSize){0, 0, 0}; }
 - (MTLSize)requiredThreadsPerMeshThreadgroup { return (MTLSize){0, 0, 0}; }

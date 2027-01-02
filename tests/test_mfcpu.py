@@ -361,6 +361,51 @@ class TestMfcpuSources(unittest.TestCase):
         self.assertIn('#define MFCS_MAX_FUNCTION_CONSTANTS 1024', m)
 
 
+@unittest.skipUnless((BIN/'mesh_join').exists() and shutil.which('llvm-as'), 'mfcpu host build missing (scripts/build-mfcpu.py)')
+class TestMeshJoin(unittest.TestCase):
+    """air_mesh.cpp: an object and a mesh function as one vertex function. The fixtures are the AIR of the functions of tests/adreno/mesh_test.m, which
+    checks the pixels on the device."""
+
+    def join(self, obj, mesh, edit=lambda text: text):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = []
+            for name in (obj, mesh):
+                if not name:
+                    args += ['-', '-']
+                    continue
+                text = edit((ROOT/f'tests/mfcpu/fixtures/mesh_{name}.ll').read_text())
+                out = Path(tmp)/f'{name}.bc'
+                subprocess.run(['llvm-as', '-', '-o', out], input=text, text=True, check=True, capture_output=True)
+                args += [out, name]
+            return subprocess.run([BIN/'mesh_join', *args], capture_output=True, text=True, timeout=60)
+
+    def test_geometry_shader_of_moltenvk(self):
+        r = self.join('fetch', 'pass')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = r.stdout.splitlines()
+        self.assertTrue(lines[0].startswith('vertices 3 primitive 3 '), lines[0])
+        # both functions have a buffer 0: the mesh function's moves
+        for line in ('buffer 0: object 0', 'buffer 1: mesh 0', 'buffer 3: object 3', 'buffer 5: object 5', 'varying air.primitive_id'):
+            self.assertIn(line, lines)
+
+    def test_several_mesh_threadgroups(self):
+        r = self.join('rows', 'cells')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith('vertices 144 primitive 3 '), r.stdout)  # 8 threadgroups of 6 triangles
+
+    def test_points_without_an_object_function(self):
+        r = self.join(None, 'dots')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith('vertices 1 primitive 0 '), r.stdout)
+
+    def test_refusals_say_why(self):
+        self.assertIn('REFUSED mesh output air.viewport_array_index', self.join(None, 'views').stdout)
+        unknown = self.join('rows', 'cells', lambda text: text.replace('air.max_mesh_work_groups', 'air.something'))
+        self.assertIn('REFUSED the object function does not say how many', unknown.stdout)
+        many = self.join('fetch', 'pass', lambda text: text.replace('"air.location_index", i32 0, i32 1', '"air.location_index", i32 0, i32 31'))
+        self.assertIn('REFUSED the object and the mesh function together have too many bindings', many.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()
 

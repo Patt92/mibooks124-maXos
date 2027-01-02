@@ -20,7 +20,9 @@
 | Argument encoders, made from a function or from descriptors | ✅ |
 | Argument buffers of tier 2; compute functions write to 2D textures out of a buffer, if the program declares them (`useResource:usage:`) | ✅ |
 | Render functions that write to a texture out of a buffer, compute functions that write there to sRGB, 3D or layered ones (refused with a reason) | ❌ |
-| Indirect command buffers, function tables, mesh shaders, tessellation, ray tracing (refused with a reason) | ❌ |
+| Mesh pipelines whose threadgroups have one thread, as MoltenVK makes them of geometry shaders | ✅ |
+| Mesh functions with several threads, viewport numbers or threadgroup memory (refused with a reason) | ❌ |
+| Indirect command buffers, function tables, tessellation, ray tracing (refused with a reason) | ❌ |
 
 In daily use the desktop is very usable: Liquid Glass and its effects are drawn by the GPU, and windows and animations move well on the tablet and on an external
 display at 100 Hz.
@@ -41,6 +43,13 @@ display at 100 Hz.
   hundred thousand passes, always in a draw that reads values and textures out of argument buffers. The same commands run through after the restart. The cause
   is not known; clock, tile memory, compressed textures, cache coherency and missing waits in the shader are ruled out. A pass drawn again blends over what
   it had already drawn, which can show in that one picture.
+- **Mesh pipelines:** the Adreno 680 has no mesh stage. [air_mesh.cpp](../../malum-metal/air/air_mesh.cpp) joins the object and the mesh function to one vertex
+  function: each vertex runs both for its threadgroup and keeps the one corner it stands for. That repeats work (a geometry shader that makes 30 corners of a
+  triangle runs 30 times), but needs no memory in between and no pass of its own.
+- **Device families:** the driver names Common1 and Apple1. Of Apple1 only PVRTC textures are missing. MoltenVK gives Vulkan programs a device only for an
+  Apple family.
+- **Vulkan programs:** FX Steam Launcher starts SteamOS with MoltenVK (its setting Display and Graphics > Vulkan driver). Its default, KosmicKrisp, finds no
+  device here; it uses Metal 4's command queues, which the driver does not have.
 - **Compute:** there is one GPU program per threadgroup size. The first dispatch waits until it is built; later it comes from the cache
   ([mfcpu_gpu_kernel.c](../../malum-metal/plugin/cpu/mfcpu_gpu_kernel.c)).
 - **Program cache:** finished programs lie in `malum-adreno` in the user's cache directory. The largest QuartzCore function takes 6 to 27 s to compile once
@@ -126,6 +135,6 @@ large pass has lit, and the first 80 pictures go to `/private/tmp/mfpass`. After
 first few hundred lines of a program; `MFCPU_LOG=FILE` in its environment has up to 1 MB.
 
 `scripts/build-turnip.py --sdk build/MacOSX.sdk --tests` builds Turnip and the programs `adreno-test` and `turnip-test` for the device.
-`tests/adreno/pass_test.m` draws masks, 4x MSAA, kept depth and combined depth and stencil on the device; `argument_table_test.m` fills argument buffers by hand, with arrays and empty entries; `argument_test.m` has shaders follow addresses and texture numbers out of buffers; `texture_buffer_test.m` has fragment functions and kernels write and read a `texture_buffer` from an argument buffer; `small_triangles_test.m` draws many small textured triangles; `conformance_test.m` lists the methods of Metal's protocols that the driver's objects lack through a given bundle.
+`tests/adreno/pass_test.m` draws masks, 4x MSAA, kept depth and combined depth and stencil on the device; `argument_table_test.m` fills argument buffers by hand, with arrays and empty entries; `argument_test.m` has shaders follow addresses and texture numbers out of buffers; `texture_buffer_test.m` has fragment functions and kernels write and read a `texture_buffer` from an argument buffer; `mesh_test.m` draws with object and mesh functions; `small_triangles_test.m` draws many small textured triangles; `conformance_test.m` lists the methods of Metal's protocols that the driver's objects lack through a given bundle.
 `tests/adreno/shader_forms_test.m` checks forms of shader code that once kept a function off the GPU; with `MFCPU_LOG=-` it shows where each one ran.
 Host tests: `tests/test_adreno.py`, `tests/test_metal_raster.py`.
