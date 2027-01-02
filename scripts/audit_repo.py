@@ -35,6 +35,7 @@ PROJECT_MACHO = frozenset({
     "prebuilt/bin/malum-camerad",
     "prebuilt/bin/malum-touch-aim",
     "prebuilt/bin/malum-videod",
+    "prebuilt/bin/malum-wallpaper",
 })
 
 ACTIVE_ROOT_FILES = (

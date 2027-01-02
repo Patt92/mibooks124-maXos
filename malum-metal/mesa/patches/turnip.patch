@@ -212,3 +212,17 @@ index d56ab8a..5a09b61 100644
  }
  
  static uint32_t
+diff --git a/src/vulkan/runtime/vk_pipeline.c b/src/vulkan/runtime/vk_pipeline.c
+--- a/src/vulkan/runtime/vk_pipeline.c
++++ b/src/vulkan/runtime/vk_pipeline.c
+@@ -240,7 +240,9 @@
+ {
+    VK_FROM_HANDLE(vk_shader_module, module, info->module);
+ 
+-   const nir_shader *builtin_nir = get_builtin_nir(info);
++   /* A name goes before the code: later the pipeline is asked for by the name alone. */
++   const nir_shader *builtin_nir =
++      vk_find_struct_const(info->pNext, PIPELINE_SHADER_STAGE_MODULE_IDENTIFIER_CREATE_INFO_EXT) ? NULL : get_builtin_nir(info);
+    if (builtin_nir != NULL) {
+       /* Internal NIR module: serialize and hash the NIR shader.
+        * We don't need to hash other info fields since they should match the

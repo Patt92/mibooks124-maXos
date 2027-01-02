@@ -12,14 +12,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HOME = "usr/local/malum"
 # Built from this repository (scripts/build-tablet-tools.py).
-BUILT = ("prebuilt/bin/malum-bluetool", "prebuilt/bin/malum-camerad", "prebuilt/bin/malum-touch-aim", "prebuilt/bin/malum-videod")
+BUILT = ("prebuilt/bin/malum-bluetool", "prebuilt/bin/malum-camerad", "prebuilt/bin/malum-touch-aim", "prebuilt/bin/malum-videod",
+         "prebuilt/bin/malum-wallpaper")
 PROGRAMS = ("malum-wlan/malum-modemd.pl", "malum-wlan/malum-wland.pl", "malum-bluetooth/malum-bluetooth.pl", *BUILT)
 MODULES = ("malum-wlan/MalumStation.pm", "malum-wlan/MalumWpa.pm")
 FIRMWARE = ("wlan", "bluetooth", "gpu", "video")
 DAEMONS = ("malum-wlan/local.malum.modemd.plist", "malum-wlan/local.malum.wland.plist",
            "malum-bluetooth/local.malum.bluetool.plist", "malum-bluetooth/local.malum.bluetooth.plist", "malum-camera/local.malum.camerad.plist",
            "malum-video/local.malum.videod.plist")
-AGENTS = ("malum-touch/local.malum.touch.plist",)
+AGENTS = ("malum-touch/local.malum.touch.plist", "malum-video/local.malum.wallpaper.plist")
 DISABLED = ("com.apple.BlueTool",)  # malum-bluetool takes its place
 
 

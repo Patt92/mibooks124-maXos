@@ -53,7 +53,9 @@ display at 100 Hz.
 - **Compute:** there is one GPU program per threadgroup size. The first dispatch waits until it is built; later it comes from the cache
   ([mfcpu_gpu_kernel.c](../../malum-metal/plugin/cpu/mfcpu_gpu_kernel.c)).
 - **Program cache:** finished programs lie in `malum-adreno` in the user's cache directory. The largest QuartzCore function takes 6 to 27 s to compile once
-  per build of the bundle. The login window stands still during that time.
+  per build of the bundle; the login window stands still during that time. From the cache a program takes under a millisecond. Turnip looks for a program by the name the driver gives it ([turnip.patch](../../malum-metal/mesa/patches/turnip.patch));
+  Mesa by itself files programs made from NIR under their code and would never find them again. WindowServer needs 10 s of processor time from its start
+  until the desktop is there, 45 s while it still has to compile.
 - **Large layers:** one buffer may have up to 128 MB. Safari's cinema mode uses layers of 50 MB.
 - **Row pitch:** a colour target whose pitch the GPU cannot use is drawn into an image of the driver and copied back.
 - **Byte order:** the end of a window's memory is exact, so images whose height is no multiple of the GPU's blocks are loaded by a draw instead of the usual

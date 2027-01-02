@@ -12,6 +12,8 @@ host decodes; `malum-videod` is that host.
 | `venus.c`, `venus_queue.h` | Sessions and messages of the decoder's firmware (HFI 4xx). |
 | [venus_sc8180x.cpp](../malum-kext/mibooks/venus_sc8180x.cpp) | Power, clocks, the firmware's start, and `/dev/malum-venus`. The decoder reaches only memory that was mapped for it. |
 
+`wallpaper.c` is a program of its own, `malum-wallpaper`: it runs for whoever is logged in and brings the moving desktop picture back after its player ended.
+
 It takes H.264 (8 bits, whole pictures), HEVC (8 and 10 bits) and VP9, 4:2:0, from 96 x 96 to 4096 x 2304. macOS decodes everything else on the
 CPU as before, and all of it when `malum-videod` does not run. The chip has no AV1 decoder.
 
