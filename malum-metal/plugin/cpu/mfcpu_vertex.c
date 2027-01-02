@@ -153,6 +153,14 @@ void mfcpu_vertex_fetch(uint8_t f, const uint8_t *p, uint32_t o[4]) {
         o[i] = is_float ? bitsf(c[i]) : u[i];
 }
 
+/* 0: not integers, 1: unsigned, 2: signed */
+static unsigned integers(uint8_t f) {
+    switch (f) {
+    case 1: case 2: case 3: case 45: case 13: case 14: case 15: case 49: case 36: case 37: case 38: case 39: return 1;
+    case 4: case 5: case 6: case 46: case 16: case 17: case 18: case 50: case 32: case 33: case 34: case 35: return 2;
+    default: return 0;
+    }
+}
 static unsigned vertex_format_bytes(uint8_t f) {
     switch (f) {
     case 1: case 4: case 7: case 10: return 2;
@@ -231,6 +239,7 @@ bool mfcpu_shade_vertices(const struct mfrp_pipeline *pl, const struct mfrp_draw
             const uint32_t stride = !lay ? 0 : lay->stride == MFRP_STRIDE_DYNAMIC ? st->vs.buffers[at->buffer].attr_stride
                                                                                   : lay->stride;
             const unsigned size = vertex_format_bytes(at->format);
+            const unsigned convert = pl->vs_info.vertex_input_float >> a & 1 ? integers(at->format) : 0; /* the function wants their values as floats */
             for (unsigned l = 0; l < lanes; l++) {
                 uint64_t index = 0;
                 if (lay && lay->step_function == 1)
@@ -241,7 +250,7 @@ bool mfcpu_shade_vertices(const struct mfrp_pipeline *pl, const struct mfrp_draw
                 uint32_t v[4] = {0, 0, 0, 0};
                 if (b && b->p && size && off + size <= b->size) mfcpu_vertex_fetch(at->format, b->p + off, v);
                 for (unsigned c = 0; c < 4; c++)
-                    dst[c][l] = v[c];
+                    dst[c][l] = !convert ? v[c] : bitsf(convert == 2 ? (float)(int32_t)v[c] : (float)v[c]);
             }
         }
         uint32_t *pos[4], *psize, *layer;

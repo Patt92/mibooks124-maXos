@@ -63,6 +63,7 @@ struct mfadreno_stage {
     bool table;               /* takes textures or samplers out of buffers */
     bool table_stored;        /* and writes such textures */
     bool buffer_stored;       /* writes texture_buffers it takes out of buffers */
+    bool global_stored;       /* writes to addresses it takes out of buffers */
     uint32_t reread;          /* textures of those written that the function reads too */
 };
 struct mfadreno_program {
@@ -108,6 +109,9 @@ uint64_t mfadreno_line_queued(void), mfadreno_line_ended(void); /* ever */
 void mfadreno_line_wait(uint64_t n);                             /* until n have ended */
 VkResult mfadreno_line_result(uint64_t n, uint64_t *us);         /* of number n, which has ended; adds its time */
 bool mfadreno_line_lost(void);
+/* Whether those numbers are render passes that write nothing but their targets. Done again after a hang, one may blend over pixels it had already drawn:
+ * a flaw in one picture. What a function counts or adds up in a buffer would stay wrong. */
+bool mfadreno_draws_only(uint64_t n, uint32_t count);
 void mfadreno_report_failed(uint64_t n, uint32_t count); /* mfadreno_pass.c: what numbers n to n + count - 1 were */
 void mfadreno_idle(void); /* returns when the GPU has nothing left to do; before anything it may use is destroyed */
 /* Before the GPU reads and after it has written; costs nothing where the GPU looks into the CPU's caches. */

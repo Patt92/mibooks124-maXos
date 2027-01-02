@@ -25,6 +25,10 @@ static NSString *const kSource = @"#include <metal_stdlib>\nusing namespace meta
     "kernel void square(device uint *out [[buffer(0)]], uint i [[thread_position_in_grid]]) { out[i] = i * i + 1; }\n"
     "kernel void twice(texture2d<float, access::read_write> t [[texture(0)]], uint2 p [[thread_position_in_grid]]) {\n"
     "  t.write(t.read(p) * 2 + 1, p); }\n"
+    "struct Whole { float2 at [[attribute(0)]]; float4 colour [[attribute(1)]]; };\n"
+    "struct Shown { float4 at [[position]]; float4 colour; };\n"
+    "vertex Shown whole(Whole v [[stage_in]]) { return {float4(v.at / 32 - 1, 0.5, 1), v.colour / 200}; }\n"
+    "fragment float4 shown(Shown v [[stage_in]]) { return v.colour; }\n"
     "constexpr sampler near(filter::nearest, mip_filter::nearest);\n"
     "kernel void layers(texture2d_array<float> t [[texture(0)]], device float *out [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {\n"
     "  const uint2 q(p.x, p.y % 8);\n"
@@ -512,6 +516,40 @@ static void depth_range(void) {
     CHECK(at(t, 16, 16) == 0xff0000ff, "%08x", at(t, 16, 16));
 }
 
+/* Corners and colours in whole numbers, which the vertex function takes as floats. 32 bits: the hardware cannot convert them. */
+static void whole_numbers(BOOL wide) {
+    id<MTLTexture> t = texture(MTLPixelFormatBGRA8Unorm, 64, 64, 1);
+    MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+    d.vertexFunction = [lib newFunctionWithName:@"whole"];
+    d.fragmentFunction = [lib newFunctionWithName:@"shown"];
+    d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    d.vertexDescriptor = [MTLVertexDescriptor vertexDescriptor];
+    d.vertexDescriptor.attributes[0].format = wide ? MTLVertexFormatInt2 : MTLVertexFormatShort2;
+    d.vertexDescriptor.attributes[0].bufferIndex = d.vertexDescriptor.attributes[1].bufferIndex = 3;
+    d.vertexDescriptor.attributes[1].format = MTLVertexFormatUChar4;
+    d.vertexDescriptor.attributes[1].offset = 8;
+    d.vertexDescriptor.layouts[3].stride = 12;
+    NSError *e = nil;
+    id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+    CHECK(p, "%s", e.description.UTF8String);
+    if (!p) return;
+    uint8_t corners[4][12] = {{0}};
+    for (int i = 0; i < 4; ++i) {
+        const int at[2] = {i & 1 ? 64 : -64, i & 2 ? 64 : 32};
+        const int16_t narrow[2] = {(int16_t)at[0], (int16_t)at[1]};
+        memcpy(corners[i], wide ? (const void *)at : narrow, wide ? 8 : 4);
+        corners[i][8] = 200, corners[i][11] = 200;
+    }
+    const void *bytes = corners;
+    run(pass(t, MTLLoadActionClear), ^(id<MTLRenderCommandEncoder> r) {
+        [r setRenderPipelineState:p];
+        [r setVertexBytes:bytes length:48 atIndex:3];
+        [r drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    });
+    CHECK(at(t, 32, 8) == 0xffff0000, "%08x", at(t, 32, 8));
+    CHECK(at(t, 32, 56) == 0xff0000ff, "%08x", at(t, 32, 56));
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         setbuf(stdout, NULL);
@@ -539,6 +577,7 @@ int main(int argc, char **argv) {
         mask(NO, 64, 64, 1); mask(NO, 200, 120, 1); mask(YES, 64, 64, 1); mask(YES, 200, 120, 1); mask(NO, 128, 128, 4);
         depth();
         depth_range();
+        whole_numbers(NO); whole_numbers(YES);
         depth_and_stencil(16, 16); depth_and_stencil(200, 120);
         small_kernel();
         read_and_write(256, 64); read_and_write(37, 21);

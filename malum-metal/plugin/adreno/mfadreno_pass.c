@@ -67,6 +67,7 @@ static struct job {
     uint32_t ndraws;
     const struct mfcpu_recorded_draw *shown; /* for mfadreno_report_failed: what the job is */
     uint32_t nshown;
+    bool draws_only; /* mfadreno_draws_only */
     char what[160];
 } jobs[MFADRENO_JOBS];
 static uint64_t cleaned; /* jobs whose objects are gone */
@@ -894,6 +895,19 @@ static bool record(struct recorder *r, VkRect2D at) {
     return end_commands(r);
 }
 
+bool mfadreno_draws_only(uint64_t n, uint32_t count) {
+    bool all = true;
+    for (uint32_t k = 0; k < count; ++k) all &= jobs[(n + k) % MFADRENO_JOBS].draws_only;
+    return all;
+}
+static bool only_draws(const struct mfrp_pass *pass) {
+    for (uint32_t i = 0; i < pass->rec_count; ++i) {
+        const struct mfadreno_program *p = pass->rec[i].st.pipeline->gpu;
+        if (!p || p->vs.written || p->fs.written || p->vs.buffer_stored || p->fs.buffer_stored || p->vs.global_stored || p->fs.global_stored) return false;
+    }
+    return true;
+}
+
 /* What the GPU did not get through. Their jobs are not cleaned before their numbers have ended. */
 void mfadreno_report_failed(uint64_t first, uint32_t count) {
     for (uint32_t k = 0; k < count; ++k) {
@@ -1102,6 +1116,7 @@ int mfadreno_kernel_run(const struct mfadreno_program *p, const struct mfcs_bind
             struct job *const j = job_of(r);
             snprintf(j->what, sizeof(j->what), "compute program %p, %ux%ux%u threadgroups", (const void *)p, groups[0], groups[1], groups[2]);
             j->nshown = 0;
+            j->draws_only = false;
             mfadreno_line_add(r->cb, false);
             uint64_t us = 0;
             const VkResult v = mfadreno_line_result(mfadreno_line_queued() - 1u, &us);
@@ -1146,6 +1161,7 @@ int mfadreno_pass_run(struct mfrp_pass *pass, char *why, size_t why_size) {
     if (r && record(r, at)) {
         const uint64_t t1 = mfcpu_now_us();
         struct job *const j = job_of(r);
+        j->draws_only = only_draws(pass);
         spent.record_us += t1 - t0;
         spent.draws += pass->rec_count;
         if (pass->later) {

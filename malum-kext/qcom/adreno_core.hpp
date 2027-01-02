@@ -107,6 +107,8 @@ class Core {
         put(event(kInvalidateCaches));
         for (uint32_t i = 0; i < count; ++i) put(indirect(list[i]));
         put(time_stamp(kKernelBase + kResults, serial));
+        if (rd(kGpu, kInterrupts) & kStandsStill) gpu(0x37u, kStandsStill);
+        uint64_t still = 0u; /* since when the GPU says so */
         const uint64_t begin = now_usec();
         kick();
         /* Most passes take well under a millisecond: watching for that long is cheaper than sleeping. After it, naps of a tenth: IOSleep(1)
@@ -118,8 +120,14 @@ class Core {
             }
             const uint64_t passed = now_usec() - begin;
             if (passed > kMostMicroseconds) break;
-            if (passed < 400u) udelay(5u);
-            else nap(100u);
+            if (passed < 400u) {
+                udelay(5u);
+                continue;
+            }
+            /* The GPU notices when nothing in it moves any more (register 0x1f sets the time). It gets a little longer to prove that wrong. */
+            if (!still && (rd(kGpu, kInterrupts) & kStandsStill)) still = passed;
+            if (still && passed - still > kStillMicroseconds) break;
+            nap(100u);
         }
         o.microseconds = static_cast<uint32_t>(now_usec() - begin);
         o.status = rd(kGpu, 0x210u << 2);
@@ -158,7 +166,8 @@ class Core {
     using Lists = const uint32_t *const[];
     static constexpr uint32_t kRscc = 0x23000u, kGmuPages = 256u, kOwnPages = 64u;
     static constexpr uint32_t kMicrocode = 0x10000u, kRing = 0x20000u, kRingWords = 8192u, kResults = 0x28000u;
-    static constexpr uint32_t kFaults = 0x1feu | 1u << 31, kMostMicroseconds = 2000000u;
+    static constexpr uint32_t kFaults = 0x1feu | 1u << 31, kMostMicroseconds = 2000000u, kStillMicroseconds = 50000u;
+    static constexpr uint32_t kInterrupts = 0x201u << 2, kStandsStill = 1u << 23;
     static constexpr uint32_t kQueues = 0x8d000u; /* message area in the GMU's memory */
     struct Part {
         uint32_t offset, size, address;
@@ -465,7 +474,7 @@ class Core {
             {0x534u, 1u}, {0x1fu, 0x401fffffu}, {0xe19u, 0x81u}, {0x84fu, 0xbu}};
         for (const auto &r : kSetup) gpu(r.reg, r.value);
         for (uint32_t i = 0; i < sizeof(kProtected) / 4u; ++i) gpu(0x850u + i, kProtected[i]);
-        gpu(0x38u, 0u); /* no interrupts */
+        gpu(0x38u, kStandsStill); /* run() looks for it; nobody listens to the interrupt itself */
         /* The first commands need the driver's pages: run them in the space the caller has made for that. */
         context(0u, boot_root_, 0u);
         smmu(0xc00u, 0u);

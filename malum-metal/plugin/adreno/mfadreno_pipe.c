@@ -157,6 +157,13 @@ static bool lower_texture(nir_builder *b, nir_tex_instr *tex, void *data) {
     return true;
 }
 
+static bool survey_global(nir_builder *b, nir_intrinsic_instr *in, void *data) {
+    (void)b;
+    if (in->intrinsic == nir_intrinsic_store_global || in->intrinsic == nir_intrinsic_global_atomic || in->intrinsic == nir_intrinsic_global_atomic_swap)
+        ((struct mfadreno_stage *)data)->global_stored = true;
+    return false;
+}
+
 /* Writes to a texture_buffer, whose number comes from a buffer. */
 static bool lower_buffer_store(nir_builder *b, nir_intrinsic_instr *in, void *data) {
     struct mfadreno_stage *const st = data;
@@ -267,6 +274,7 @@ nir_shader *mfadreno_from_air(const void *bitcode, size_t size, const char *name
     if (air->stores_table && !kernel) buffers.why = "writes to a texture out of a buffer";
     if (air->texture_mask >> 16 || air->inline_sampler_count > MAX_SAMPLERS - 16) buffers.why = "has too many textures or samplers";
     nir_shader_intrinsics_pass(s, survey_buffer, nir_metadata_all, &buffers);
+    nir_shader_intrinsics_pass(s, survey_global, nir_metadata_all, st); /* before the buffers below become addresses too */
     for (unsigned i = 0; i < 31 && !buffers.why; ++i) {
         const struct slot_use *u = &buffers.use[i];
         if (u->pointer) {
@@ -372,6 +380,30 @@ static VkBlendFactor blend_factor(uint8_t mtl) {
     return f[mtl < 15 ? mtl : 0];
 }
 
+/* Integers for a function that takes floats: Metal hands it their values (5 becomes 5.0). Undefined for 32 bits, which the hardware does not convert. */
+static VkFormat as_float(VkFormat f) {
+    switch (f) {
+    case VK_FORMAT_R8_UINT: return VK_FORMAT_R8_USCALED;
+    case VK_FORMAT_R8_SINT: return VK_FORMAT_R8_SSCALED;
+    case VK_FORMAT_R8G8_UINT: return VK_FORMAT_R8G8_USCALED;
+    case VK_FORMAT_R8G8_SINT: return VK_FORMAT_R8G8_SSCALED;
+    case VK_FORMAT_R8G8B8_UINT: return VK_FORMAT_R8G8B8_USCALED;
+    case VK_FORMAT_R8G8B8_SINT: return VK_FORMAT_R8G8B8_SSCALED;
+    case VK_FORMAT_R8G8B8A8_UINT: return VK_FORMAT_R8G8B8A8_USCALED;
+    case VK_FORMAT_R8G8B8A8_SINT: return VK_FORMAT_R8G8B8A8_SSCALED;
+    case VK_FORMAT_R16_UINT: return VK_FORMAT_R16_USCALED;
+    case VK_FORMAT_R16_SINT: return VK_FORMAT_R16_SSCALED;
+    case VK_FORMAT_R16G16_UINT: return VK_FORMAT_R16G16_USCALED;
+    case VK_FORMAT_R16G16_SINT: return VK_FORMAT_R16G16_SSCALED;
+    case VK_FORMAT_R16G16B16_UINT: return VK_FORMAT_R16G16B16_USCALED;
+    case VK_FORMAT_R16G16B16_SINT: return VK_FORMAT_R16G16B16_SSCALED;
+    case VK_FORMAT_R16G16B16A16_UINT: return VK_FORMAT_R16G16B16A16_USCALED;
+    case VK_FORMAT_R16G16B16A16_SINT: return VK_FORMAT_R16G16B16A16_SSCALED;
+    case VK_FORMAT_R32_UINT: case VK_FORMAT_R32_SINT: case VK_FORMAT_R32G32_UINT: case VK_FORMAT_R32G32_SINT: case VK_FORMAT_R32G32B32_UINT:
+    case VK_FORMAT_R32G32B32_SINT: case VK_FORMAT_R32G32B32A32_UINT: case VK_FORMAT_R32G32B32A32_SINT: return VK_FORMAT_UNDEFINED;
+    default: return f;
+    }
+}
 static bool vertex_input(const struct mfrp_pipeline_desc *d, const struct mfadreno_program *p, VkVertexInputAttributeDescription *a, uint32_t *attributes,
                          VkVertexInputBindingDescription *b, VkVertexInputBindingDivisorDescription *v, uint32_t *bindings, uint32_t *divisors, char *err,
                          size_t err_size) {
@@ -379,7 +411,8 @@ static bool vertex_input(const struct mfrp_pipeline_desc *d, const struct mfadre
     for (unsigned i = 0; i < MFRP_MAX_ATTRS; ++i) {
         if (!(p->vs.air.vertex_input_mask >> i & 1)) continue;
         const struct mfrp_vertex_attr *in = &d->attr[i];
-        const VkFormat format = d->has_vertex_desc ? mfadreno_vertex_format(in->format) : VK_FORMAT_UNDEFINED;
+        VkFormat format = d->has_vertex_desc ? mfadreno_vertex_format(in->format) : VK_FORMAT_UNDEFINED;
+        if (p->vs.air.vertex_input_float >> i & 1) format = as_float(format);
         if (!format || in->buffer >= 31 || d->layout[in->buffer].step_function > 2) {
             snprintf(err, err_size, "GPU: attribute %u: vertex format %u in buffer %u", i, in->format, in->buffer);
             return false;

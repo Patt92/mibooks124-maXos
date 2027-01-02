@@ -46,6 +46,11 @@ void (*tu_malum_report)(const char *message);
 extern "C" bool tu_malum_coherent;
 bool tu_malum_coherent; /* the GPU looks into the CPU's caches for memory given to it; set when the device is opened */
 
+/* A submission during which the GPU hangs may be given to it once more, after its restart. Set before vkQueueSubmit by the program that links this
+ * driver, for work that does no harm when it is done twice. */
+extern "C" bool tu_malum_repeat;
+bool tu_malum_repeat;
+
 /* What lies where in the GPU's address space, to name the memory of a refused access. */
 static struct {
    uint64_t iova, size;
@@ -402,14 +407,21 @@ malum_queue_submit(struct tu_queue *queue, void *_submit, struct vk_sync_wait *w
    if (count > MOST_COMMANDS)
       return vk_device_set_lost(&dev->vk, "MalumAdreno: %u command buffers in one submission", count);
    if (count) {
-      uint64_t out[7] = { 0 };
-      uint32_t outputs = 7;
       __asm__ volatile("dsb sy" ::: "memory"); /* uncached writes have left the CPU */
-      const kern_return_t rc = IOConnectCallMethod(malum_gpu, SEL_RUN, NULL, 0, submit->commands.data, count * sizeof(struct malum_commands), out,
-                                                   &outputs, NULL, NULL);
-      if (rc != KERN_SUCCESS || !out[0]) {
+      for (unsigned attempt = 0;; attempt++) {
+         uint64_t out[7] = { 0 };
+         uint32_t outputs = 7;
+         const kern_return_t rc = IOConnectCallMethod(malum_gpu, SEL_RUN, NULL, 0, submit->commands.data, count * sizeof(struct malum_commands), out,
+                                                      &outputs, NULL, NULL);
+         if (rc == KERN_SUCCESS && out[0]) {
+            if (attempt && tu_malum_report)
+               tu_malum_report("the second attempt went through");
+            break;
+         }
          report_failure(rc, out);
-         return vk_device_set_lost(&dev->vk, "MalumAdreno: submission failed (0x%x)", rc);
+         /* A refused access (out[5]) is a mistake in the work and would be one again. */
+         if (attempt || !tu_malum_repeat || rc != KERN_SUCCESS || out[5])
+            return vk_device_set_lost(&dev->vk, "MalumAdreno: submission failed (0x%x)", rc);
       }
    }
 

@@ -24,6 +24,7 @@ static bool lost; /* after a failure nothing runs on the GPU any more */
 
 bool mfadreno_line_lost(void) { return __atomic_load_n(&lost, __ATOMIC_ACQUIRE); }
 
+extern bool tu_malum_repeat; /* malum-metal/mesa/turnip/tu_knl_malum.cc */
 enum { MOST_AT_ONCE = 8 }; /* slots are free again only when all of a submission has ended */
 /* Numbers n to n + count - 1. Never on two threads at a time. */
 static void run(uint64_t n, uint32_t count) {
@@ -34,6 +35,7 @@ static void run(uint64_t n, uint32_t count) {
     for (uint32_t i = 0; i < count; ++i) commands[i] = slots[(n + i) % MFADRENO_JOBS].commands;
     const VkSubmitInfo info = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = count, .pCommandBuffers = commands};
     VkResult v = mfadreno_line_lost() ? VK_ERROR_DEVICE_LOST : fence ? VK_SUCCESS : vk.CreateFence(vk.device, &f, NULL, &fence);
+    tu_malum_repeat = mfadreno_draws_only(n, count);
     if (v == VK_SUCCESS) v = vk.QueueSubmit(vk.queue, 1, &info, fence);
     if (v == VK_SUCCESS) v = vk.WaitForFences(vk.device, 1, &fence, VK_TRUE, UINT64_MAX);
     if (v == VK_SUCCESS) v = vk.ResetFences(vk.device, 1, &fence);

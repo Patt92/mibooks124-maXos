@@ -36,7 +36,11 @@ display at 100 Hz.
    the commands. [adreno_core.hpp](../../malum-kext/qcom/adreno_core.hpp) looks after power, the management unit (GMU) and the command ring.
 
 - **Isolation:** every client has its own translation tables and reaches only memory it imported itself.
-- **Hangs:** a submission that stands still for 2 s ends with an error and the GPU is restarted.
+- **Hangs:** the GPU is restarted when it has reported for 50 ms that nothing in it moves any more (0.1 s in all), or after 2 s. Render passes that write nothing but their targets are
+  then drawn once more; only if that fails too, or for other work, the program gets an error. SteamOS in a virtual machine hangs the GPU every ten thousand to
+  hundred thousand passes, always in a draw that reads values and textures out of argument buffers. The same commands run through after the restart. The cause
+  is not known; clock, tile memory, compressed textures, cache coherency and missing waits in the shader are ruled out. A pass drawn again blends over what
+  it had already drawn, which can show in that one picture.
 - **Compute:** there is one GPU program per threadgroup size. The first dispatch waits until it is built; later it comes from the cache
   ([mfcpu_gpu_kernel.c](../../malum-metal/plugin/cpu/mfcpu_gpu_kernel.c)).
 - **Program cache:** finished programs lie in `malum-adreno` in the user's cache directory. The largest QuartzCore function takes 6 to 27 s to compile once

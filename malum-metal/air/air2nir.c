@@ -858,6 +858,7 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
             var->data.location = VERT_ATTRIB_GENERIC0 + loc;
             c->info->vertex_input_mask |= 1u << loc;
             c->info->vertex_input_components[loc] = glsl_get_vector_elements(gt);
+            if (glsl_base_type_get_bit_size(glsl_get_base_type(gt)) && !glsl_type_is_integer(gt)) c->info->vertex_input_float |= 1u << loc;
             new_val(c, arg, AV_VALUE)->def = io_load(c, var, ty);
         } else if (!strcmp(kind, "air.buffer") || !strcmp(kind, "air.indirect_buffer")) {
             /* An indirect buffer has members that name resources. Its plain members are read as from any buffer; a function that
